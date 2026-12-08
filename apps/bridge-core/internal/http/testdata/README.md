@@ -5,8 +5,10 @@
 
 Regeneration:
 
-1. `git worktree add .worktrees/main-ref main` (repo root) and `bun install`
-   inside the worktree.
+1. `git worktree add .worktrees/main-ref 37d318a` (repo root) and `bun install`
+   inside the worktree. `37d318a` is the last commit that still contains the
+   TypeScript MCP server — `main` does not, so a worktree of `main` gives you
+   the Go tree and there is nothing to run (ADR-0044).
 2. Start only the MCP server on a scratch port with a small bun script that
    calls `startMcpServer({ websocketUrl: 'ws://127.0.0.1:3299', port: 3203,
    hostname: '127.0.0.1', defaultTimeoutMs: 10000, version: '0.3.2' })` — the
@@ -22,7 +24,7 @@ scratch port used originally.
 ## This file now diverges from the TS server on purpose
 
 Two properties were removed from this fixture after the snapshot was taken,
-and regenerating from a `main` worktree will bring them back:
+and regenerating from the pre-rewrite worktree will bring them back:
 
 - `tab_new.auto_close`
 - `screenshot.fullPage`

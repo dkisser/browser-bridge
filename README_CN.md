@@ -367,12 +367,13 @@ Browser-Bridge/
 
 ## 🧰 技术栈
 
-- **运行时与包管理**：<a href="https://bun.sh" target="_blank">Bun</a>
+- **控制面与 CLI 运行时**：Go 1.27（`apps/bridge-core`，单一 `bridge` 二进制，见 ADR-0012 与 ADR-0013）
+- **扩展运行时与包管理**：<a href="https://bun.sh" target="_blank">Bun</a>
 - **扩展构建**：Vite + Manifest V3
 - **通信协议**：WebSocket
 - **类型检查**：TypeScript（strict）
-- **代码规范**：Biome
-- **测试**：Bun test runner + Bats（安装脚本）
+- **代码规范**：Biome + gofmt + golangci-lint
+- **测试**：Bun test runner + `go test` + Bats（安装脚本）
 
 ---
 
@@ -380,12 +381,12 @@ Browser-Bridge/
 
 Browser Bridge 驱动的是你日常已登录的浏览器，因此安全策略在动作的执行点——扩展内——强制执行，而不是在网络边界。
 
-- **配对通道**：`bridge pair` 生成短时效配对码，在扩展弹窗中输入后换取 token，用于扩展与 bridge-core（3002）WebSocket 的相互认证（磁盘上只保存 token 的 SHA-256 哈希）。未配对的连接会被拒绝；网页无法调用 bridge-core 的 HTTP API——CORS 仅允许 `chrome-extension://` 来源。
+- **配对通道**：`bridge pair` 生成短时效配对码，在扩展侧边栏中输入后换取 token，用于扩展与 bridge-core（3002）WebSocket 的相互认证（磁盘上只保存 token 的 SHA-256 哈希）。未配对的连接会被拒绝；网页无法调用 bridge-core 的 HTTP API——CORS 仅允许 `chrome-extension://` 来源。
 - **仅监听回环**：bridge-core 将三个回环端口（3001 控制平面 / 3002 扩展 / 3003 MCP）全部绑定在 `127.0.0.1`。非本地部署时 WebSocket 控制平面支持 API key 认证（`BRIDGE_API_KEYS`）。
 - **单用户、单机器**：威胁模型是一个人、一个浏览器、一台机器。控制平面不会在共用同一服务的用户之间隔离命令/响应（响应会扇出到每个已连接的 CLI，命令路由仅按 browser ID），默认鉴权提供者也只是面向回环的占位实现。二者都是本地单用户定位下已接受的边界——具体代码位置、理由与重新评估标准见 `docs/adr/0016-deferred-security-boundaries.md`。不要将控制平面暴露给多用户或非回环网络；任何此类部署前需重新评估 ADR-0016。
-- **工作域策略**（见 `docs/adr/0006`-`0009`）：agent 只在其工作域内静默执行——它自己打开的标签页加上人批准的源。越界命令会立即以机器可读的原因码被拒绝（`origin_not_approved`、`approval_required` 等），并在扩展弹窗中弹出审批卡片；在弹窗中批准后重试即可。
+- **工作域策略**（见 `docs/adr/0006`-`0009`）：agent 只在其工作域内静默执行——它自己打开的标签页加上人批准的源。越界命令会立即以机器可读的原因码被拒绝（`origin_not_approved`、`approval_required` 等），并在扩展侧边栏中显示审批卡片；在侧边栏中批准后重试即可。
 - **硬拒绝**：浏览器系统页（`chrome://`、`chrome-extension://`、`file:`、`javascript:` 等）和内置黑名单（含 Chrome 网上应用店）一律拒绝且不可批准，agent 无法借此修改浏览器配置。
-- **人工接管**：扩展弹窗中的接管开关开启期间，所有 agent 命令都会被拒绝，直到你释放。
+- **人工接管**：扩展侧边栏中的接管开关开启期间，所有 agent 命令都会被拒绝，直到你释放。
 - **敏感动作**：在密码或信用卡输入框中输入、以及表单提交（`type` 带 `submit`）永远需要一次性批准；agent 发起的下载会被暂停待你确认。
 - **自动化专用浏览器**（见 [docs/dedicated-automation-browser.md](docs/dedicated-automation-browser.md)）：如果你不希望 agent 靠近你的日常浏览器，可以把 Browser Bridge 指向一个带独立数据目录的独立 Chrome 实例——爆炸半径恰好等于你主动放进去的那些登录态。
 

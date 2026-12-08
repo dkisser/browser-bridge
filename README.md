@@ -422,12 +422,13 @@ Browser-Bridge/
 
 ## 🧰 Tech Stack
 
-- **Runtime & package manager**: [Bun](https://bun.sh)
+- **Control plane & CLI runtime**: Go 1.27 (`apps/bridge-core` — one `bridge` binary, see ADR-0012 and ADR-0013)
+- **Extension runtime & package manager**: [Bun](https://bun.sh)
 - **Extension build**: Vite + Manifest V3
 - **Transport**: WebSocket
 - **Type checking**: TypeScript (strict)
-- **Linting & formatting**: Biome
-- **Testing**: Bun test runner + Bats for install scripts
+- **Linting & formatting**: Biome + gofmt + golangci-lint
+- **Testing**: Bun test runner + `go test` + Bats for install scripts
 
 ---
 
@@ -440,7 +441,7 @@ Browser Bridge drives your everyday, logged-in browser, so safety is enforced wh
 - **Single-user, single-machine**: the threat model is one human, one browser, one machine. The control plane does not isolate commands/responses between users sharing one server (responses are fanned out to every connected CLI, and command routing keys on the browser ID only), and the default auth provider is a no-op placeholder intended only for loopback. Both are accepted boundaries under the local single-user positioning — see `docs/adr/0016-deferred-security-boundaries.md` for the concrete code locations, rationale, and revisit criteria. Do not expose the control plane to multiple users or non-loopback networks; revisit ADR-0016 before any such deployment.
 - **Working-scope policy** (see `docs/adr/0006`-`0009`): agents act silently only inside their working scope — tabs they opened plus origins a human approved. Crossing it denies the command immediately with a machine-readable reason (`origin_not_approved`, `approval_required`, …) and shows an approval card in the side panel; approve there, then retry.
 - **Hard denials**: browser system pages (`chrome://`, `chrome-extension://`, `file:`, `javascript:`, …) and the built-in blocklist (including the Chrome Web Store) are rejected with no approval path, so an agent cannot reconfigure the browser.
-- **Human assist**: a takeover switch in the side panel rejects every agent command until you release it.
+- **Takeover**: the switch in the side panel rejects every agent command until you release it.
 - **Sensitive actions**: typing into password or credit-card fields and form submission (`type` with `submit`) always require a one-time approval; downloads initiated in agent tabs are paused for your review.
 - **A dedicated browser for automation** (see [docs/dedicated-automation-browser.md](docs/dedicated-automation-browser.md)): if you don't want an agent anywhere near your everyday browser, point Browser Bridge at a separate Chrome instance with its own data directory — the blast radius is exactly the logins you chose to put there.
 

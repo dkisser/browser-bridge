@@ -9,7 +9,7 @@ are the parts worth reading.
 
 That rule leaves one gap. An ADR that cannot be edited also cannot be edited to
 point forward, so "this one has been amended" has nowhere to live inside the old
-file. This table is that place. `CONTEXT.md` is the other: it is mutable, and it
+file. These tables are that place. `CONTEXT.md` is the other: it is mutable, and it
 records what is true *now*.
 
 ## The self-learning run (0017–0037)
@@ -52,24 +52,34 @@ ADR records what changed since. Read the chain, not just the newest file.
 | [0041](./0041-the-skills-tarball-is-fetched-once.md) | The skills tarball is fetched once, not once per target | 0015 |
 | [0042](./0042-a-tapered-sweep-with-a-spectrum-fill.md) | The logo is a tapered sweep with a spectrum fill; icons ship one PNG per size | |
 | [0043](./0043-one-mark-two-grounds.md) | One mark, two grounds: a light and a dark asset family, same colours | 0042 |
+| [0044](./0044-the-go-implementation-is-the-only-one.md) | The Go implementation is the only one; the fixtures are the frozen reference | [0012](./0012-control-plane-and-cli-in-go.md) — the rewrite transition is closed |
 
-## The rest
+## The foundations (0001–0016)
 
-| # | Decision |
-|---|----------|
-| [0001](./0001-snapshot-pseudo-tree.md) | Snapshot: hand-rolled DOM pseudo-tree as the page representation |
-| [0002](./0002-interactive-default-filter.md) | Snapshot: interactive filter as the default |
-| [0003](./0003-discovery-guidance-in-tool-descriptions.md) | Discovery guidance lives in MCP tool descriptions |
-| [0004](./0004-page-text-rendered-plain-text.md) | Page text stays rendered plain text; HTML→Markdown conversion, if ever built, lives extension-side |
-| [0005](./0005-service-namespace-launchd-supervision.md) | Service lifecycle lives in `bridge service`, supervised by one LaunchAgent |
-| [0006](./0006-security-enforcement-in-extension.md) | Security enforcement lives in the extension |
-| [0007](./0007-working-scope-not-per-command-tiers.md) | Working scope, not per-command tiers |
-| [0008](./0008-fail-closed-non-blocking-denial.md) | Denials are fail-closed and non-blocking |
-| [0009](./0009-control-plane-stays-off-cdp.md) | The control plane stays off `chrome.debugger` |
-| [0010](./0010-side-panel-replaces-popup.md) | The human surface moves from popup to side panel |
-| [0011](./0011-bridge-core-merges-ws-server-and-local-proxy.md) | Merge `ws-server` and `local-proxy` into a single `bridge-core` process |
-| [0012](./0012-control-plane-and-cli-in-go.md) | Reimplement the control plane and CLI in Go |
-| [0013](./0013-single-bridge-binary.md) | Merge `bridge-core` into `bridge` as a hidden `serve` subcommand |
-| [0014](./0014-agent-tab-group.md) | Agent tab group |
-| [0015](./0015-skill-distribution-via-installer.md) | Skill distribution via the installer |
-| [0016](./0016-deferred-security-boundaries.md) | Deferred security boundaries (M1, M2) of the local single-user positioning |
+0001–0011 record the Bun/TypeScript era. Most of their *decisions* still stand;
+the *implementation* they describe was replaced wholesale by
+[0012](./0012-control-plane-and-cli-in-go.md) and
+[0013](./0013-single-bridge-binary.md), so none of them describes code that
+exists today. Read them for the reasons, not for the layout. 0012 and 0013 are
+the rewrite itself, and
+[0044](./0044-the-go-implementation-is-the-only-one.md) closes the transition
+they opened.
+
+| # | Decision | Amends |
+|---|----------|--------|
+| [0001](./0001-snapshot-pseudo-tree.md) | Snapshot: hand-rolled DOM pseudo-tree as the page representation | |
+| [0002](./0002-interactive-default-filter.md) | Snapshot: interactive filter as the default | |
+| [0003](./0003-discovery-guidance-in-tool-descriptions.md) | Discovery guidance lives in MCP tool descriptions | |
+| [0004](./0004-page-text-rendered-plain-text.md) | Page text stays rendered plain text; HTML→Markdown conversion, if ever built, lives extension-side | |
+| [0005](./0005-service-namespace-launchd-supervision.md) | Service lifecycle lives in `bridge service`, supervised by one LaunchAgent | |
+| [0006](./0006-security-enforcement-in-extension.md) | Security enforcement lives in the extension | |
+| [0007](./0007-working-scope-not-per-command-tiers.md) | Working scope, not per-command tiers | refined by [0038](./0038-the-mode-moves-the-threshold-not-the-boundary.md) |
+| [0008](./0008-fail-closed-non-blocking-denial.md) | Denials are fail-closed and non-blocking | |
+| [0009](./0009-control-plane-stays-off-cdp.md) | The control plane stays off `chrome.debugger` | |
+| [0010](./0010-side-panel-replaces-popup.md) | The human surface moves from popup to side panel | |
+| [0011](./0011-bridge-core-merges-ws-server-and-local-proxy.md) | Merge `ws-server` and `local-proxy` into a single `bridge-core` process | implementation replaced by [0012](./0012-control-plane-and-cli-in-go.md); the one-process decision stands |
+| [0012](./0012-control-plane-and-cli-in-go.md) | Reimplement the control plane and CLI in Go | [0011](./0011-bridge-core-merges-ws-server-and-local-proxy.md); transition closed by [0044](./0044-the-go-implementation-is-the-only-one.md) |
+| [0013](./0013-single-bridge-binary.md) | Merge `bridge-core` into `bridge` as a hidden `serve` subcommand | [0012](./0012-control-plane-and-cli-in-go.md) (packaging only) |
+| [0014](./0014-agent-tab-group.md) | Agent tab group | |
+| [0015](./0015-skill-distribution-via-installer.md) | Skill distribution via the installer | refined by [0041](./0041-the-skills-tarball-is-fetched-once.md) |
+| [0016](./0016-deferred-security-boundaries.md) | Deferred security boundaries (M1, M2) of the local single-user positioning | |

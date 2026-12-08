@@ -22,7 +22,7 @@ type goldenTool struct {
 // testdata/tools_list_ts.json — the contract, which was originally exported
 // from the TS bridge-core's MCP server and has since been hand-edited to
 // record one deliberate divergence. Read testdata/README.md before touching
-// the fixture: regenerating it from a `main` worktree re-adds the two
+// the fixture: regenerating it from the pre-rewrite worktree re-adds the two
 // parameters the extension never implemented, which is precisely what three
 // other files now pin as removed. The name deliberately stopped saying "TS"
 // for that reason.
