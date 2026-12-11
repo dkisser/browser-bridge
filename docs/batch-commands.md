@@ -294,7 +294,6 @@ bun run bench:go                     # 仓库根目录，等价
 |---|---|---|
 | `BenchmarkBatchRejection` | 79–151 ns/op，1 次分配 | 被拒的批次必须便宜——它在被记录和下发之前就返回 |
 | `BenchmarkFinalizeBatch` | 109 ns（1 条）→ 666 ns（20 条），3 次分配 | 响应侧的纯计算，也就是「数五个桶」 |
-| `BenchmarkBatchResponseJSON` | 响应侧的 JSON 两条路同口径：逐条 16.2 µs 对批次 29.2 µs（20 条） | 上面那条因果的解释：钱花在搬数据，不在计数 |
 | `BenchmarkBatchStoredResult` | 379 µs/op、312 KB/op | 写文件那条路是磁盘密集的，这就是「超限落盘」的价格 |
 | `BenchmarkFormatBatchResults` | 747 ns（1 条）→ 11.4 µs（20 条） | agent 要读的那段文本 |
 
