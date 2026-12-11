@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 export const WEBSOCKET_PORT = 3001;
 export const LOCAL_WS_PORT = 3002;
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import type { PolicyState } from './policy-state';
 
 // Side panel tabs are the four policy panels the side panel exposes

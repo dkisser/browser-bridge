@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 /**
  * Build the extension + runtime from this working tree and install them into
  * $BB_HOME, replacing whatever a previous `install.sh` run left there.

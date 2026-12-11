@@ -1,3 +1,6 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
+
 // Package core is the control plane's domain layer: the wire envelope shared
 // by the WebSocket channels (3001 inbound-facing, 3002 browser-facing), the
 // in-process router between inbound clients and the extension, the browser

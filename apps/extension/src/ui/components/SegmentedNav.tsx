@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import { type KeyboardEvent, useRef } from 'react';
 import type { SidePanelTab } from '../../side-panel-state';
 import styles from './SegmentedNav.module.css';

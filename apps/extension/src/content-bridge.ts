@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 // Content-script bridge: encapsulates the inject → wait-for-listener → send
 // loop so the rest of the SW can call it through a single, testable seam.
 //

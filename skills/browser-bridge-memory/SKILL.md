@@ -6,6 +6,8 @@ description: |
   Works alongside the browser-bridge skill: that one drives the browser, this one manages what the bridge has learned. Cards are machine-owned; guides and routines are written only at the human's request.
 ---
 
+*Copyright (c) 2026 叫我Paul就好 · SPDX-License-Identifier: MIT · https://github.com/dkisser/browser-bridge*
+
 # Browser Bridge Memory
 
 browser-bridge learns how each site works from what agents actually do — structurally and automatically — and keeps the result as per-host *site cards*. This skill manages that knowledge and produces the two curated artifact kinds the machine cannot: **site guides** and **routines** (ADR-0028).

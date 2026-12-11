@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import styles from './GlassSwitch.module.css';
 
 interface GlassSwitchProps {

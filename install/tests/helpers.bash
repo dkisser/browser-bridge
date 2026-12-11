@@ -1,3 +1,5 @@
+# Copyright (c) 2026 叫我Paul就好
+# SPDX-License-Identifier: MIT
 # Helpers for bats tests. Source this from each .bats file.
 # shellcheck shell=bash
 

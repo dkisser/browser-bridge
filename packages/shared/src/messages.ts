@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 // User/model-facing message builders for DOM command failures.
 // Kept as pure functions so both the extension content script and the
 // WebSocket MCP tools produce identical wording.

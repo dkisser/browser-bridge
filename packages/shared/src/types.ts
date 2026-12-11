@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import type { Denial } from './policy';
 import type { SnapshotResult } from './snapshot';
 

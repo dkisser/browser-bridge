@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) 2026 叫我Paul就好
+ * SPDX-License-Identifier: MIT
+ */
 /* Ghost icon button — the panel's other icon controls (settings, re-pair) and
    the approval card's close are both this control, so it lives here rather
    than being copied into each component's stylesheet. Two hand-copied copies

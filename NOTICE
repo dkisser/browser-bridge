@@ -1,0 +1,28 @@
+Browser Bridge
+Copyright (c) 2026 叫我Paul就好
+
+This product includes software developed by 叫我Paul就好.
+
+Upstream: https://github.com/dkisser/browser-bridge
+
+Licensed under the MIT License; see [LICENSE](./LICENSE) for the full text.
+
+## Attribution
+
+The MIT grant is conditional: it only permits copying the code if the
+copyright notice travels with it. That is why the notice is repeated in
+**every** source file that ships — `Copyright (c) 2026 叫我Paul就好` plus an
+`SPDX-License-Identifier: MIT` line — instead of living in one LICENSE file at
+the repository root. `bun run check` fails if any shipped file loses them.
+
+The agent skills under `skills/` (`browser-bridge`, `browser-bridge-memory`)
+carry the same notice in their footer, because `install.sh` installs them onto
+user machines as standalone files rather than as part of a source checkout.
+
+## Third-party dependencies
+
+This project depends on third-party software that stays under its own license:
+the Go module dependencies under `apps/bridge-core` (`spf13/cobra`,
+`coder/websocket`, `modelcontextprotocol/go-sdk`, `google/jsonschema-go`) and
+the extension's npm dependencies (`react`, `react-dom`). Their licenses ship
+with the packages themselves; none of them is relicensed here.

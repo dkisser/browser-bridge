@@ -1,3 +1,6 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
+
 // Command bridge is the Browser Bridge binary — Go port of the deleted TS
 // apps/cli (ADR-0012 phase 2b), the `bridge service` lifecycle tree from
 // install/bridge.sh.tmpl (phase 3), and, via the hidden `serve` subcommand,

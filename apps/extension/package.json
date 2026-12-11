@@ -3,6 +3,16 @@
   "version": "1.0.0",
   "private": true,
   "description": "Chrome extension for Browser Bridge",
+  "license": "MIT",
+  "author": "叫我Paul就好 (https://github.com/dkisser)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dkisser/browser-bridge.git"
+  },
+  "homepage": "https://github.com/dkisser/browser-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/dkisser/browser-bridge/issues"
+  },
   "scripts": {
     "dev": "bash scripts/dev-watch.sh",
     "build": "rm -rf dist && vite build && vite build --config vite.content.config.ts",

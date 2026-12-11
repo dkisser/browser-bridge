@@ -1,3 +1,6 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
+
 // Package http is the control plane's HTTP surface: the MCP Streamable HTTP
 // server (default port 3003, the Go port of src/mcp/server.ts) and the
 // connection Tracker that keeps net/http Server shutdowns prompt for

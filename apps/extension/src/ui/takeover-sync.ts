@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 // What the takeover switch displays, and what it is allowed to believe.
 //
 // The switch must never read "the human has the browser" while the policy

@@ -1,4 +1,6 @@
 #!/usr/bin/env bats
+# Copyright (c) 2026 叫我Paul就好
+# SPDX-License-Identifier: MIT
 load helpers
 
 # Find a bash >= 4. On macOS without sudo, /bin/bash is bash 3.2; brew installs

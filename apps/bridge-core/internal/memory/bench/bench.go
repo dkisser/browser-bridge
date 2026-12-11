@@ -1,3 +1,6 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
+
 // Package bench measures whether the self-learning store actually changes what
 // an agent does on a site it has already used.
 //

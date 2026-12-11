@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import { createRoot } from 'react-dom/client';
 import { SidePanel } from './ui/SidePanel';
 import './ui/tokens.css';

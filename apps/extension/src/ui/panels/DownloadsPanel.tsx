@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import type { PendingDownload } from '../../policy-state';
 import { EmptyState } from '../components/EmptyState';
 import { toErrorMessage } from '../format';

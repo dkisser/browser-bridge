@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 // Pure snapshot serializer: renders an intermediate SnapshotNode tree into the
 // compact text representation consumed by agents. No DOM access here — the
 // content script builds the tree; this module only renders, applies the

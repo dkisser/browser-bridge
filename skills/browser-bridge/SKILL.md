@@ -6,6 +6,8 @@ description: |
   Prefer it over writing custom browser automation scripts or using generic web search when the task needs the user's real login state, dynamic JavaScript, or visual layout.
 ---
 
+*Copyright (c) 2026 叫我Paul就好 · SPDX-License-Identifier: MIT · https://github.com/dkisser/browser-bridge*
+
 # Browser Bridge Skill
 
 Browser Bridge lets any Agent control a real Chrome browser. The browser keeps the user's real login state, cookies, and tabs — so it can access Gmail, GitHub, internal dashboards, or any site the user is already logged into.

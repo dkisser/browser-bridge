@@ -2,6 +2,16 @@
   "name": "browser-bridge",
   "private": true,
   "version": "0.4.6",
+  "license": "MIT",
+  "author": "叫我Paul就好 (https://github.com/dkisser)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dkisser/browser-bridge.git"
+  },
+  "homepage": "https://github.com/dkisser/browser-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/dkisser/browser-bridge/issues"
+  },
   "description": "Bridge browser extensions and local services: Chrome extension (TS/Bun) + control plane and CLI (Go).",
   "workspaces": [
     "apps/*",
@@ -20,7 +30,8 @@
     "test:smoke": "bun scripts/smoke.ts",
     "fmt": "biome check --write . && gofmt -w apps/bridge-core",
     "lint": "biome check . && ! gofmt -l apps/bridge-core | grep . && go -C apps/bridge-core vet ./... && cd apps/bridge-core && golangci-lint run",
-    "check": "bun run lint && bun run type-check && bun run test",
+    "check:license": "bun scripts/check-license-headers.ts",
+    "check": "bun run lint && bun run check:license && bun run type-check && bun run test",
     "type-check": "tsc --noEmit",
     "test": "bun test && go -C apps/bridge-core test -race -count=1 ./...",
     "test:watch": "bun test --watch",

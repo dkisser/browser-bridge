@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import { type Denial, isOriginRequestReason } from '@browser-bridge/shared';
 import type { DenialAction, OriginKind } from '../policy-operations';
 import { requestPolicyOp } from './policy-ops';

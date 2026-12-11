@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 // Offscreen document: maintains persistent WebSocket connection to Local Proxy.
 // The Service Worker can't hold persistent connections (it sleeps after ~30s idle),
 // so we move the WebSocket here. Commands from the proxy are relayed to the SW

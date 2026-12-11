@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 // The side panel is a runtime.onMessage listener like every other extension
 // context, so it receives every message the service worker broadcasts — tab
 // traffic included. Narrowing is separated from the hook so the part that can

@@ -2,6 +2,16 @@
   "name": "@browser-bridge/shared",
   "version": "0.0.1",
   "description": "Shared types and utilities for Browser Bridge",
+  "license": "MIT",
+  "author": "叫我Paul就好 (https://github.com/dkisser)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dkisser/browser-bridge.git"
+  },
+  "homepage": "https://github.com/dkisser/browser-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/dkisser/browser-bridge/issues"
+  },
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {

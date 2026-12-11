@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 package cli
 
 // The service lifecycle implementation (env.go, commands.go, service.go,

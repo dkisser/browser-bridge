@@ -1,3 +1,6 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
+
 // Package app assembles the bridge-core control plane from its parts,
 // mirroring the wiring in src/index.ts. The hidden `bridge serve` subcommand
 // parses the BRIDGE_* environment into a Config (ConfigFromEnv); the e2e

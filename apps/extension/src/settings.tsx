@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import { createRoot } from 'react-dom/client';
 import { formatHardConfig } from './settings-state';
 import './ui/tokens.css';

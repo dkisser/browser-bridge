@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 // Service Worker: manages the offscreen document and executes browser commands.
 // The WebSocket connection lives in the offscreen document (it persists when SW sleeps).
 // Commands arrive from offscreen via chrome.runtime.sendMessage, are executed here

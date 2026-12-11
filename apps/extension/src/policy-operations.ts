@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import type { Denial, Grant, PermissionMode } from '@browser-bridge/shared';
 import { denialKey, isOriginRequestReason } from '@browser-bridge/shared';
 import type { IgnoredOrigin, PolicyState } from './policy-state';

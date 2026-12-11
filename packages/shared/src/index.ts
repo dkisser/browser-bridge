@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 export type { AuthProvider, AuthResult, AuthToken } from './auth';
 export { ApiKeyAuthProvider, NoopAuthProvider } from './auth';
 export {

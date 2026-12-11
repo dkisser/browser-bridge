@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 // Built-in blocklist: origins the agent may never touch. Hard-denied with
 // 'origin_blocked' — no approval card, no grant path.
 //

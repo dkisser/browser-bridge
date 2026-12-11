@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 // Agent tab group (ADR-0014): every tab opened via tab:new is placed into a
 // per-window Chrome tab group titled "browser-bridge" (orange) so the human
 // can see at a glance which tabs the agent is driving. Purely visual — group

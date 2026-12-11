@@ -1,3 +1,6 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
+
 // Package cli implements the bridge command line — the Go port of the
 // deleted apps/cli (commander.js), per ADR-0012 phase 2b, plus the
 // `bridge service` lifecycle tree ported from install/bridge.sh.tmpl

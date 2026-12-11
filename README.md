@@ -456,3 +456,7 @@ Contributions are welcome. Please open an issue first to discuss significant cha
 ## 📄 License
 
 [MIT](./LICENSE)
+
+Copyright (c) 2026 叫我Paul就好. Every source file that ships carries this
+notice, so the MIT grant survives a file being copied on its own — see
+[NOTICE](./NOTICE). `bun run check` fails if any of them loses it.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import type { PolicyOp } from '../policy-operations';
 import type { PolicyState } from '../policy-state';
 

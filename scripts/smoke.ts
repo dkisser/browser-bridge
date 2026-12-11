@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 /**
  * Verify a local install (scripts/local-install.ts) actually works.
  *

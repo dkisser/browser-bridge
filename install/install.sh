@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 叫我Paul就好
+# SPDX-License-Identifier: MIT
 # Browser Bridge installer.
 set -euo pipefail
 

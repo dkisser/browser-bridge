@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import { useEffect, useState } from 'react';
 import { fetchStatus, queryBrowserConnection } from '../bridge-api';
 import { toErrorMessage } from '../format';

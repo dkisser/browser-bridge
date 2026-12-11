@@ -1,3 +1,6 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
+
 // Package ws is the control plane's WebSocket layer: the InboundServer
 // (default port 3001) faces CLI/MCP clients, the BrowserServer (default port
 // 3002) faces the extension, Client is the CLI-side inbound client, and Conn

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import styles from './EmptyState.module.css';
 
 // Subdued empty-list line, matching the old `.empty` rendering. No

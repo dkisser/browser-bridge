@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 // Visibility rules for the "Pair with bridge-core" drawer in the hero card.
 // Split out of the component so the state machine is unit-testable without a
 // DOM: the drawer has no DOM affordance of its own, only this rule.

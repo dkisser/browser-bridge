@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import type { CommandType } from './types';
 
 // The human's three-way supervision switch (ADR-0038). It moves the threshold

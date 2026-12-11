@@ -1,3 +1,6 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
+
 // Package memory is the control plane's self-learning store: it records a
 // structural Trace of what the agent did (ADR-0018), learns per-host Site cards
 // from that Trace in the background, and injects a card back into the result of

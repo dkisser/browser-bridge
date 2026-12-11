@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 // Inline SVG icons lifted from the design reference HTML
 // (docs/design/liquid-glass-extension-*.html).
 

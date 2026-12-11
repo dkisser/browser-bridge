@@ -42,8 +42,9 @@ jobs:
           # main module or its selected dependencies".
           working-directory: apps/bridge-core
 
-      # Lint (biome + gofmt + go vet + golangci-lint), type check, and all
-      # tests (bun + go test -race) — one umbrella over both toolchains.
+      # Lint (biome + gofmt + go vet + golangci-lint), the license-header
+      # check, type check, and all tests (bun + go test -race) — one umbrella
+      # over both toolchains.
       - name: Check
         run: bun run check
 

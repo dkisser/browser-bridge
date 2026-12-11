@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 import { LOCAL_HOST, LOCAL_WS_PORT } from '@browser-bridge/shared';
 import { requestPolicyOp } from './policy-ops';
 
