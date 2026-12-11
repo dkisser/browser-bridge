@@ -7,12 +7,19 @@
 // execution-time sensitive-field recheck rejection.
 
 import { beforeAll, beforeEach, describe, expect, it } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import {
   type CommandResultMap,
   type CommandType,
   SENSITIVE_FIELD_RECHECK_ERROR,
 } from '@browser-bridge/shared';
 import type * as background from '../src/background';
+import {
+  assertTakeoverUnchanged as moduleAssertTakeoverUnchanged,
+  handleCommand as moduleHandleCommand,
+  serviceWorkerListener,
+} from './helpers/background-env';
+import { sourceFilesIn } from './helpers/source-files';
 
 const HOUR = 60 * 60 * 1000;
 
@@ -53,11 +60,11 @@ let onUpdatedListeners: ((
 // test can drive an actual `policy_op` through it. Before this existed the
 // registration was inert, so the handler ran in no test at all — which is how
 // a success path that never called sendResponse shipped green.
-const onMessageListeners: ((
-  request: unknown,
-  sender: unknown,
-  sendResponse: (response?: unknown) => void,
-) => boolean | undefined)[] = [];
+//
+// The capture lives in helpers/background-env.ts, which is also where
+// background.ts is loaded from: Bun evaluates a module once per test run, so
+// the listener is registered against whichever chrome stub imported it
+// first, and a second importer's stub would never see it.
 
 // Set to make chrome.action.* reject, simulating a service-worker context
 // being invalidated mid-request.
@@ -239,17 +246,9 @@ beforeAll(async () => {
       // Listener registrations and the module-bottom connectOffscreen() are
       // import-time side effects of background.ts; they only need inert
       // stand-ins.
-      onMessage: {
-        addListener: (
-          fn: (
-            request: unknown,
-            sender: unknown,
-            sendResponse: (response?: unknown) => void,
-          ) => boolean | undefined,
-        ) => {
-          onMessageListeners.push(fn);
-        },
-      },
+      // background.ts was loaded by helpers/background-env.ts, which is where
+      // its registration is caught. The module does not register again.
+      onMessage: { addListener: () => {} },
       onInstalled: { addListener: () => {} },
       onStartup: { addListener: () => {} },
       getContexts: async () => [],
@@ -409,12 +408,11 @@ beforeAll(async () => {
     sidePanel: { setPanelBehavior: async () => {} },
   };
 
-  // Static imports would evaluate background.ts before the chrome global
-  // exists (the module registers listeners and calls connectOffscreen at load
-  // time), so the import is dynamic and ordered after the mock.
-  ({ handleCommand, assertTakeoverUnchanged } = await import(
-    '../src/background'
-  ));
+  // background.ts is loaded by helpers/background-env.ts — the module
+  // registers listeners and calls connectOffscreen at load time, and Bun
+  // evaluates it once per test run, so exactly one place may import it.
+  handleCommand = moduleHandleCommand;
+  assertTakeoverUnchanged = moduleAssertTakeoverUnchanged;
 });
 
 beforeEach(() => {
@@ -1308,7 +1306,7 @@ describe('history landings answer with the URL that resulted', () => {
 // the side panel's promise would hang, and the takeover switch would flip back
 // to "human assist active" while storage said the agent had the browser.
 describe('policy_op through the real service-worker listener', () => {
-  const listener = () => onMessageListeners[0];
+  const listener = () => serviceWorkerListener;
 
   // What the side panel looks like to the worker: one of the extension's own
   // pages. The sender check rejects anything else, so every policy_op test
@@ -1721,7 +1719,7 @@ describe('assertTakeoverUnchanged on its own', () => {
 // these are defence in depth. The point of testing defence in depth is that
 // it is the half nobody checks after the day it is quietly made reachable.
 describe('the worker rejects privileged messages from a non-extension sender', () => {
-  const listener = () => onMessageListeners[0];
+  const listener = () => serviceWorkerListener;
 
   beforeEach(() => {
     // Takeover on, so a released policy_op would be visible as a state change
@@ -2101,5 +2099,40 @@ describe('the gate reads a dismissed stance (ADR-0040)', () => {
       ignoredOrigins: { [ORIGIN]: [{ command: 'click', mode: 'standard' }] },
     });
     expect(await denialReason()).toBe('origin_denied');
+  });
+});
+
+// Bun evaluates a module once per test run, so background.ts registers its
+// chrome.runtime.onMessage listener exactly once — against the chrome stub
+// of whichever file imported it first. A second importer means the listener
+// captured here is the other file's, or missing, and the tests that drive
+// the real handler fail in an order that depends on how Bun runs the files:
+// it failed on CI and passed locally. The helper is the only importer; this
+// keeps it that way, loudly, instead of leaving the next person to
+// rediscover it from a red build.
+describe('the service worker module', () => {
+  it('is imported from one place only', () => {
+    // The whole apps/ tree, not just the tests: a source file importing the
+    // service worker module would register its listener against that file's
+    // stub just as surely as another test file would.
+    const appsRoot = new URL('../../', import.meta.url);
+    const importers: string[] = [];
+    for (const file of sourceFilesIn(appsRoot)) {
+      const source = readFileSync(file, 'utf8');
+      for (const line of source.split('\n')) {
+        // A type-only import is erased at compile time and never evaluates
+        // the module, so it does not register anything.
+        if (line.includes('import type')) continue;
+        const imports =
+          /from\s+['"][^'"]*src\/background['"]|import\(\s*['"][^'"]*src\/background['"]/;
+        if (imports.test(line)) {
+          importers.push(file.pathname);
+          break;
+        }
+      }
+    }
+    expect(importers).toEqual([
+      new URL('extension/tests/helpers/background-env.ts', appsRoot).pathname,
+    ]);
   });
 });

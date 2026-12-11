@@ -22,6 +22,7 @@ import type {
   CommandType,
 } from '@browser-bridge/shared';
 import type * as background from '../src/background';
+import { handleCommand as moduleHandleCommand } from './helpers/background-env';
 
 // In-memory chrome stand-ins. The policy state lives in `store` exactly as
 // it does in the extension, so a command inside a batch is gated by the
@@ -225,10 +226,10 @@ beforeAll(async () => {
     sidePanel: { setPanelBehavior: async () => {} },
   };
 
-  // Static imports would evaluate background.ts before the chrome global
-  // exists (the module registers listeners and calls connectOffscreen at
-  // load time), so the import is dynamic and ordered after the mock.
-  ({ handleCommand } = await import('../src/background'));
+  // background.ts is loaded by helpers/background-env.ts — the module
+  // registers listeners and calls connectOffscreen at load time, and Bun
+  // evaluates it once per test run, so exactly one place may import it.
+  handleCommand = moduleHandleCommand;
 });
 
 beforeEach(() => {
