@@ -23,9 +23,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The same Bun the gate runs, so a release is built with the runtime
+      # CI validated it. The reason for the pin is in base-check.yml.
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: '1.3.14'
 
       - uses: actions/setup-go@v7
         with:
