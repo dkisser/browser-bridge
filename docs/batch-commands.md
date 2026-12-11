@@ -328,8 +328,11 @@ Batch summary: 4 ok | 0 failed | 0 timed out | 0 not started | 0 stored
 - **大结果落盘而不是报错**：对一个大页面跑 `gethtml`，应看到
   `too large, saved to a file` 加一个路径。
 
-回归测试清单、真机验证记录与人工验证清单见
-[`batch-command-tool.md` 的 §10](./batch-command-tool.md)。
+回归测试在代码里：`apps/bridge-core/internal/core/batch_test.go`（五桶计数、落盘、
+清理）、`apps/bridge-core/internal/core/router_batch_test.go`（上限与拒绝规则）、
+`apps/bridge-core/e2e/batch_test.go`（端到端四态）、`apps/extension/tests/batch-command.test.ts`
+（扩展侧的顺序执行与超时）。为什么是「一个往返」见
+[ADR-0045](./adr/0045-a-batch-is-one-round-trip.md)。
 
 ---
 
@@ -337,7 +340,6 @@ Batch summary: 4 ok | 0 failed | 0 timed out | 0 not started | 0 stored
 
 | 文档 | 内容 |
 |---|---|
-| [`batch-command-tool.md`](./batch-command-tool.md) | 设计说明、线协议、已落地的回归测试清单、真机验证记录 |
 | [ADR-0045](./adr/0045-a-batch-is-one-round-trip.md) | 决策记录：为什么是「一个往返」而不是别的形状 |
 | [`scripts/bench-batch.ts`](../scripts/bench-batch.ts) | 端到端性能评测工具本体 |
 | [`batch_bench_test.go`](../apps/bridge-core/internal/core/batch_bench_test.go) | 控制面那一半的 Go 基准 |
