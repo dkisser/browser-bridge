@@ -160,6 +160,10 @@ function mockResultFor(
       return { ok: true };
     case 'wait:element':
       return { found: true, selector: '' };
+    case 'batch':
+      // A batch is a container: the mock answers with an empty result list.
+      // The batch executor itself is covered by tests/batch-command.test.ts.
+      return { results: [] };
     default: {
       const _exhaustive: never = cmd;
       return _exhaustive;

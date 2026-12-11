@@ -5,6 +5,8 @@ package http
 import (
 	"encoding/json"
 
+	"browser-bridge/internal/core"
+
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
@@ -190,6 +192,45 @@ var toolInputSchemas = map[string]*jsonschema.Schema{
 		map[string]*jsonschema.Schema{
 			"host": {Type: "string", MinLength: intPtr(1)},
 			"raw":  {Type: "boolean"},
+		},
+	),
+	// The batch tool carries its members rather than addressing a tab of its
+	// own, so it has no tab_id and its timeout_ms is the budget for the whole
+	// batch rather than for one command.
+	//
+	// A member's params are that command's own params and nothing else, which
+	// is why the object under "params" is open: every command has a different
+	// set, and a closed schema here would be a list of twenty different
+	// shapes to keep in step with twenty different tools.
+	"batch": objectSchema(
+		[]string{"commands", "timeout_ms"},
+		[]string{"commands"},
+		map[string]*jsonschema.Schema{
+			"commands": {
+				Type:     "array",
+				MinItems: intPtr(1),
+				MaxItems: intPtr(core.MaxBatchCommands),
+				Items: objectSchema(
+					[]string{"command", "tab_id", "params"},
+					[]string{"command"},
+					map[string]*jsonschema.Schema{
+						"command": {Type: "string", MinLength: intPtr(1)},
+						"tab_id":  tabIDProperty,
+						"params":  {Type: "object"},
+					},
+				),
+			},
+			"timeout_ms": timeoutMSProperty,
+		},
+	),
+	// The cleanup tool is daemon-local: it reads and deletes files, so it
+	// takes no tab and no timeout either.
+	"batch_cleanup": objectSchema(
+		[]string{"batch_id", "all"},
+		nil,
+		map[string]*jsonschema.Schema{
+			"batch_id": {Type: "string", MinLength: intPtr(1)},
+			"all":      {Type: "boolean"},
 		},
 	),
 }

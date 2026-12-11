@@ -30,13 +30,15 @@ type commandSpec struct {
 	// params is one of the structs below; it marshals into
 	// CommandPayload.params.
 	params any
-	// waitBudget is set only by the wait commands. It is the in-page wait
-	// budget sent down in params.timeout, and it also drives the transport
-	// deadline (budget + waitSlack) so the content script's own rejection —
+	// budget is the window the command runs under, when that window is not
+	// the caller's timeout_ms. The wait commands set it to the in-page wait
+	// budget they send down in params.timeout; a batch sets it to the
+	// batch's total budget. Either way it also drives the transport
+	// deadline (budget + waitSlack) so the command's own rejection —
 	// "Element not found within Nms: <selector>" — always wins the race
 	// against the control plane's timer and reaches the agent. 0 for every
 	// other command, which uses its timeout_ms as-is.
-	waitBudget time.Duration
+	budget time.Duration
 }
 
 // The wire shapes are declared once, in core (wire.go), because internal/cli

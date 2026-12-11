@@ -85,10 +85,19 @@ tab-scoped tool below requires `tab_id: number` — use the ids reported by
 | `wait_navigation` | Wait for page navigation to complete | `tab_id: number`, `timeout_ms?: number` |
 | `memory_list` | List every host with a learned site card (read-only; does not touch the browser) | — |
 | `memory_show` | Show what was learned about one host: the site card resolved against the last page recorded, then any human-written site guide | `host: string`, `raw?: boolean` |
+| `batch` | Run several commands in one round trip, in order, under one budget | `commands: array` (each `command: string`, `tab_id?: number`, `params?: object`), `timeout_ms?: number` |
+| `batch_cleanup` | List or delete the batch result files on disk (read-only unless asked to delete; does not touch the browser) | `batch_id?: string`, `all?: boolean` |
 
 Every browser-control tool above accepts an optional `timeout_ms` argument. The
-two `memory_*` tools below take neither `tab_id` nor `timeout_ms`: they read the
-store rather than the browser, so they never reach the extension's policy gate.
+`memory_*` and `batch_cleanup` tools below take neither `tab_id` nor
+`timeout_ms`: they read the store rather than the browser, so they never reach
+the extension's policy gate.
+
+`batch` is the exception to the timeout rule: its `timeout_ms` is the budget for
+the whole batch, not for one command, and it defaults to 30 seconds rather than
+the session default. Each command inside it carries its own `params` — the
+parameters that command takes, spelled as the wire spells them — and at most 20
+commands fit in one batch.
 
 `memory_list` answers with `{"hosts": [...], "unreadable": [...], "truncated"?:
 {"dropped": N}}` — an object rather than a bare array, because it has to be able

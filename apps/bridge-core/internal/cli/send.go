@@ -89,7 +89,7 @@ func addressedTab(g *globals, params map[string]any) int {
 //
 // The in-page budget is identified by the presence of `timeout` in params
 // rather than declared per command. The MCP layer declares it explicitly
-// (commandSpec.waitBudget), which is the better idiom, but the CLI's wait
+// (commandSpec.budget), which is the better idiom, but the CLI's wait
 // commands are built by their own constructors rather than the
 // browserCommands table, so a table flag would cover navigate and silently
 // skip both wait commands — the exact drift this constant was deduplicated

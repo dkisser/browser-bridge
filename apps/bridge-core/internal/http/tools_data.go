@@ -3,7 +3,6 @@
 package http
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,11 +10,17 @@ import (
 	"regexp"
 	"strings"
 
+	"browser-bridge/internal/core"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // maxReadResultChars is MAX_READ_RESULT_CHARS in packages/shared/src/constants.ts.
-const maxReadResultChars = 100_000
+//
+// It is core's constant because the batch renderer measures the same limit
+// against the same thing, and two copies of the number would be two chances
+// for the two surfaces to disagree about what fits in a response.
+const maxReadResultChars = core.MaxReadResultChars
 
 // selectorMatchedButEmptyMessage is selectorMatchedButEmptyMessage in
 // packages/shared/src/messages.ts.
@@ -35,39 +40,10 @@ func defaultMaxCharsForFilter(filter string) int {
 	return 8000
 }
 
-// utf16Length counts UTF-16 code units, matching the JavaScript
-// string.length the TS read guards compare against MAX_READ_RESULT_CHARS.
-func utf16Length(s string) int {
-	n := 0
-	for _, r := range s {
-		if r > 0xFFFF {
-			n += 2
-		} else {
-			n++
-		}
-	}
-	return n
-}
-
 // jsTrimSpace mirrors String.prototype.trim (WhiteSpace ∪ LineTerminator):
 // like strings.TrimSpace plus U+FEFF, minus U+0085.
 func jsTrimSpace(s string) string {
 	return strings.Trim(s, "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
-}
-
-// indentJSON renders data like JSON.stringify(data, null, 2): two-space
-// indent, key order and string bytes preserved (json.Indent copies both
-// verbatim). A missing or null value becomes emptyDefault, matching
-// `result.data ?? <default>` in the TS tools.
-func indentJSON(data json.RawMessage, emptyDefault string) (string, error) {
-	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
-		data = json.RawMessage(emptyDefault)
-	}
-	var out bytes.Buffer
-	if err := json.Indent(&out, data, "", "  "); err != nil {
-		return "", err
-	}
-	return out.String(), nil
 }
 
 // executePageinfo is executePageinfo in src/mcp/tools/pageinfo.ts.
@@ -80,7 +56,7 @@ func (s *MCPServer) executePageinfo(ctx context.Context, req *mcp.CallToolReques
 	if fail != nil {
 		return fail, nil, nil
 	}
-	text, err := indentJSON(result.Data, "{}")
+	text, err := core.IndentJSON(result.Data, "{}")
 	if err != nil {
 		return toolError("pageinfo", fmt.Sprintf("pageinfo failed: %v", err)), nil, nil
 	}
@@ -96,7 +72,7 @@ func (s *MCPServer) executeTabList(ctx context.Context, req *mcp.CallToolRequest
 	if fail != nil {
 		return fail, nil, nil
 	}
-	text, err := indentJSON(result.Data, "[]")
+	text, err := core.IndentJSON(result.Data, "[]")
 	if err != nil {
 		return toolError("tab_list", fmt.Sprintf("tab:list failed: %v", err)), nil, nil
 	}
@@ -123,7 +99,7 @@ func (s *MCPServer) executeGettext(ctx context.Context, req *mcp.CallToolRequest
 	if jsTrimSpace(text) == "" {
 		return toolText(selectorMatchedButEmptyMessage(args.Selector)), nil, nil
 	}
-	if n := utf16Length(text); n > maxReadResultChars {
+	if n := core.UTF16Length(text); n > maxReadResultChars {
 		return toolError("get_text", fmt.Sprintf("get_text matched %d chars — almost certainly "+
 			"whole-page text (nav, ads, sidebars included), not the "+
 			"content you want. Take a snapshot to find the content "+
@@ -145,7 +121,7 @@ func (s *MCPServer) executeGethtml(ctx context.Context, req *mcp.CallToolRequest
 	}
 	var data gethtmlResult
 	_ = json.Unmarshal(result.Data, &data)
-	if n := utf16Length(data.HTML); n > maxReadResultChars {
+	if n := core.UTF16Length(data.HTML); n > maxReadResultChars {
 		return toolError("get_html", fmt.Sprintf("get_html matched %d chars — almost certainly "+
 			"whole-page chrome (nav, ads, sidebars), not the content you "+
 			"want. Take a snapshot to find the content container, then "+

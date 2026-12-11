@@ -90,6 +90,8 @@ func New(version string) *cobra.Command {
 	root.AddCommand(newBrowserListCommand(g))
 	root.AddCommand(newPairCommand())
 	root.AddCommand(newMemoryCommand(g))
+	root.AddCommand(newBatchCommand(g))
+	root.AddCommand(newBatchesCommand(g))
 	root.AddCommand(newServiceCommand(g))
 	root.AddCommand(newAutostartCommand(g))
 	root.AddCommand(newServeCommand(version))

@@ -597,5 +597,68 @@
       "type": "object"
     },
     "name": "memory_show"
+  },
+  {
+    "description": "Run several browser commands in one round trip. Give it the commands that do not depend on each other — open the page, then read it, then act on it — and they run in order under one budget and come back as one result per command, each under its own heading. Use it when every command's arguments are known before the first one runs: if a later command needs something an earlier one returns, those have to be separate calls. At most 20 commands, and tab:new and tab:close are not allowed inside a batch — a new tab's id is only known after it is created, and Chrome reuses tab ids. Each member's params are that command's own parameters as the wire spells them: navigate takes url; click, gettext, gethtml and hover take selector; type takes selector and text; select takes selector and value; snapshot takes filter and max_chars; wait:element takes selector and timeout. The whole batch shares one budget (30s by default), so a slow first command leaves less for the ones after it.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "items": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              },
+              "tab_id": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "command"
+            ],
+            "type": "object"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "timeout_ms": {
+          "maximum": 120000,
+          "minimum": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "commands"
+      ],
+      "type": "object"
+    },
+    "name": "batch"
+  },
+  {
+    "description": "List or delete the batch result files on disk. A batch whose result was too large to return is written to a file under the data directory, and the files are not removed automatically — they stay until they are asked for. Call this with no arguments to list them, with batch_id to delete one batch, or with all=true to delete every one of them. Only the batch result files are touched: the site cards, the guides and the routines beside them are not.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "properties": {
+        "all": {
+          "type": "boolean"
+        },
+        "batch_id": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "batch_cleanup"
   }
 ]

@@ -24,6 +24,19 @@ let ws: WebSocket | null = null;
 let currentToken: string | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
+// socketAlive reports whether a socket can still carry a message.
+//
+// CONNECTING counts as alive: the control plane cannot have sent a command
+// on a socket that is not established yet, so there is nothing to lose by
+// keeping it, and replacing it would only add another handshake.
+function socketAlive(socket: WebSocket | null): boolean {
+  if (!socket) return false;
+  return (
+    socket.readyState === WebSocket.OPEN ||
+    socket.readyState === WebSocket.CONNECTING
+  );
+}
+
 function connect(): void {
   if (ws && ws.readyState === WebSocket.OPEN) return;
   if (!currentToken) {
@@ -128,16 +141,31 @@ function notifyStatus(connected: boolean): void {
 // token via connect_ws; connect() caches it for reconnects.
 chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'connect_ws') {
-    currentToken =
+    const token =
       typeof request.token === 'string' && request.token !== ''
         ? request.token
         : null;
-    if (ws) {
-      const stale = ws;
-      ws = null;
-      stale.close();
+    // A socket is only torn down when the token actually rotated, which is
+    // the re-pairing case: the old socket was authenticated with the old
+    // token and cannot be reused.
+    //
+    // It used to be torn down on every call, and the service worker calls
+    // this on every wake — so waking the worker closed the socket the
+    // command had just arrived on. That command's response goes out through
+    // sendResponse, which drops the answer when there is no open socket, so
+    // the first command after the worker slept always timed out, with
+    // nothing in the log to say why. The wake is supposed to *restore* the
+    // connection, not replace it.
+    const rotated = token !== currentToken;
+    currentToken = token;
+    if (rotated || !socketAlive(ws)) {
+      if (ws) {
+        const stale = ws;
+        ws = null;
+        stale.close();
+      }
+      connect();
     }
-    connect();
     sendResponse({ ok: currentToken !== null });
     return true;
   }

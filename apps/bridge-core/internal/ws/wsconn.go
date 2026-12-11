@@ -34,8 +34,24 @@ type Conn struct {
 }
 
 func NewConn(ctx context.Context, conn *websocket.Conn, logger *log.Logger) *Conn {
+	conn.SetReadLimit(MaxMessageBytes)
 	return &Conn{conn: conn, ctx: ctx, logger: logger}
 }
+
+// MaxMessageBytes is the largest single WebSocket message this side reads.
+//
+// coder/websocket defaults to 32768 bytes and closes the connection with
+// "message too big" when a frame exceeds it. That default is smaller than
+// the payloads this bridge actually carries: a page's HTML, a screenshot's
+// data URL and a batch member's result all run past 100K characters. The
+// limit therefore turned every large read into a dropped connection — the
+// command timed out, and nothing in the log said why, because the read
+// error was on the frame that never arrived.
+//
+// 8 MiB is comfortably above the 100K-character presentation limit (counted
+// in UTF-16 code units, so 300 KB of CJK text is well inside it) and above a
+// full-page screenshot's base64 payload.
+const MaxMessageBytes = 8 << 20
 
 // Send writes one text frame. Like Bun's ws.send it does not surface errors
 // to the caller; failures (a peer that went away) are logged and dropped.

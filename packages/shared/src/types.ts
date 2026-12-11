@@ -33,7 +33,8 @@ export type CommandType =
   | 'screenshot'
   | 'pageinfo'
   | 'wait:element'
-  | 'wait:navigation';
+  | 'wait:navigation'
+  | 'batch';
 
 export interface CommandPayload {
   command: CommandType;
@@ -147,7 +148,72 @@ export interface WaitElementResult {
   selector: string;
 }
 
+// A batch is one round trip carrying N commands that do not depend on each
+// other (ADR-0045). The extension runs them in order and answers with one
+// result per command, so the results array is parallel to the request's
+// `commands` array: same length, same order, `index` matching position.
+//
+// `command` excludes 'batch' so a batch cannot nest. The router rejects
+// nesting before the request ever reaches the extension, and the type keeps
+// the extension from being asked to run one.
+export interface BatchCommand {
+  command: Exclude<CommandType, 'batch'>;
+  tabId?: number;
+  params?: Record<string, unknown>;
+}
+
+export interface BatchParams {
+  budgetMs?: number;
+  commands: BatchCommand[];
+}
+
+// The three states a command inside a batch can end in. They exist because
+// "no result" is not one thing: a command that ran and failed, and a command
+// that never started, are different facts, and an agent retrying needs to
+// tell them apart.
+//
+// A command that was still running when the budget ran out is an `error`
+// with `errCode: 'batch_timeout'`, not a state of its own — the timeout is
+// a reason the command failed, and the reason is what a consumer branches
+// on.
+//
+// The `stored` state (the result was too large to return and was written to
+// a file) is added by the control plane, which is the side that decides
+// what to store; the extension never produces it, but a consumer of the
+// answer has to be able to read it.
+export interface BatchCommandResult {
+  index: number;
+  command: string;
+  tabId?: number;
+  state: 'ok' | 'error' | 'not_started' | 'stored';
+  data?: unknown;
+  errCode?: string;
+  message?: string;
+  // file and sizeChars are set instead of data when the result was too
+  // large to return and was written to a file.
+  file?: string;
+  sizeChars?: number;
+}
+
+// What the extension answers with: one result per member.
+//
+// The control plane adds its own counts to the answer on the way back to the
+// caller (how many succeeded, how many timed out, how many were stored in a
+// file because they were too large to return). The extension has no way to
+// compute them, so they are optional here — but a consumer of the answer
+// reads them, and `bridge batch --json` prints them, so the shape has to
+// declare them.
+export interface BatchResult {
+  results: BatchCommandResult[];
+  completed?: number;
+  errored?: number;
+  timedOut?: number;
+  notStarted?: number;
+  stored?: number;
+}
+
 export interface CommandResultMap {
+  batch: BatchResult;
   navigate: UrlTitleResult;
   // Landing commands answer with the URL that resulted, not a bare ok. The
   // control plane records a tab's site from these, and keeps the previous

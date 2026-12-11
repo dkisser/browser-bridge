@@ -48,6 +48,11 @@ func Dial(ctx context.Context, url string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", url, err)
 	}
+	// The daemon answers with the command's own result, which can be a whole
+	// page of HTML or a screenshot's data URL — both larger than the
+	// library's 32 KiB default, which would drop the connection instead of
+	// delivering the answer.
+	conn.SetReadLimit(MaxMessageBytes)
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{
 		conn:    conn,

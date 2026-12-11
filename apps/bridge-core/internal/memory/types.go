@@ -58,6 +58,13 @@ const (
 	OutcomeOK    = "ok"
 	OutcomeError = "error"
 	OutcomeSoft  = "soft"
+	// OutcomeTimeout is a command that did not finish inside its batch's
+	// budget. It may well have taken effect, so it is not a failure.
+	OutcomeTimeout = "timeout"
+	// OutcomeSkipped is a command that never ran, because the batch's
+	// budget ran out before it was dispatched. Nothing was learned from
+	// it, so it is not a failure either.
+	OutcomeSkipped = "skipped"
 )
 
 // Tier is which part of the card an entry belongs to. The tiers exist because

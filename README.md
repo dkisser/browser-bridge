@@ -181,6 +181,26 @@ bridge memory list
 bridge memory show <host>
 ```
 
+### Batch commands — one round trip, many commands
+
+Send N independent commands in a single envelope. They run in order, share one
+budget (30s by default), and come back as one result per command:
+
+```bash
+bridge --browser <browser-id> --timeout 30000 batch '[
+  {"command":"navigate","tabId":12345,"params":{"url":"https://github.com"}},
+  {"command":"snapshot","tabId":12345,"params":{"filter":"interactive"}},
+  {"command":"gettext","tabId":12345,"params":{"selector":"h1"}}]'
+```
+
+At most 20 commands per batch; `tab:new`, `tab:close` and a nested batch are
+refused. A result too large to return is written to a file instead of failing —
+list and remove those with `bridge batches ls` / `bridge batches rm`.
+
+What it buys is **fewer agent round trips**, not a faster bridge: see
+[Batch commands](docs/batch-commands.md) for the usage guide and the performance
+measurement.
+
 ### Example workflow
 
 ```bash

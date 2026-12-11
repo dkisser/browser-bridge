@@ -496,6 +496,20 @@ func TestHandleInboundCommandRemovesRouteWhenSendToExtensionFails(t *testing.T) 
 		t.Fatal("inboundByID[c1] is still set after a failed SendToExtension")
 	}
 
+	// The sender is told the command could not be delivered. This used to
+	// drop the route and return without answering, which left the caller
+	// burning its own timeout — ten seconds of wall clock for a command
+	// that was never sent — and since none of the router's error paths log,
+	// the wait looked like the browser being slow. The buffered path
+	// already answered in this situation, so the direct path now does too.
+	sent := sender.sentMessages()
+	if len(sent) != 1 {
+		t.Fatalf("sender got %d messages, want 1 (the delivery failure): %v", len(sent), sent)
+	}
+	if !strings.Contains(sent[0], "extension_send_failed") {
+		t.Fatalf("sender got %v, want the extension_send_failed error", sent[0])
+	}
+
 	// A late response must route nowhere because the route was cleared at
 	// dispatch time. Pre-fix this would have re-pinned the sender.
 	r.HandleBrowserResponse(Envelope{
@@ -505,8 +519,8 @@ func TestHandleInboundCommandRemovesRouteWhenSendToExtensionFails(t *testing.T) 
 		Payload:   json.RawMessage(`{"status":"ok"}`),
 		Timestamp: time.Now().UnixMilli(),
 	})
-	if got := sender.sentMessages(); len(got) != 0 {
-		t.Fatalf("sender got %v, want nothing — route should have been cleared", got)
+	if got := sender.sentMessages(); len(got) != 1 {
+		t.Fatalf("sender got %d messages after a late response, want 1 — the route should have been cleared", len(got))
 	}
 }
 

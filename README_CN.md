@@ -175,6 +175,25 @@ bridge --browser <browser-id> --tab <tab-id> snapshot
 bridge --browser <browser-id> --tab <tab-id> screenshot
 ```
 
+### 批量命令：一次往返，多条命令
+
+把 N 条互不依赖的命令装进一个信封发出去。它们按顺序执行、共享**一个预算**
+（默认 30 秒），一次回来 N 个结果：
+
+```bash
+bridge --browser <browser-id> --timeout 30000 batch '[
+  {"command":"navigate","tabId":12345,"params":{"url":"https://github.com"}},
+  {"command":"snapshot","tabId":12345,"params":{"filter":"interactive"}},
+  {"command":"gettext","tabId":12345,"params":{"selector":"h1"}}]'
+```
+
+一个批次最多 20 条命令；`tab:new`、`tab:close` 和嵌套批次会被整批拒绝。
+大到回不来的结果会落盘而不是报错——用 `bridge batches ls` /
+`bridge batches rm` 查看和清理。
+
+它买到的是**更少的 agent 往返**，不是更快的桥。用法和性能测量见
+[批量命令](docs/batch-commands.md)。
+
 ### 示例工作流
 
 ```bash

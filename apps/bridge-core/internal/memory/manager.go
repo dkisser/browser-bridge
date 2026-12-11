@@ -384,6 +384,17 @@ func (m *Manager) RecordResult(envelopeID, command, host string, tabID int, p co
 		// dropped for the same reason and for a second one: it comes from
 		// chrome.runtime.lastError, which can carry the tab's URL. See errCode.
 		rec.ErrCode = errCode(p.Error)
+		// Two of the codes are not failures at all. A command that timed
+		// out may well have taken effect — the batch's budget ran out, not
+		// the site — and a command that never started was never dispatched.
+		// The failure tier is the one a card trusts most, so filing either
+		// there would put a lesson in the card that was never observed.
+		switch rec.ErrCode {
+		case core.BatchTimeoutCode:
+			rec.Outcome = OutcomeTimeout
+		case core.BatchNotStartedCode:
+			rec.Outcome = OutcomeSkipped
+		}
 	}
 
 	// The response record carries the command's host and arguments. Without

@@ -4,6 +4,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -106,6 +107,11 @@ type Router struct {
 type pendingCall struct {
 	command string
 	tabID   int
+	// batch holds the members when the command is a batch. They are read
+	// out of the request so the response path can pair each result with
+	// the command that produced it, and so the trace records a pair per
+	// member instead of one pair for the whole batch.
+	batch []BatchCommand
 }
 
 type RouterOption func(*Router)
@@ -211,11 +217,38 @@ func (r *Router) HandleInboundCommand(envelope Envelope, sender TextSender, opts
 	r.pending[envelope.ID] = call
 	r.mu.Unlock()
 
+	// A batch is checked before anything is recorded or dispatched: the
+	// checks are about the request, and a request that cannot run has
+	// nothing to trace. The check lives here because this is the one place
+	// both entry points converge on — the MCP tool and the CLI arrive
+	// through the same function, so one check covers both.
+	if call.command == BatchCommandName {
+		if problem := BatchRejection(call.batch); problem != "" {
+			r.sendError(sender, "batch_rejected", problem, envelope.ID, envelope.BrowserID, call)
+			r.removeInbound(envelope.ID)
+			return
+		}
+		// The batch id names the file a too-large result is written to, so
+		// it has to be a name and not a path. Every shipped client mints a
+		// UUID, so this fires only for a hand-rolled one — which is exactly
+		// the case where the id is not ours to trust.
+		if !isBatchID(envelope.ID) {
+			problem := fmt.Sprintf("batch id %q is not a valid identifier", envelope.ID)
+			r.sendError(sender, "batch_rejected", problem, envelope.ID, envelope.BrowserID, call)
+			r.removeInbound(envelope.ID)
+			return
+		}
+	}
+
 	// Recorded before any dispatch decision, so a command rejected by the
 	// router is still on the record: "the agent asked a browser that was
 	// offline" is a fact worth having (ADR-0018).
 	if r.mem != nil {
-		r.mem.RecordCommand(envelope.ID, call.command, r.HostForTab(call.tabID), call.tabID, commandParams(envelope))
+		if call.command == BatchCommandName {
+			r.recordBatchCommands(envelope.ID, call.batch)
+		} else {
+			r.mem.RecordCommand(envelope.ID, call.command, r.HostForTab(call.tabID), call.tabID, commandParams(envelope))
+		}
 	}
 
 	if !r.state.CanAcceptCommand() {
@@ -240,6 +273,18 @@ func (r *Router) HandleInboundCommand(envelope Envelope, sender TextSender, opts
 			// SendToExtension (SendToExtension returns false on no tracked
 			// connection). The response path will never fire, so we have to
 			// drop the route ourselves or the sender is pinned forever.
+			//
+			// The caller is told as well. This used to drop the route and
+			// return without answering, which left the caller burning its
+			// own timeout — ten seconds of wall clock for a command that
+			// was never delivered — and since none of the router's error
+			// paths log, the wait looked like the browser being slow. The
+			// buffered path already answers in this situation, so this is
+			// the direct path catching up with it rather than a new error
+			// invented here.
+			r.sendError(sender, "extension_send_failed",
+				"The extension is not connected, so the command could not be delivered.",
+				envelope.ID, envelope.BrowserID, call)
 			r.removeInbound(envelope.ID)
 			return
 		}
@@ -279,15 +324,139 @@ func (r *Router) HandleBrowserResponse(envelope Envelope) {
 	if !ok {
 		return
 	}
-	if r.mem != nil {
+
+	payload := envelope.Payload
+	if call.command == BatchCommandName {
+		// The batch's response is the control plane's to finish: a result
+		// too large to return is written to a file here, and the counts
+		// that describe the batch are computed here. Only this side knows
+		// the data directory.
+		transformed, ok := r.finalizeBatch(envelope)
+		if !ok {
+			// The extension answered with something this side cannot read.
+			// Passing the original through beats passing nothing: the
+			// caller can see that a batch came back at all.
+			r.logger.Printf("batch: unreadable response payload")
+		} else {
+			payload = transformed
+		}
+	} else if r.mem != nil {
 		r.recordResult(envelope, call)
 	}
-	text, err := Encode(envelope.Type, envelope.Payload, envelope.ID, envelope.BrowserID)
+
+	text, err := Encode(envelope.Type, payload, envelope.ID, envelope.BrowserID)
 	if err != nil {
 		r.logger.Printf("encode response envelope: %v", err)
 		return
 	}
 	target.Send(text)
+}
+
+// finalizeBatch turns the extension's batch response into the response the
+// caller reads, and records each member's result against the command it was
+// recorded with.
+//
+// It is the control plane's half of the batch contract. The extension knows
+// what happened — which member ran, which failed, which timed out — and only
+// this side knows the data directory, so only this side can decide that a
+// result too large to return is written to a file.
+func (r *Router) finalizeBatch(envelope Envelope) (json.RawMessage, bool) {
+	var payload ResponsePayload
+	if len(envelope.Payload) > 0 {
+		if err := json.Unmarshal(envelope.Payload, &payload); err != nil {
+			r.logger.Printf("batch: decode response payload: %v", err)
+			return nil, false
+		}
+	}
+	var result BatchResult
+	if len(payload.Data) > 0 {
+		if err := json.Unmarshal(payload.Data, &result); err != nil {
+			r.logger.Printf("batch: decode batch result: %v", err)
+			return nil, false
+		}
+	}
+
+	// The host of a member is read from that member's own answer, before a
+	// result too large to return has its data replaced by a path. A landing
+	// inside a batch still has to teach the router where the tab went, or
+	// the next command on that tab is recorded against the wrong site.
+	hosts := make([]string, len(result.Results))
+	originals := make([]json.RawMessage, len(result.Results))
+	for i, member := range result.Results {
+		originals[i] = member.Data
+		hosts[i] = r.hostAfter(member.TabID, member.Command, ResponsePayload{Status: "ok", Data: member.Data})
+	}
+
+	data := FinalizeBatch(r.state.DataDir(), envelope.ID, result.Results)
+
+	if r.mem != nil {
+		for i, member := range data.Results {
+			memberPayload := ResponsePayload{Status: "ok", Data: originals[i]}
+			switch member.State {
+			case BatchStateOK, BatchStateStored:
+				// A stored result succeeded; its data went to a file. The
+				// original data is still what the trace measures, so the
+				// read is recorded at the size it actually was.
+			case BatchStateNotStarted:
+				memberPayload.Status = "error"
+				memberPayload.Error = BatchNotStartedCode
+			case BatchStateError:
+				memberPayload.Status = "error"
+				memberPayload.Error = member.ErrCode
+			}
+			// The position, not the member's own index: the commands
+			// were recorded under the position they were sent in, so
+			// pairing by it is structural rather than a promise that
+			// the extension numbered its results the way it was
+			// asked to.
+			r.mem.RecordResult(batchTraceID(envelope.ID, i), member.Command, hosts[i], member.TabID, memberPayload)
+		}
+	}
+
+	raw, err := json.Marshal(data)
+	if err != nil {
+		r.logger.Printf("batch: encode response data: %v", err)
+		return nil, false
+	}
+	out := ResponsePayload{Status: payload.Status, Data: raw}
+	if out.Status == "" {
+		out.Status = "ok"
+	}
+	if payload.Status != "ok" {
+		out.Error = payload.Error
+		out.Message = payload.Message
+		out.Denied = payload.Denied
+	}
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		r.logger.Printf("batch: encode response payload: %v", err)
+		return nil, false
+	}
+	return encoded, true
+}
+
+// recordBatchCommands records every member of a batch as its own trace entry.
+//
+// The learner pairs a command with its result by envelope id, and a batch is
+// one envelope carrying N commands — so the members are given ids of their
+// own and the pairing code is left alone. The result side uses the same
+// keys, so each member is still a command/result pair to everything that
+// reads the trace.
+func (r *Router) recordBatchCommands(batchID string, commands []BatchCommand) {
+	for i, cmd := range commands {
+		var params map[string]any
+		if len(cmd.Params) > 0 {
+			if err := json.Unmarshal(cmd.Params, &params); err != nil {
+				params = nil
+			}
+		}
+		r.mem.RecordCommand(batchTraceID(batchID, i), cmd.Command, r.HostForTab(cmd.TabID), cmd.TabID, params)
+	}
+}
+
+// batchTraceID is the trace key of one member of a batch.
+func batchTraceID(batchID string, index int) string {
+	return fmt.Sprintf("%s#%d", batchID, index)
 }
 
 // recordResult hands the memory hook the response payload. A payload that does
@@ -438,7 +607,11 @@ func pendingCallFrom(envelope Envelope) pendingCall {
 	if err := json.Unmarshal(envelope.Payload, &payload); err != nil {
 		return pendingCall{}
 	}
-	return pendingCall{command: payload.Command, tabID: payload.TabID}
+	call := pendingCall{command: payload.Command, tabID: payload.TabID}
+	if payload.Command == BatchCommandName {
+		call.batch = BatchCommandsFrom(envelope.Payload)
+	}
+	return call
 }
 
 func commandParams(envelope Envelope) map[string]any {

@@ -190,27 +190,45 @@ export async function ensureContentScript(
  * two seconds), and everything below is the part the caller cannot take
  * back. A check placed before `ensureContentScript` covers a window that has
  * already closed by the time the command is delivered.
+ *
+ * `options.skipEnsure` skips the ensure step for a caller that already knows
+ * the tab is listening — a batch running several DOM commands against one
+ * tab, where every command would otherwise pay a `tabs.get` plus a ping
+ * round trip (the ping runs on the page's main thread, which is exactly
+ * where the time goes). The skip is an optimization, not a promise: a page
+ * that navigated since the last ensure has no listener, and that is
+ * recovered from rather than reported, because the message was never
+ * delivered and re-sending it cannot double an action.
  */
 export async function dispatchToContentScript(
   chrome: ChromeLike,
   tabId: number,
   message: Record<string, unknown>,
   beforeSend?: () => void | Promise<void>,
+  options?: { skipEnsure?: boolean },
 ): Promise<unknown> {
-  await ensureContentScript(chrome, tabId);
+  const skipped = options?.skipEnsure === true;
+  if (!skipped) {
+    await ensureContentScript(chrome, tabId);
+  }
   await beforeSend?.();
 
   try {
-    const response = (await chrome.tabs.sendMessage(tabId, message)) as
-      | { status?: string; data?: unknown; error?: string }
-      | undefined;
-    if (response?.status === 'error') {
-      throw new Error(response.error ?? 'Content script command failed');
+    if (skipped) {
+      try {
+        return await sendCommand(chrome, tabId, message);
+      } catch (err) {
+        if (!isReceivingEndError(err)) throw err;
+        // The listener is gone — the page navigated, or reloaded, since the
+        // batch ensured it. Chrome says this when there was no receiver, so
+        // the command never reached the page and sending it again cannot
+        // click twice. Re-ensure and retry once; the takeover re-check runs
+        // again too, because the window it covers reopened.
+        await ensureContentScript(chrome, tabId);
+        await beforeSend?.();
+      }
     }
-    if (response?.status === 'ok') {
-      return response.data;
-    }
-    throw new Error('Content script did not respond');
+    return await sendCommand(chrome, tabId, message);
   } catch (err) {
     if (isReceivingEndError(err)) {
       // Chrome emits "Receiving end does not exist" for both "the listener
@@ -233,4 +251,27 @@ export async function dispatchToContentScript(
     }
     throw err;
   }
+}
+
+/**
+ * One round trip to the content script, with the response envelope unwrapped.
+ *
+ * Split out so the retry path in {@link dispatchToContentScript} sends the
+ * same message the first attempt did.
+ */
+async function sendCommand(
+  chrome: ChromeLike,
+  tabId: number,
+  message: Record<string, unknown>,
+): Promise<unknown> {
+  const response = (await chrome.tabs.sendMessage(tabId, message)) as
+    | { status?: string; data?: unknown; error?: string }
+    | undefined;
+  if (response?.status === 'error') {
+    throw new Error(response.error ?? 'Content script command failed');
+  }
+  if (response?.status === 'ok') {
+    return response.data;
+  }
+  throw new Error('Content script did not respond');
 }

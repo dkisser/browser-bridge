@@ -28,6 +28,8 @@
     "cli": "go -C apps/bridge-core run ./cmd/bridge",
     "install:local": "bun scripts/local-install.ts",
     "test:smoke": "bun scripts/smoke.ts",
+    "bench:batch": "bun scripts/bench-batch.ts",
+    "bench:go": "go -C apps/bridge-core test -run '^$' -bench . -benchmem ./internal/core/",
     "fmt": "biome check --write . && gofmt -w apps/bridge-core",
     "lint": "biome check . && ! gofmt -l apps/bridge-core | grep . && go -C apps/bridge-core vet ./... && cd apps/bridge-core && golangci-lint run",
     "check:license": "bun scripts/check-license-headers.ts",

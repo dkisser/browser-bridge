@@ -6,6 +6,9 @@
 // using Chrome APIs, and responses are returned via the sendResponse callback.
 
 import {
+  type BatchCommand,
+  type BatchCommandResult,
+  type BatchResult,
   blocklistHit,
   type CommandResultMap,
   type CommandType,
@@ -42,12 +45,14 @@ const dispatchToContentScript = (
   tabId: number,
   message: Record<string, unknown>,
   beforeSend?: () => void | Promise<void>,
+  options?: { skipEnsure?: boolean },
 ): Promise<unknown> =>
   dispatchToContentScriptRaw(
     globalThis.chrome as unknown as ChromeLike,
     tabId,
     message,
     beforeSend,
+    options,
   );
 
 const OFFSCREEN_DOCUMENT_URL = 'offscreen.html';
@@ -397,7 +402,12 @@ async function applyPolicyGate(
 
   if (!readOnly && (command === 'navigate' || command === 'tab:new')) {
     origin = originOf(params.url as string | undefined);
-  } else if (!readOnly && typeof tabId === 'number') {
+  } else if (!readOnly && command !== 'batch' && typeof tabId === 'number') {
+    // A batch is skipped on purpose: it has no single target. Every command
+    // inside it carries its own tab and runs its own origin lookup below,
+    // and the batch's own tabId is a placeholder (the wire contract sends
+    // 0), so asking Chrome about it would fail the whole batch over a tab
+    // id that means nothing in this command.
     const tab = await chrome.tabs.get(tabId);
     origin = originOf(tab.url);
     if (command === 'screenshot') {
@@ -480,26 +490,33 @@ async function applyPolicyGate(
 }
 
 /**
- * Internal entry point used by the chrome.runtime.onMessage('command') path
- * (which wraps `PolicyDeniedError` in the WS-contract `{status:'error',
- * denial:{...}}` envelope) and by the orchestration-layer test in
- * `tests/background-gate.test.ts`. Not a public API for side-panel/settings/
- * content modules — those go through the WS message channel so the denial
- * envelope reaches the bridge-core consumer intact.
+ * Run one command, after its policy gate has passed.
  *
- * @internal
+ * Split out of {@link handleCommand} so the batch executor can put a member
+ * through exactly the same path a standalone command takes: the same
+ * dispatch, the same Takeover re-check at the execution point, the same
+ * result shapes. A second copy of this switch would be a second
+ * implementation of the command semantics, and the two would drift — which
+ * is how a batch ends up behaving differently from the command it wraps.
  */
-export async function handleCommand(
-  msg: CommandMessage,
-): Promise<CommandResultMap[CommandType]> {
-  const { payload } = msg;
-  const { command, tabId, params } = payload;
-
-  const { origin, sensitiveApproved } = await applyPolicyGate(
-    command,
-    tabId,
-    params,
-  );
+async function executeCommand(
+  command: Exclude<CommandType, 'batch'>,
+  tabId: number | undefined,
+  params: Record<string, unknown>,
+  opts: {
+    origin: string | null;
+    sensitiveApproved: boolean;
+    // Set when the caller already ensured this tab's content script, so
+    // the dispatch does not pay for it again.
+    skipEnsure?: boolean;
+  },
+): Promise<CommandResultMap[Exclude<CommandType, 'batch'>]> {
+  const { origin, sensitiveApproved, skipEnsure } = opts;
+  // The payload this command forwards, rebuilt from the arguments rather
+  // than taken from the inbound message: inside a batch the inbound message
+  // belongs to the batch, and forwarding that would tell the content
+  // script to run the batch.
+  const payload = { command, tabId, params };
 
   switch (command) {
     case 'navigate': {
@@ -748,8 +765,11 @@ export async function handleCommand(
             }
           : payload;
       try {
-        return (await sendToContentScript(tabId, forwarded, () =>
-          assertTakeoverUnchanged(command, origin),
+        return (await sendToContentScript(
+          tabId,
+          forwarded,
+          () => assertTakeoverUnchanged(command, origin),
+          { skipEnsure },
         )) as CommandResultMap[typeof command];
       } catch (err) {
         // Execution-point recheck: the field became sensitive between the
@@ -775,15 +795,424 @@ export async function handleCommand(
       }
     }
 
-    default:
-      throw new Error(`Unknown command: ${command}`);
+    default: {
+      // Unreachable for a well-formed command, but the wire is not the
+      // type system: a command the extension does not know must fail with
+      // its own name rather than silently do nothing.
+      const unknownCommand: string = command;
+      throw new Error(`Unknown command: ${unknownCommand}`);
+    }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Batch execution (ADR-0045)
+// ---------------------------------------------------------------------------
+
+// A batch is one round trip carrying N commands that do not depend on each
+// other. The service worker holds the sequential loop, not the content
+// script: a batch may mix service-worker commands (navigate, tab:*,
+// pageinfo, screenshot, wait:navigation) with DOM commands, and only the
+// service worker can run the first kind. Handing the whole array to one
+// content script would drop those commands and break the order the caller
+// asked for.
+
+// The whole batch gets one budget, 30s by default. Opening a page is slow
+// and everything after it is fast, so the budget has to be able to hold one
+// page load. It is the caller's wait, not a per-command allowance — which
+// is why it does not shrink with the number of commands in the batch.
+const DEFAULT_BATCH_BUDGET_MS = 30_000;
+
+// Below this much remaining budget a command is not started at all:
+// dispatching it would spend the last of the window before it could report
+// anything.
+const MIN_BATCH_BUDGET_MS = 100;
+
+// How much of the remaining budget is held back so that a command's own
+// timeout fires before the batch gives up on it.
+//
+// The innermost rejection has to come first, or a command that could have
+// explained itself ("Element not found within 3000ms: #submit") is reported
+// as a bare timeout and the agent loses the diagnosis. This is the same
+// slack the control plane applies to a single command's in-page budget
+// (InPageTimeoutSlack): the command's own timeout is clamped to
+// `remaining - IN_PAGE_TIMEOUT_SLACK_MS`, so it fires first and the batch
+// only reports a timeout for a command that really is still running.
+const IN_PAGE_TIMEOUT_SLACK_MS = 500;
+
+// Two timeout messages, because "timed out" means two different things.
+//
+// A read-only command that timed out changed nothing, so the agent can
+// retry it as-is. A command with side effects may already have fired — the
+// click may have landed, the text may have been typed — so retrying blind
+// can perform an action the user asked for once, twice. The message is the
+// only channel carrying that difference apart, so it has to differ.
+//
+// The timeout travels as an error with this code rather than as a state of
+// its own: the control plane branches on `errCode` to count the timed-out
+// commands, and it must not have to learn a second vocabulary for them.
+//
+// English ASCII, like every other string this extension hands to an agent:
+// no message the agent reads carries a non-ASCII byte, and the Chinese in
+// this file lives in comments, where it belongs.
+const BATCH_TIMEOUT_ERROR_CODE = 'batch_timeout';
+const BATCH_TIMEOUT_MESSAGE_SAFE =
+  'batch timed out; this command did not complete and can be retried';
+const BATCH_TIMEOUT_MESSAGE_SIDE_EFFECT =
+  'batch timed out; this command may already have taken effect (the click may have gone through, a type may have been entered). Confirm the page state before retrying.';
+
+// Commands whose retry is not automatically harmless.
+const SIDE_EFFECT_COMMANDS = new Set<string>(['click', 'type']);
+
+// Commands that cannot run inside a batch.
+//
+// tab:new: the new tab's id is only known after it is created, so nothing
+// later in the batch can address it.
+//
+// tab:close: Chrome reuses tab ids, so a batch that closes 123 and opens a
+// tab can come back holding 123, and a later command would hit a
+// completely different tab.
+//
+// batch: a batch inside a batch is a second execution model, and the
+// contract has one.
+const FORBIDDEN_IN_BATCH = new Set<string>(['tab:new', 'tab:close', 'batch']);
+
+// The commands that read their target tab from params.tabId rather than
+// from the envelope's tabId. tab:switch and tab:close are the two: the CLI
+// and the MCP layer both write the target into params AND mirror it into
+// the envelope, and these two commands read the copy in params.
+//
+// A batch member names its target in the member's tabId, so for these two
+// commands the member's tabId has to be bridged into params.tabId —
+// otherwise a batch's tab:switch would read an absent target and act on
+// whichever tab happened to be active, reporting success for a tab it
+// never touched. The bridge only fills a missing value: a caller that
+// sent params.tabId explicitly still wins.
+const TARGET_IN_PARAMS_COMMANDS = new Set<string>(['tab:switch', 'tab:close']);
+
+// The commands that run in the content script. Only these care whether the
+// tab's content script was already ensured.
+const DOM_COMMANDS = new Set<string>([
+  'click',
+  'type',
+  'select',
+  'scroll',
+  'hover',
+  'gettext',
+  'gethtml',
+  'snapshot',
+  'wait:element',
+]);
+
+// The commands that replace the page — and with it the content script that
+// was ensured for the previous one.
+const NAVIGATION_COMMANDS = new Set<string>([
+  'navigate',
+  'goBack',
+  'goForward',
+  'refresh',
+]);
+
+type BudgetOutcome<T> =
+  | { kind: 'settled'; value: T }
+  | { kind: 'failed'; error: unknown }
+  | { kind: 'timeout' };
+
+/**
+ * Races a command against the batch deadline.
+ *
+ * When the deadline wins, the command keeps running: the extension has no
+ * cancel channel into the page, so the only honest thing is to stop waiting
+ * and report the timeout. Its late result is dropped — the caller has
+ * already been told this command timed out, and a result arriving after
+ * that has nowhere left to go.
+ *
+ * The rejection is caught here rather than at the race, so a command that
+ * fails *after* the deadline expired does not surface as an unhandled
+ * rejection in the service worker.
+ */
+async function raceAgainstDeadline<T>(
+  work: Promise<T>,
+  deadline: number,
+): Promise<BudgetOutcome<T>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expiry = new Promise<{ kind: 'timeout' }>((resolve) => {
+    timer = setTimeout(
+      () => resolve({ kind: 'timeout' }),
+      Math.max(0, deadline - Date.now()),
+    );
+  });
+  const settled = work.then(
+    (value) => ({ kind: 'settled', value }) as const,
+    (error: unknown) => ({ kind: 'failed', error }) as const,
+  );
+  try {
+    return await Promise.race([settled, expiry]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * The machine-readable code for a command that failed inside a batch.
+ *
+ * The policy reason and the content-script reason are the codes that
+ * already travel on the wire for a single command, so a batch reports them
+ * under the same names — a consumer branching on `errCode` does not have to
+ * learn a second vocabulary. Everything else is a plain failure of the
+ * command itself.
+ */
+function batchErrorCode(error: unknown): string {
+  if (error instanceof PolicyDeniedError) return error.denial.reason;
+  if (error instanceof ContentScriptUnavailableError) return error.reason;
+  return 'command_failed';
+}
+
+function batchErrorMessage(error: unknown): string {
+  if (error instanceof PolicyDeniedError) {
+    return humanDenialMessage(error.denial);
+  }
+  if (error instanceof ContentScriptUnavailableError) return error.message;
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+function forbiddenInBatchMessage(command: string): string {
+  switch (command) {
+    case 'tab:new':
+      return "tab:new is not allowed inside a batch: the new tab's id is only known after it is created, so later commands in the batch cannot address it";
+    case 'tab:close':
+      return 'tab:close is not allowed inside a batch: Chrome reuses tab ids, so later commands in the batch may hit a different tab';
+    default:
+      return 'a batch cannot be nested inside another batch';
+  }
+}
+
+/**
+ * Run a batch: N commands, in order, under one budget, answered with one
+ * result per command.
+ *
+ * The results array is parallel to the request's `commands` array — same
+ * length, same order, `index` matching position — because an agent that
+ * cannot line a result up with its command has to guess which command
+ * produced which answer.
+ */
+async function executeBatch(
+  params: Record<string, unknown>,
+): Promise<BatchResult> {
+  const rawCommands = params.commands;
+  if (!Array.isArray(rawCommands)) {
+    throw new Error('Batch requires a commands array');
+  }
+  const commands = rawCommands as BatchCommand[];
+  const budgetMs =
+    typeof params.budgetMs === 'number' &&
+    Number.isFinite(params.budgetMs) &&
+    params.budgetMs > 0
+      ? params.budgetMs
+      : DEFAULT_BATCH_BUDGET_MS;
+  const deadline = Date.now() + budgetMs;
+  const results: BatchCommandResult[] = [];
+
+  // Tabs whose content script this batch has already ensured. A second DOM
+  // command on the same tab would otherwise pay a tabs.get plus a ping
+  // round trip again, and the ping runs on the page's main thread — the one
+  // place a busy page makes the wait long.
+  const ensuredTabs = new Set<number>();
+
+  for (let index = 0; index < commands.length; index += 1) {
+    const raw = commands[index] as unknown;
+    // A malformed entry is that entry's problem, not the batch's: the
+    // router validates the wire data, but a null here would otherwise take
+    // the whole batch down with it instead of answering for one command.
+    const cmd = (
+      typeof raw === 'object' && raw !== null ? raw : {}
+    ) as BatchCommand;
+    const command = typeof cmd.command === 'string' ? cmd.command : '';
+    const tabId = typeof cmd.tabId === 'number' ? cmd.tabId : undefined;
+    const identity = {
+      index,
+      command,
+      ...(tabId !== undefined ? { tabId } : {}),
+    };
+
+    // A forbidden command is reported wherever it sits, before the budget is
+    // consulted: the answer does not depend on how much time was left, and
+    // an agent told only "not started" learns nothing about the command it
+    // has to take out of the batch.
+    if (FORBIDDEN_IN_BATCH.has(command)) {
+      results.push({
+        ...identity,
+        state: 'error',
+        errCode: 'forbidden_in_batch',
+        message: forbiddenInBatchMessage(command),
+      });
+      continue;
+    }
+
+    const remaining = deadline - Date.now();
+    if (remaining < MIN_BATCH_BUDGET_MS) {
+      results.push({ ...identity, state: 'not_started' });
+      continue;
+    }
+
+    const runCommand = async (): Promise<unknown> => {
+      // Every command inside a batch is gated on its own, exactly as it
+      // would be if it had arrived on its own. The batch container was
+      // gated by the caller; this is the member's own gate.
+      const memberParams = { ...(cmd.params ?? {}) };
+      if (
+        TARGET_IN_PARAMS_COMMANDS.has(command) &&
+        memberParams.tabId === undefined &&
+        tabId !== undefined
+      ) {
+        memberParams.tabId = tabId;
+      }
+      const gate = await applyPolicyGate(cmd.command, tabId, memberParams);
+
+      // Takeover re-check at the execution point, per command — not once
+      // for the batch. The user can reach for the kill switch between two
+      // commands of the same batch, and the second one has to see it.
+      await assertTakeoverUnchanged(cmd.command, gate.origin);
+
+      // The command's own budget, clamped into what is left of the
+      // batch's. Clamping is what makes the innermost rejection land
+      // before the outer give-up.
+      //
+      // Only a budget the command already carries is clamped. A command
+      // that declares none keeps its own default — wait:element waits ten
+      // seconds for an element whether it is alone or in a batch, and
+      // handing it the batch's whole remaining window would make the same
+      // command behave differently in the two places. A command that runs
+      // past the batch's window is reported as a timeout, which is what
+      // "the budget ran out while the command was still running" means.
+      const left = deadline - Date.now();
+      const ownTimeout =
+        typeof memberParams.timeout === 'number'
+          ? memberParams.timeout
+          : undefined;
+      if (ownTimeout !== undefined) {
+        // Never zero. A zero timeout is falsy downstream, so the
+        // command would fall back to its own default — ten seconds for
+        // wait:element, thirty for navigate — and keep running long
+        // after the batch gave up, which is the opposite of what the
+        // clamp is for: the innermost rejection has to land before the
+        // outer give-up.
+        memberParams.timeout = Math.min(
+          ownTimeout,
+          Math.max(1, left - IN_PAGE_TIMEOUT_SLACK_MS),
+        );
+      }
+
+      return await executeCommand(cmd.command, tabId, memberParams, {
+        origin: gate.origin,
+        sensitiveApproved: gate.sensitiveApproved,
+        skipEnsure: tabId !== undefined && ensuredTabs.has(tabId),
+      });
+    };
+
+    const outcome = await raceAgainstDeadline(runCommand(), deadline);
+
+    if (outcome.kind === 'timeout') {
+      // A timeout is a reason the command failed, not a state of its own:
+      // the consumer branches on `errCode`, and the message says whether
+      // retrying is safe.
+      results.push({
+        ...identity,
+        state: 'error',
+        errCode: BATCH_TIMEOUT_ERROR_CODE,
+        message: SIDE_EFFECT_COMMANDS.has(command)
+          ? BATCH_TIMEOUT_MESSAGE_SIDE_EFFECT
+          : BATCH_TIMEOUT_MESSAGE_SAFE,
+      });
+      // Everything after this never started. Marked rather than dropped:
+      // the results array is parallel to the request, and an agent that
+      // cannot tell which commands ran is left guessing.
+      for (let rest = index + 1; rest < commands.length; rest += 1) {
+        const restRaw = commands[rest] as unknown;
+        const restCmd = (
+          typeof restRaw === 'object' && restRaw !== null ? restRaw : {}
+        ) as BatchCommand;
+        const restTabId =
+          typeof restCmd.tabId === 'number' ? restCmd.tabId : undefined;
+        results.push({
+          index: rest,
+          command: typeof restCmd.command === 'string' ? restCmd.command : '',
+          ...(restTabId !== undefined ? { tabId: restTabId } : {}),
+          state: 'not_started',
+        });
+      }
+      break;
+    }
+
+    if (outcome.kind === 'failed') {
+      results.push({
+        ...identity,
+        state: 'error',
+        errCode: batchErrorCode(outcome.error),
+        message: batchErrorMessage(outcome.error),
+      });
+      // A failed command may have left the tab without a listener (a
+      // navigation that tore the page down mid-command), so the next
+      // command on that tab ensures again rather than trusting the cache.
+      if (tabId !== undefined) ensuredTabs.delete(tabId);
+      continue;
+    }
+
+    results.push({ ...identity, state: 'ok', data: outcome.value });
+
+    if (tabId !== undefined) {
+      if (DOM_COMMANDS.has(command)) {
+        ensuredTabs.add(tabId);
+      }
+      if (NAVIGATION_COMMANDS.has(command)) {
+        // A navigation replaces the document, and with it the content
+        // script that was ensured for the previous one.
+        ensuredTabs.delete(tabId);
+      }
+    }
+  }
+
+  return { results };
+}
+
+/**
+ * Internal entry point used by the chrome.runtime.onMessage('command') path
+ * (which wraps `PolicyDeniedError` in the WS-contract `{status:'error',
+ * denial:{...}}` envelope) and by the orchestration-layer test in
+ * `tests/background-gate.test.ts`. Not a public API for side-panel/settings/
+ * content modules — those go through the WS message channel so the denial
+ * envelope reaches the bridge-core consumer intact.
+ *
+ * @internal
+ */
+export async function handleCommand(
+  msg: CommandMessage,
+): Promise<CommandResultMap[CommandType]> {
+  const { payload } = msg;
+  const { command, tabId, params } = payload;
+
+  const { origin, sensitiveApproved } = await applyPolicyGate(
+    command,
+    tabId,
+    params,
+  );
+
+  if (command === 'batch') {
+    return await executeBatch(params);
+  }
+
+  return await executeCommand(command, tabId, params, {
+    origin,
+    sensitiveApproved,
+  });
 }
 
 async function sendToContentScript(
   tabId: number | undefined,
   payload: Record<string, unknown>,
   beforeSend?: () => void | Promise<void>,
+  options?: { skipEnsure?: boolean },
 ): Promise<unknown> {
   if (typeof tabId !== 'number') {
     throw new Error('Missing required tabId');
@@ -792,6 +1221,7 @@ async function sendToContentScript(
     tabId,
     { type: 'command', payload },
     beforeSend,
+    options,
   );
 }
 

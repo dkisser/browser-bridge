@@ -285,6 +285,23 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 			"editable from here.",
 		InputSchema: toolInputSchemas["memory_show"],
 	}, s.executeMemoryShow)
+	// The batch tool runs several commands in one round trip. It is the one
+	// tool here that is about the shape of a task rather than about the
+	// browser: it exists to cut the number of agent turns, and its
+	// description says when to reach for it.
+	mcp.AddTool(mcpServer, &mcp.Tool{
+		Name:        "batch",
+		Description: batchDescription,
+		InputSchema: toolInputSchemas["batch"],
+	}, s.executeBatch)
+	// The cleanup tool is daemon-local, like the memory tools: it reads and
+	// deletes files under the data directory, and it does not touch the
+	// browser.
+	mcp.AddTool(mcpServer, &mcp.Tool{
+		Name:        "batch_cleanup",
+		Description: batchCleanupDescription,
+		InputSchema: toolInputSchemas["batch_cleanup"],
+	}, s.executeBatchCleanup)
 }
 
 // --- Argument shapes (json tags match the zod property names) ---
@@ -376,9 +393,9 @@ func (s *MCPServer) executeNavigate(ctx context.Context, req *mcp.CallToolReques
 		name:   "navigate",
 		tabID:  args.TabID,
 		params: navParams{URL: args.URL, TabID: args.TabID, Timeout: int(budget.Milliseconds())},
-		// waitBudget makes transportTimeout use budget+waitSlack, and
+		// budget makes transportTimeout use budget+waitSlack, and
 		// signals that params carries an in-page budget.
-		waitBudget: budget,
+		budget: budget,
 	}, args.TimeoutMS, "Navigation failed",
 		fmt.Sprintf("Navigated to %s in tab %d", args.URL, args.TabID))
 }
@@ -398,20 +415,20 @@ func (s *MCPServer) executeNavigate(ctx context.Context, req *mcp.CallToolReques
 func (s *MCPServer) executeGoBack(ctx context.Context, req *mcp.CallToolRequest, args tabIDTimeoutArgs) (*mcp.CallToolResult, any, error) {
 	budget := s.commandTimeout(args.TimeoutMS)
 	return s.runMessageTool(ctx, req, "go_back", commandSpec{
-		name:       "goBack",
-		tabID:      args.TabID,
-		params:     waitParams{Timeout: int(budget.Milliseconds()), TabID: args.TabID},
-		waitBudget: budget,
+		name:   "goBack",
+		tabID:  args.TabID,
+		params: waitParams{Timeout: int(budget.Milliseconds()), TabID: args.TabID},
+		budget: budget,
 	}, args.TimeoutMS, "Go back failed", "Went back")
 }
 
 func (s *MCPServer) executeGoForward(ctx context.Context, req *mcp.CallToolRequest, args tabIDTimeoutArgs) (*mcp.CallToolResult, any, error) {
 	budget := s.commandTimeout(args.TimeoutMS)
 	return s.runMessageTool(ctx, req, "go_forward", commandSpec{
-		name:       "goForward",
-		tabID:      args.TabID,
-		params:     waitParams{Timeout: int(budget.Milliseconds()), TabID: args.TabID},
-		waitBudget: budget,
+		name:   "goForward",
+		tabID:  args.TabID,
+		params: waitParams{Timeout: int(budget.Milliseconds()), TabID: args.TabID},
+		budget: budget,
 	}, args.TimeoutMS, "Go forward failed", "Went forward")
 }
 
@@ -516,8 +533,8 @@ func (s *MCPServer) executeHover(ctx context.Context, req *mcp.CallToolRequest, 
 // it is the in-page budget plus waitSlack, so the content script's rejection
 // reaches the agent before the control plane gives up on it.
 func transportTimeout(s *MCPServer, spec commandSpec, timeoutMS *int) time.Duration {
-	if spec.waitBudget > 0 {
-		return spec.waitBudget + core.InPageTimeoutSlack
+	if spec.budget > 0 {
+		return spec.budget + core.InPageTimeoutSlack
 	}
 	return s.commandTimeout(timeoutMS)
 }
@@ -532,16 +549,16 @@ func (s *MCPServer) executeWaitElement(ctx context.Context, req *mcp.CallToolReq
 			Timeout:  int(budget.Milliseconds()),
 			TabID:    args.TabID,
 		},
-		waitBudget: budget,
+		budget: budget,
 	}, args.TimeoutMS, "Wait element failed", fmt.Sprintf("Element %s found", args.Selector))
 }
 
 func (s *MCPServer) executeWaitNavigation(ctx context.Context, req *mcp.CallToolRequest, args tabIDTimeoutArgs) (*mcp.CallToolResult, any, error) {
 	budget := s.commandTimeout(args.TimeoutMS)
 	return s.runMessageTool(ctx, req, "wait_navigation", commandSpec{
-		name:       "wait:navigation",
-		tabID:      args.TabID,
-		params:     waitParams{Timeout: int(budget.Milliseconds()), TabID: args.TabID},
-		waitBudget: budget,
+		name:   "wait:navigation",
+		tabID:  args.TabID,
+		params: waitParams{Timeout: int(budget.Milliseconds()), TabID: args.TabID},
+		budget: budget,
 	}, args.TimeoutMS, "Wait navigation failed", "Navigation complete")
 }

@@ -100,6 +100,11 @@ type MCPOptions struct {
 	// card. Both are nil when self-learning is disabled, and the tools say so
 	// rather than failing.
 	Memories MemoryReader
+	// DataDir is the persistent-data directory ($BB_HOME/data). The batch
+	// tools need it: a batch result too large to return is written there,
+	// and the tool that cleans those files up has to find the same
+	// directory the daemon wrote them to.
+	DataDir string
 }
 
 // MCPServer is the Go port of src/mcp/server.ts. Where the TS server dials
@@ -117,6 +122,9 @@ type MCPServer struct {
 	logger         *log.Logger
 	memory         core.MemoryHook
 	memories       MemoryReader
+	// dataDir is the persistent-data directory, where the batch result
+	// files live. It is the same directory the router writes them to.
+	dataDir string
 
 	httpServer *nethttp.Server
 	tracker    *Tracker
@@ -142,6 +150,7 @@ func NewMCP(opts MCPOptions) *MCPServer {
 		logger:         opts.Logger,
 		memory:         opts.Memory,
 		memories:       opts.Memories,
+		dataDir:        opts.DataDir,
 	}
 }
 

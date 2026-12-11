@@ -160,6 +160,12 @@ const OBSERVER_COMMANDS_ARR = [
   'goBack',
   'goForward',
   'refresh',
+  // A batch is a container, not an action: every command inside it is
+  // classified and gated on its own, so the container has no origin of its
+  // own to check and no level to inherit. Classifying it as an observer is
+  // what says "the container itself asks nothing" — the members still ask
+  // everything they always asked.
+  'batch',
 ] as const;
 
 // Reaching a new origin or carrying page content out of one. `tab:new` with a

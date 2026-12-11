@@ -158,6 +158,7 @@ func Run(ctx context.Context, cfg Config) error {
 		Logger:         logger,
 		Memory:         memoryHook(mem),
 		Memories:       memoryReader(mem, st.DataDir()),
+		DataDir:        st.DataDir(),
 	})
 
 	// Start order matches index.ts: browser, inbound, MCP.

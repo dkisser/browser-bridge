@@ -169,6 +169,78 @@ type ScreenshotResult struct {
 	DataURL string `json:"dataUrl"`
 }
 
+// BatchCommand is one command inside a batch: the same `{command, tabId,
+// params}` triple a single command uses, so a batch member is spelled exactly
+// like the command it stands for.
+type BatchCommand struct {
+	Command string          `json:"command"`
+	TabID   int             `json:"tabId,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+// BatchParams is the `params` of a batch command payload.
+type BatchParams struct {
+	// BudgetMs is the total budget for the whole batch, in milliseconds.
+	BudgetMs int `json:"budgetMs,omitempty"`
+	// Commands are the batch members, in execution order.
+	Commands []BatchCommand `json:"commands"`
+}
+
+// The four states a batch member can end in.
+//
+// `stored` is `ok` with the result written to a file instead of the response,
+// because it did not fit the presentation limit.
+//
+// A timeout is not a state of its own: it is `error` carrying the error code
+// `batch_timeout`. A timeout is a reason a command failed rather than a
+// different kind of outcome, and the control plane has to be able to tell it
+// apart from an ordinary failure without learning a second vocabulary
+// (ADR-0045).
+const (
+	BatchStateOK         = "ok"
+	BatchStateError      = "error"
+	BatchStateNotStarted = "not_started"
+	BatchStateStored     = "stored"
+)
+
+// BatchCommandResult is one member's outcome.
+type BatchCommandResult struct {
+	// Index is the member's position in the request, so a caller can line the
+	// results up with the commands it sent even when some of them failed.
+	Index   int    `json:"index"`
+	Command string `json:"command"`
+	TabID   int    `json:"tabId,omitempty"`
+	State   string `json:"state"`
+	// Data is the command's own result, the same shape a single command
+	// returns. It is absent for every state but `ok`.
+	Data json.RawMessage `json:"data,omitempty"`
+	// ErrCode and Message describe a failure. `batch_timeout` uses ErrCode
+	// "batch_timeout" and a message that says whether a retry is safe.
+	ErrCode string `json:"errCode,omitempty"`
+	Message string `json:"message,omitempty"`
+	// File and SizeChars are set instead of Data when the result was too
+	// large to return and was written to a file.
+	File      string `json:"file,omitempty"`
+	SizeChars int    `json:"sizeChars,omitempty"`
+}
+
+// BatchResult is the `data` of a batch response: one result per member.
+type BatchResult struct {
+	Results []BatchCommandResult `json:"results"`
+}
+
+// BatchSummary counts the members by state. It is computed by the control
+// plane, not the extension, because the control plane is the one that turns an
+// oversized result into a stored one and so is the only place that knows which
+// bucket a member ended in.
+type BatchSummary struct {
+	Completed  int `json:"completed"`
+	Errored    int `json:"errored"`
+	TimedOut   int `json:"timedOut"`
+	NotStarted int `json:"notStarted"`
+	Stored     int `json:"stored"`
+}
+
 // Denial is Denial in packages/shared/src/policy.ts: the structured form of
 // a policy rejection. The extension sends it alongside the human-readable
 // `error` / `message` pair; Reason repeats `error` so a consumer that only

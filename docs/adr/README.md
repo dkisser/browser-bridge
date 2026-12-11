@@ -53,6 +53,7 @@ ADR records what changed since. Read the chain, not just the newest file.
 | [0042](./0042-a-tapered-sweep-with-a-spectrum-fill.md) | The logo is a tapered sweep with a spectrum fill; icons ship one PNG per size | |
 | [0043](./0043-one-mark-two-grounds.md) | One mark, two grounds: a light and a dark asset family, same colours | 0042 |
 | [0044](./0044-the-go-implementation-is-the-only-one.md) | The Go implementation is the only one; the fixtures are the frozen reference | [0012](./0012-control-plane-and-cli-in-go.md) — the rewrite transition is closed |
+| [0045](./0045-a-batch-is-one-round-trip.md) | A batch is one round trip: N ordered commands, one budget, one response | |
 
 ## The foundations (0001–0016)
 

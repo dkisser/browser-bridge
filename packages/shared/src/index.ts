@@ -51,6 +51,10 @@ export {
   renderSnapshotTree,
 } from './snapshot';
 export type {
+  BatchCommand,
+  BatchCommandResult,
+  BatchParams,
+  BatchResult,
   BrowserConnection,
   BrowserStatus,
   ClickResult,

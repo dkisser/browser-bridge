@@ -454,9 +454,20 @@ func buildSegments(recs []TraceRecord, from int64, carried map[string]TraceRecor
 				cur.browser = r.Browser
 			}
 
-			if r.Outcome == OutcomeOK {
+			switch r.Outcome {
+			case OutcomeOK:
 				consumeSuccess(cur, r, cmd)
-			} else {
+			case OutcomeTimeout, OutcomeSkipped:
+				// Neither is a failure, and the failure tier is the one a
+				// card trusts most — so putting either in it teaches a
+				// lesson that was never observed.
+				//
+				// A command that timed out may well have taken effect: the
+				// batch's budget ran out, not the site. A command that
+				// never started was never dispatched at all. Both are
+				// "we do not know", and "we do not know" is not evidence
+				// about the site.
+			default:
 				cur.failures = append(cur.failures, failureOf(r, cmd))
 			}
 		}
