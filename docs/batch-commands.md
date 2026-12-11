@@ -328,11 +328,14 @@ Batch summary: 4 ok | 0 failed | 0 timed out | 0 not started | 0 stored
 - **大结果落盘而不是报错**：对一个大页面跑 `gethtml`，应看到
   `too large, saved to a file` 加一个路径。
 
-回归测试在代码里：`apps/bridge-core/internal/core/batch_test.go`（五桶计数、落盘、
-清理）、`apps/bridge-core/internal/core/router_batch_test.go`（上限与拒绝规则）、
-`apps/bridge-core/e2e/batch_test.go`（端到端四态）、`apps/extension/tests/batch-command.test.ts`
-（扩展侧的顺序执行与超时）。为什么是「一个往返」见
-[ADR-0045](./adr/0045-a-batch-is-one-round-trip.md)。
+回归测试在代码里：
+
+- `apps/bridge-core/internal/core/batch_test.go`——五个桶的计数、落盘、清理
+- `apps/bridge-core/internal/core/router_batch_test.go`——上限、拒绝规则、trace 的形状
+- `apps/bridge-core/e2e/batch_test.go`——MCP 与 CLI 两条入口的端到端
+- `apps/extension/tests/batch-command.test.ts`——扩展侧的顺序执行、四个状态与超时
+
+为什么是「一个往返」见 [ADR-0045](./adr/0045-a-batch-is-one-round-trip.md)。
 
 ---
 
