@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 package memory
 
 import (
@@ -511,7 +513,7 @@ func TestCompressSendsOpenAIWireFormat(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Setenv(envAPIKey, "sk-test")
 	t.Setenv(envBaseURL, srv.URL)
-	// httptest serves plain HTTP on loopback, which is the local-proxy case
+	// httptest serves plain HTTP on loopback, which is the plain-HTTP case
 	// BRIDGE_MEMORY_ALLOW_INSECURE exists for.
 	t.Setenv(envAllowInsecure, "1")
 	c := NewCompressorFromEnv()
@@ -554,7 +556,7 @@ func TestCompressFailureIsNotFatal(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Setenv(envAPIKey, "sk-test")
 	t.Setenv(envBaseURL, srv.URL)
-	// httptest serves plain HTTP on loopback, which is the local-proxy case
+	// httptest serves plain HTTP on loopback, which is the plain-HTTP case
 	// BRIDGE_MEMORY_ALLOW_INSECURE exists for.
 	t.Setenv(envAllowInsecure, "1")
 	c := NewCompressorFromEnv()
@@ -727,7 +729,7 @@ func TestCompressRefusesAPlaintextEndpointByDefault(t *testing.T) {
 	// And the opt-in still works, because a local proxy is a real setup.
 	t.Setenv(envAllowInsecure, "1")
 	if c := NewCompressorFromEnv(); c == nil {
-		t.Fatal("the local-proxy opt-in was refused")
+		t.Fatal("the plain-HTTP opt-in was refused")
 	}
 	// https needs no opt-in.
 	t.Setenv(envBaseURL, "https://api.example.invalid/v1")

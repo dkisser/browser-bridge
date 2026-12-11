@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 package http
 
 import (
@@ -16,7 +18,7 @@ import (
 // buffer exists for: a command sent during the reconnect tolerance is held
 // and delivered when the extension comes back. Resolving only to online
 // browsers meant an agent's tool call failed for the whole 5s window with
-// "No browser connected. Start the extension/local-proxy first." — advice to
+// "No browser connected. Start the extension first." — advice to
 // go start an extension that was running and merely reconnecting, and advice
 // the CLI path did not give because it skips this resolver entirely.
 func resolveBrowser(explicit string, browsers []core.BrowserConnection) (browserID, failureMessage string) {
@@ -50,7 +52,7 @@ func resolveBrowser(explicit string, browsers []core.BrowserConnection) (browser
 		}
 	}
 	candidates := online
-	distinguishing := "No browser connected. Start the extension/local-proxy first."
+	distinguishing := "No browser connected. Start the extension first."
 	if len(candidates) == 0 && len(reconnecting) > 0 {
 		candidates = reconnecting
 		distinguishing = "No browser connected."

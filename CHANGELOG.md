@@ -4,6 +4,9 @@ All notable changes to Browser Bridge are documented here. The format follows [K
 
 ## [Unreleased]
 
+### Fixed
+- **The "no browser connected" guidance no longer points at a process that does not exist.** When a tool call arrived with no browser connected, the control plane answered `No browser connected. Start the extension/local-proxy first.` — advice carried over verbatim from the Bun era, when `local-proxy` really was a separate binary the user had to start. ADR-0011 merged that process into `bridge-core`, and ADR-0013 folded the control plane into the hidden `bridge serve` subcommand of the single `bridge` binary, so the name has referred to nothing a user can start for several releases. `CONTEXT.md` already lists it among the avoided terms. The message now reads `No browser connected. Start the extension first.`
+
 ## [0.4.6] - 2026-10-14
 
 ### Changed

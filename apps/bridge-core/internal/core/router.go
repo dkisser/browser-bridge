@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 package core
 
 import (
@@ -68,7 +70,7 @@ type Router struct {
 	// inboundByID tracks which inbound connection submitted which envelope
 	// id, so a response coming back from the extension is routed to the exact
 	// caller instead of being broadcast (which is what the pre-merge
-	// ws-server did).
+	// architecture did).
 	inboundByID map[string]TextSender
 	// inboundTimers mirrors inboundByID: each entry's TTL fires
 	// defaultRouteTTL after a successful SendToExtension so a hung

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 // Policy state: the extension's persisted policy data (ADR-0006..0009).
 // Single chrome.storage.local key, deep-merged over defaults so older or
 // partial stored objects still yield a complete PolicyState.
@@ -53,7 +55,7 @@ export interface PolicyState {
   takeover: boolean;
   // Tabs created by the agent via tab:new — closable without approval.
   agentTabs: number[];
-  // Pairing token for the local-proxy WebSocket upgrade.
+  // Pairing token for the bridge WebSocket upgrade.
   pairingToken: string | null;
   // Recent denials, surfaced as approval cards in the side panel.
   recentDenials: Denial[];

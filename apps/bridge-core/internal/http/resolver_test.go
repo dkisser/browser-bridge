@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 package http
 
 import (
@@ -40,7 +42,7 @@ func TestResolveBrowser(t *testing.T) {
 		{
 			name:     "implicit none online",
 			browsers: []core.BrowserConnection{{BrowserID: "b-1", UserID: "extension", Status: core.StatusOffline, LastSeen: 1}},
-			wantFail: "No browser connected. Start the extension/local-proxy first.",
+			wantFail: "No browser connected. Start the extension first.",
 		},
 		{
 			name:     "implicit single online",
@@ -210,7 +212,7 @@ func TestResolveBrowserTargetsReconnectingBrowsers(t *testing.T) {
 		{
 			name:     "an offline browser is not a candidate",
 			browsers: []core.BrowserConnection{offline},
-			wantFail: "No browser connected. Start the extension/local-proxy first.",
+			wantFail: "No browser connected. Start the extension first.",
 		},
 	}
 

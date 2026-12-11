@@ -1,3 +1,5 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
 package http
 
 import (
@@ -401,7 +403,7 @@ func TestBrowserResolutionErrors(t *testing.T) {
 		{
 			name:     "no browsers",
 			browsers: nil,
-			wantText: "Tool 'click' execution failed: No browser connected. Start the extension/local-proxy first.",
+			wantText: "Tool 'click' execution failed: No browser connected. Start the extension first.",
 		},
 		{
 			name: "two online browsers",
@@ -668,7 +670,7 @@ func TestScreenshot(t *testing.T) {
 // A command aimed at a browser that is between sockets must reach the router
 // so it can be buffered, not be refused at resolution. Refusing here meant an
 // agent's tool call failed for the whole reconnect window with "No browser
-// connected. Start the extension/local-proxy first." — advice to start an
+// connected. Start the extension first." — advice to start an
 // extension that was running — while the CLI path, which skips resolution
 // entirely, kept working. That made the reconnect tolerance, and the buffer
 // behind it, unreachable from the entry point agents actually use.

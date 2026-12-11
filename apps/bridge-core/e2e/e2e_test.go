@@ -1,3 +1,6 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
+
 // Package e2e is the Phase 1 spike test: it runs the real Go control plane
 // on alternate ports (3101/3102/3103 — 3001-3003 belong to the production
 // install on the maintainer machine and are never touched) and drives it
@@ -685,7 +688,7 @@ func TestMCPPageinfoNoBrowser(t *testing.T) {
 	if !ok {
 		t.Fatalf("content[0] = %T, want text", result.Content[0])
 	}
-	want := "Tool 'pageinfo' execution failed: No browser connected. Start the extension/local-proxy first."
+	want := "Tool 'pageinfo' execution failed: No browser connected. Start the extension first."
 	if text.Text != want {
 		t.Fatalf("tool error = %q, want %q", text.Text, want)
 	}
