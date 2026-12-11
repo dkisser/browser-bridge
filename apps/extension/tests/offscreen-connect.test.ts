@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { FakeSocket, listener, sockets } from './helpers/offscreen-env';
+import { sourceFilesIn } from './helpers/source-files';
 
 // The offscreen document holds the extension's one WebSocket to the control
 // plane, and the service worker asks it to (re)connect on every wake.
@@ -15,64 +18,10 @@ import { describe, expect, it } from 'bun:test';
 // registers is what the assertions talk to. The module keeps its socket
 // between calls, so each test starts by rotating the token — which is the
 // one case that legitimately replaces the socket.
-
-type Listener = (
-  request: unknown,
-  sender: unknown,
-  sendResponse: (response: unknown) => void,
-) => boolean | undefined;
-
-class FakeSocket {
-  static readonly CONNECTING = 0;
-  static readonly OPEN = 1;
-  static readonly CLOSING = 2;
-  static readonly CLOSED = 3;
-
-  readyState: number = FakeSocket.OPEN;
-  closed = false;
-  sent: string[] = [];
-
-  constructor(
-    readonly url: string,
-    readonly protocols?: string | string[],
-  ) {}
-
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {
-    this.closed = true;
-    this.readyState = FakeSocket.CLOSED;
-  }
-  send(data: string): void {
-    this.sent.push(data);
-  }
-}
-
-const sockets: FakeSocket[] = [];
-let listener: Listener | undefined;
-
-const globals = globalThis as Record<string, unknown>;
-
-class FakeWebSocket extends FakeSocket {
-  constructor(url: string, protocols?: string | string[]) {
-    super(url, protocols);
-    sockets.push(this);
-  }
-}
-
-globals.WebSocket = FakeWebSocket;
-globals.chrome = {
-  runtime: {
-    onMessage: {
-      addListener: (l: Listener) => {
-        listener = l;
-      },
-    },
-    sendMessage: () => Promise.resolve(),
-  },
-};
-
-await import('../src/offscreen');
+//
+// The import and the stubs live in helpers/offscreen-env.ts because offscreen
+// registers its listener at import time: Bun evaluates a module once per
+// test run, so a second file importing it would never see the registration.
 
 /** The message the service worker sends on every wake. */
 function connectWs(token: string | null): void {
@@ -126,6 +75,26 @@ describe('the offscreen socket survives a service worker wake', () => {
     connectWs('token-dead');
 
     expect(sockets.length).toBe(before + 1);
+  });
+
+  // Bun evaluates a module once per test run, so offscreen.ts registers its
+  // listener exactly once — against the chrome stub of whichever file
+  // imported it first. A second importer means this file's listener is
+  // undefined and these tests fail, in an order that depends on how Bun runs
+  // the files: it failed on CI (Bun 1.4.5) and passed locally (Bun 1.3.14).
+  // The helper is the only importer; this keeps it that way, loudly, instead
+  // of leaving the next person to rediscover it from a red build.
+  it('is imported from one place only', () => {
+    const importers: string[] = [];
+    for (const file of sourceFilesIn(new URL('.', import.meta.url))) {
+      const source = readFileSync(file, 'utf8');
+      if (/from\s+'[^']*offscreen'|import\([^)]*offscreen'/.test(source)) {
+        importers.push(file.pathname);
+      }
+    }
+    expect(importers).toEqual([
+      new URL('./helpers/offscreen-env.ts', import.meta.url).pathname,
+    ]);
   });
 
   it('drops the socket when the worker reports no token', () => {
