@@ -85,15 +85,21 @@ describe('the offscreen socket survives a service worker wake', () => {
   // The helper is the only importer; this keeps it that way, loudly, instead
   // of leaving the next person to rediscover it from a red build.
   it('is imported from one place only', () => {
+    // The whole apps/ tree, not just the tests: a source file importing the
+    // offscreen module would register its listener against that file's stub
+    // just as surely as another test file would.
+    const appsRoot = new URL('../../', import.meta.url);
     const importers: string[] = [];
-    for (const file of sourceFilesIn(new URL('.', import.meta.url))) {
+    for (const file of sourceFilesIn(appsRoot)) {
       const source = readFileSync(file, 'utf8');
-      if (/from\s+'[^']*offscreen'|import\([^)]*offscreen'/.test(source)) {
+      const imports =
+        /from\s+['"][^'"]*offscreen['"]|import\(\s*['"][^'"]*offscreen['"]/;
+      if (imports.test(source)) {
         importers.push(file.pathname);
       }
     }
     expect(importers).toEqual([
-      new URL('./helpers/offscreen-env.ts', import.meta.url).pathname,
+      new URL('extension/tests/helpers/offscreen-env.ts', appsRoot).pathname,
     ]);
   });
 
