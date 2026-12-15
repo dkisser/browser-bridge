@@ -351,20 +351,22 @@ MCP 端点地址为 `http://localhost:3003/mcp`。
 
 > 以下步骤仅适用于贡献者/开发者，终端用户无需安装 `bun` 或 `git`。
 
+在仓库根目录使用 `./scripts/bun.sh`，即可运行 [`.bun-version`](.bun-version) 中固定的 Bun 版本。CI 也读取同一个文件。
+
 ```bash
 # 1. 安装依赖
-bun install
+./scripts/bun.sh install
 
 # 2. 启动控制平面（bridge serve:CLI/WebSocket/MCP 控制平面 + 扩展桥接）
-bun run dev:core
+./scripts/bun.sh run dev:core
 
 # 3. 另一个终端构建扩展
-bun run dev:extension
+./scripts/bun.sh run dev:extension
 
 # 4. 在 Chrome 中加载 apps/extension/dist/ 作为解压扩展
 
 # 5. 运行 CLI
-bun run cli
+./scripts/bun.sh run cli
 ```
 
 ---

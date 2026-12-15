@@ -6,12 +6,14 @@ on:
       - main
     paths:
       - 'install/**'
+      - '.bun-version'
       - '.github/workflows/install-check.yml'
   push:
     branches:
       - main
     paths:
       - 'install/**'
+      - '.bun-version'
       - '.github/workflows/install-check.yml'
 
 jobs:
@@ -24,7 +26,7 @@ jobs:
       # CI validated it. The reason for the pin is in base-check.yml.
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.3.14'
+          bun-version-file: '.bun-version'
 
       - name: Install system test dependencies
         run: sudo apt-get update && sudo apt-get install -y bats unzip zip

@@ -407,20 +407,22 @@ See [`docs/architecture-diagram.html`](./docs/architecture-diagram.html) for the
 
 > The steps below are for contributors/developers only. End users do not need to install `bun` or `git`.
 
+Use `./scripts/bun.sh` from the repository root to run the Bun version pinned in [`.bun-version`](.bun-version). CI reads the same file.
+
 ```bash
 # 1. Install dependencies
-bun install
+./scripts/bun.sh install
 
 # 2. Start the control plane (bridge serve: CLI/WebSocket/MCP + extension bridge)
-bun run dev:core
+./scripts/bun.sh run dev:core
 
 # 3. In another terminal, build the extension
-bun run dev:extension
+./scripts/bun.sh run dev:extension
 
 # 4. Load apps/extension/dist/ as an unpacked extension in Chrome
 
 # 5. Run the CLI
-bun run cli
+./scripts/bun.sh run cli
 ```
 
 ---
