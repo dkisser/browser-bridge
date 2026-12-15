@@ -22,6 +22,8 @@ import {
   takeoverDenied,
 } from '@browser-bridge/shared';
 import { addTabToAgentGroup, queryAgentGroupIds } from './agent-group';
+import { listenForReminderClicks } from './approval-navigation';
+import { createReminderQueue, reminderChange } from './approval-reminders';
 import {
   type ChromeLike,
   ContentScriptUnavailableError,
@@ -1455,6 +1457,20 @@ chrome.downloads.onCreated.addListener((item) => {
     );
     if (recorded) await updateBadge();
   })().catch(console.error);
+});
+
+listenForReminderClicks();
+
+// Observe committed policy changes only. Loading a profile, enabling the
+// permission or reconnecting must never replay the backlog.
+const queueReminder = createReminderQueue();
+chrome.storage.local.onChanged.addListener(({ policyState }) => {
+  if (!policyState) return;
+  const change = reminderChange(
+    policyState.oldValue?.recentDenials ?? [],
+    policyState.newValue?.recentDenials ?? [],
+  );
+  if (change) void queueReminder(change);
 });
 
 // Re-pairing rotates the pairing token. The offscreen cannot watch storage

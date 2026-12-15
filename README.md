@@ -56,6 +56,8 @@ curl -fsSL https://github.com/dkisser/browser-bridge/releases/latest/download/in
 
 Load `~/Browser-Bridge/extension/` as an unpacked extension in Chrome. The bridge services start automatically. Requires Chrome 114 or later (the version that shipped the `sidePanel` API).
 
+To get approval reminders while you work in another app, turn on **Approvals → Desktop notifications** in the side panel and grant Chrome’s optional notification permission. The notification shows the pending approval count without site or action details. Click it to review requests in Chrome 116+, or open Browser Bridge manually in Chrome 114–115. Pin the extension to keep its badge visible.
+
 ### 2. Send your first command
 
 ```bash

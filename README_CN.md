@@ -54,6 +54,8 @@ curl -fsSL https://github.com/dkisser/browser-bridge/releases/latest/download/in
 
 在 Chrome 中加载 `~/Browser-Bridge/extension/` 作为解压扩展。bridge 服务会自动启动。
 
+想在使用其他应用时收到审批提醒，可以在扩展侧边栏打开 **Approvals → Desktop notifications**，再允许 Chrome 发送通知。桌面通知只显示待审批数量，不展示网站或操作详情。Chrome 116 及以上版本可点击通知查看审批，Chrome 114–115 需手动打开扩展。将扩展固定到工具栏还可以随时查看角标。
+
 ### 2. 发送第一条命令
 
 ```bash

@@ -48,9 +48,11 @@ globals.chrome = {
     local: {
       get: async () => ({}),
       set: async () => {},
+      onChanged: { addListener: () => {} },
     },
     onChanged: { addListener: () => {} },
   },
+  permissions: { onAdded: { addListener: () => {} } },
   tabs: {
     onRemoved: { addListener: () => {} },
   },
