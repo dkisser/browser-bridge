@@ -74,7 +74,7 @@
   margin-bottom: var(--space-md);
 }
 
-.panelActive > label {
+.panelHost .approvalReminderSwitch {
   display: flex;
   justify-content: space-between;
   padding: var(--space-sm) var(--space-md);

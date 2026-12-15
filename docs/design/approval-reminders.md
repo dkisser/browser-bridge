@@ -36,7 +36,7 @@ The first eligible request creates one notification even when Approvals is alrea
 >
 > 4 approvals pending
 
-Use the singular for one request. The only request information on the desktop is the category and count. Never include a site, URL, filename, command, field value or page text. The notification offers no approval or denial buttons.
+Use the singular for one request. Label the combined total as pending approvals. The distinction between origin access and one-time actions stays in the side panel, along with sites, URLs, filenames, commands, field values and page text. The notification offers no approval or denial buttons.
 
 ## While requests are pending
 
@@ -50,4 +50,4 @@ For example, three requests arrive while the human is in an editor. One notifica
 
 On a click, bring the most recently used normal Chrome window forward. Open its side panel, select **Approvals** and scroll to the top, even if that panel was already showing another tab. Show the current list. Leave other windows and the active web page alone. Receiving a notification by itself never changes the selected tab or takes focus.
 
-Keep the Chrome 114 minimum. [Opening a side panel programmatically](https://developer.chrome.com/docs/extensions/reference/api/sidePanel#method-open) requires Chrome 116 or later and a user gesture. On Chrome 114–115, or if Chrome cannot open the panel, the human can use the Browser Bridge icon in the toolbar or Extensions menu. Notification failure never changes the outcome of an agent command.
+Keep the Chrome 114 minimum. [Opening a side panel programmatically](https://developer.chrome.com/docs/extensions/reference/api/sidePanel#method-open) requires Chrome 116 or later and a user gesture. If opening fails, an already-mounted Browser Bridge panel in the target window can still select Approvals and scroll to the top. On Chrome 114–115, or when the target panel stays closed, the human can use the Browser Bridge icon in the toolbar or Extensions menu. That manual open follows the usual default view. Notification failure never changes the outcome of an agent command.

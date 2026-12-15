@@ -324,6 +324,7 @@ export function SidePanel() {
             >
               <GlassSwitch
                 label="Desktop notifications"
+                className={styles.approvalReminderSwitch}
                 checked={reminders.enabled}
                 disabled={reminders.disabled}
                 onChange={reminders.change}

@@ -1,7 +1,11 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
 
-import { type Denial, denialKey } from '@browser-bridge/shared';
+import {
+  type Denial,
+  denialKey,
+  isOriginRequestReason,
+} from '@browser-bridge/shared';
 
 export const REMINDER_PERMISSION = { permissions: ['notifications'] };
 export const REMINDER_ID = 'pending-approvals';
@@ -13,7 +17,7 @@ function requests(denials: Denial[]): Set<string> {
     denials
       .filter(
         ({ reason }) =>
-          reason === 'origin_not_approved' ||
+          (isOriginRequestReason(reason) && reason !== 'origin_ignored') ||
           reason === 'approval_required' ||
           reason === 'action_out_of_scope',
       )

@@ -119,7 +119,7 @@ _Avoid_: macro, artifact, program, script
 ### Human surface
 
 **Approval reminder**:
-An opt-in desktop notification summarizing requests for origin access and one-time actions by type and count, even when the Side panel is open. Closing it leaves the Approval cards and badge in place and conveys no decision to the agent.
+An opt-in desktop notification showing one total for pending origin access and one-time action requests, even when the Side panel is open. The notification labels the total as pending approvals. Closing it leaves the Approval cards and badge in place and conveys no decision to the agent.
 _Avoid_: approval prompt, download alert, badge
 
 **Side panel**:

@@ -1,7 +1,15 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from 'bun:test';
 import {
   listenForReminderClicks,
   observeApprovalClicks,
@@ -15,6 +23,7 @@ let previous: unknown;
 
 function browser() {
   const listeners = new Set<Listener>();
+  const messageListeners = new Set<(message: unknown) => void>();
   const values = new Map<string, number>();
   const session = {
     get: async (key: string) => ({ [key]: values.get(key) }),
@@ -33,15 +42,35 @@ function browser() {
   const windows = {
     getCurrent: async () => ({ id: 4 }),
     getLastFocused: mock(
-      (_options: unknown, cb: (target: { id: number }) => void) =>
+      (_options: unknown, cb: (target?: { id?: number }) => void) =>
         cb({ id: 4 }),
     ),
     update: mock(async () => {}),
   };
   const open = mock(async () => {});
   const sidePanel: { open?: typeof open } = { open };
-  globals.chrome = { windows, runtime: {}, sidePanel, storage: { session } };
-  return { open, windows, sidePanel, values, listeners };
+  const runtime = {
+    lastError: undefined as chrome.runtime.LastError | undefined,
+    sendMessage: mock(async (message: unknown) => {
+      for (const listener of messageListeners) listener(message);
+    }),
+    onMessage: {
+      addListener: (listener: (message: unknown) => void) =>
+        messageListeners.add(listener),
+      removeListener: (listener: (message: unknown) => void) =>
+        messageListeners.delete(listener),
+    },
+  };
+  globals.chrome = { windows, runtime, sidePanel, storage: { session } };
+  return {
+    open,
+    windows,
+    sidePanel,
+    runtime,
+    values,
+    listeners,
+    messageListeners,
+  };
 }
 
 const flush = () => new Promise<void>((resolve) => queueMicrotask(resolve));
@@ -80,7 +109,7 @@ describe('notification click routing', () => {
   });
 
   it('opens the last normal window and selects Approvals only there', async () => {
-    const { open, windows, listeners } = browser();
+    const { open, windows, listeners, messageListeners } = browser();
     const target = mock(() => {});
     const other = mock(() => {});
     const stop = observeApprovalClicks(target);
@@ -99,6 +128,61 @@ describe('notification click routing', () => {
     stop();
     stopOther();
     expect(listeners.size).toBe(0);
+    expect(messageListeners.size).toBe(0);
+  });
+
+  it('falls back to the mounted panel in the target window when opening fails', async () => {
+    const { open, windows, values } = browser();
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    open.mockRejectedValue(new Error('Chrome did not open the panel'));
+    const target = mock(() => {});
+    const other = mock(() => {});
+    const stop = observeApprovalClicks(target);
+    windows.getCurrent = async () => ({ id: 5 });
+    const stopOther = observeApprovalClicks(other);
+    try {
+      await flush();
+      openApprovals();
+      await flush();
+      expect(windows.update).toHaveBeenCalledWith(4, { focused: true });
+      expect(target).toHaveBeenCalledTimes(1);
+      expect(other).not.toHaveBeenCalled();
+      expect(values.size).toBe(0);
+    } finally {
+      stop();
+      stopOther();
+      warn.mockRestore();
+    }
+  });
+
+  it('leaves a later manual open alone when no panel receives the fallback', async () => {
+    const { open, runtime, values } = browser();
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    open.mockRejectedValue(new Error('Chrome did not open the panel'));
+    runtime.sendMessage.mockRejectedValue(new Error('No receiver'));
+    const after = mock(() => {});
+    try {
+      openApprovals();
+      await flush();
+      expect(runtime.sendMessage).toHaveBeenCalledTimes(1);
+      const stop = observeApprovalClicks(after);
+      await flush();
+      stop();
+      expect(after).not.toHaveBeenCalled();
+      expect(values.size).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('leaves the windows alone when Chrome cannot find the target', () => {
+    const { open, runtime, windows } = browser();
+    windows.getLastFocused.mockImplementationOnce((_options, cb) => cb({}));
+    openApprovals();
+    runtime.lastError = { message: 'Window lookup failed' };
+    openApprovals();
+    expect(open).not.toHaveBeenCalled();
+    expect(windows.update).not.toHaveBeenCalled();
   });
 
   it('delivers a click before mount exactly once and discards stale navigation', async () => {
