@@ -23,6 +23,18 @@ describe('GlassSwitch — structural render', () => {
     expect(off).not.toMatch(/<input[^>]*checked/);
   });
 
+  it('renders an unavailable switch with a disabled input', () => {
+    const html = renderToStaticMarkup(
+      <GlassSwitch
+        checked={false}
+        onChange={() => {}}
+        label="Desktop notifications"
+        disabled
+      />,
+    );
+    expect(html).toMatch(/<input[^>]*\bdisabled=""/);
+  });
+
   it('passes aria-label from the explicit prop or falls back to label', () => {
     const explicit = renderToStaticMarkup(
       <GlassSwitch

@@ -116,6 +116,12 @@
   outline-offset: 2px;
 }
 
+.enableNotifications {
+  composes: actionNeutral;
+  font-weight: 600;
+  color: var(--primary);
+}
+
 /* Always / Session: vivid emerald fill, white contrast text. */
 .actionApprove {
   padding: 5px var(--space-sm);

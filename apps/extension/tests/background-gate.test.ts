@@ -15,6 +15,7 @@ import {
 } from '@browser-bridge/shared';
 import type * as background from '../src/background';
 import {
+  emitLocalStorageChanges,
   assertTakeoverUnchanged as moduleAssertTakeoverUnchanged,
   handleCommand as moduleHandleCommand,
   serviceWorkerListener,
@@ -110,6 +111,9 @@ function settle(): Promise<void> {
 }
 let badgeTextUpdates = 0;
 let lastBadgeText: { text: string } | null = null;
+let remindersEnabled = false;
+let reminderMessage: string | undefined;
+let notificationWrites: string[] = [];
 
 // Test-controlled content script behaviour behind the single tabs.sendMessage
 // seam: ping (listener liveness), preflight (sensitive classification), and
@@ -235,12 +239,37 @@ beforeAll(async () => {
           return store.has(key) ? { [key]: store.get(key) } : {};
         },
         set: async (entries: Record<string, unknown>): Promise<void> => {
+          const changes: Record<string, chrome.storage.StorageChange> = {};
           for (const [key, value] of Object.entries(entries)) {
+            changes[key] = { oldValue: store.get(key), newValue: value };
             store.set(key, value);
           }
+          if (remindersEnabled) emitLocalStorageChanges(changes);
         },
       },
       onChanged: { addListener: () => {} },
+    },
+    permissions: { contains: async () => remindersEnabled },
+    notifications: {
+      create: (
+        id: string,
+        options: { message: string },
+        done: (id: string) => void,
+      ) => {
+        notificationWrites.push('create');
+        reminderMessage = options.message;
+        done(id);
+      },
+      update: (
+        _id: string,
+        options: { message: string },
+        done: (updated: boolean) => void,
+      ) => {
+        notificationWrites.push('update');
+        const exists = reminderMessage !== undefined;
+        if (exists) reminderMessage = options.message;
+        done(exists);
+      },
     },
     runtime: {
       // Listener registrations and the module-bottom connectOffscreen() are
@@ -433,11 +462,45 @@ beforeEach(() => {
   storageReads = 0;
   onNthStorageRead = null;
   lastBadgeText = null;
+  remindersEnabled = false;
+  reminderMessage = undefined;
+  notificationWrites = [];
   preflightResult = { sensitive: false };
   contentScriptResponse = defaultContentScriptResponse;
 });
 
 describe('background policy gate orchestration', () => {
+  it('notifies for committed approval requests and stays quiet on retries', async () => {
+    remindersEnabled = true;
+    const urls = [
+      'https://one.example/',
+      'https://two.example/',
+      'https://three.example/',
+    ];
+    const requestApprovals = async () => {
+      for (const url of urls) {
+        await expect(
+          handleCommand(makeCommand('tab:new', 0, { url })),
+        ).rejects.toThrow();
+      }
+      await settle();
+    };
+
+    await requestApprovals();
+    expect(reminderMessage).toBe('3 approvals pending');
+    expect(
+      notificationWrites.filter((write) => write === 'create'),
+    ).toHaveLength(1);
+    expect(lastBadgeText).toEqual({ text: '3' });
+
+    // The user swipes away the reminder while all three cards stay pending.
+    reminderMessage = undefined;
+    notificationWrites = [];
+    await requestApprovals();
+    expect(notificationWrites).toEqual([]);
+    expect(lastBadgeText).toEqual({ text: '3' });
+  });
+
   it('consumes a singleUse origin grant exactly once across concurrent commands', async () => {
     tabUrls.set(1, 'https://unapproved.site/page');
     store.set('policyState', {

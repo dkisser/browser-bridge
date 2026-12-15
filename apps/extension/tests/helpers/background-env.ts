@@ -26,6 +26,8 @@ export type ServiceWorkerListener = (
 ) => boolean | undefined;
 
 const onMessageListeners: ServiceWorkerListener[] = [];
+type StorageChanges = Record<string, chrome.storage.StorageChange>;
+const localChangeListeners: ((changes: StorageChanges) => void)[] = [];
 
 const globals = globalThis as Record<string, unknown>;
 
@@ -48,9 +50,15 @@ globals.chrome = {
     local: {
       get: async () => ({}),
       set: async () => {},
+      onChanged: {
+        addListener: (fn: (changes: StorageChanges) => void) => {
+          localChangeListeners.push(fn);
+        },
+      },
     },
     onChanged: { addListener: () => {} },
   },
+  permissions: { onAdded: { addListener: () => {} } },
   tabs: {
     onRemoved: { addListener: () => {} },
   },
@@ -75,5 +83,9 @@ const background = await import('../../src/background');
  */
 export const serviceWorkerListener: ServiceWorkerListener =
   onMessageListeners[0];
+
+export function emitLocalStorageChanges(changes: StorageChanges): void {
+  for (const listener of localChangeListeners) listener(changes);
+}
 
 export const { handleCommand, assertTakeoverUnchanged } = background;

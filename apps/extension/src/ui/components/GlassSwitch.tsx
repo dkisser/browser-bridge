@@ -9,6 +9,8 @@ interface GlassSwitchProps {
   ariaLabel?: string;
   title?: string;
   engaged?: boolean;
+  disabled?: boolean;
+  className?: string;
 }
 
 // Tactile pill switch. `engaged` adds the design.md takeover glow: a
@@ -21,14 +23,20 @@ export function GlassSwitch({
   ariaLabel,
   title,
   engaged = false,
+  disabled = false,
+  className,
 }: GlassSwitchProps) {
   return (
-    <label className={styles.switch} title={title}>
+    <label
+      className={className ? `${styles.switch} ${className}` : styles.switch}
+      title={title}
+    >
       <span className={styles.label}>{label}</span>
       <input
         type="checkbox"
         className={styles.input}
         checked={checked}
+        disabled={disabled}
         aria-label={ariaLabel ?? label}
         onChange={(event) => onChange(event.target.checked)}
       />

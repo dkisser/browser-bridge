@@ -69,3 +69,17 @@
 .panelActive {
   display: block;
 }
+
+.panelHost > aside {
+  margin-bottom: var(--space-md);
+}
+
+.panelHost .approvalReminderSwitch {
+  display: flex;
+  justify-content: space-between;
+  padding: var(--space-sm) var(--space-md);
+  margin-bottom: var(--space-sm);
+  border-radius: var(--radius-chip);
+  background: var(--glass-card-bg);
+  border: 1px solid var(--hairline-soft);
+}

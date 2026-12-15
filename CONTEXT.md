@@ -47,7 +47,7 @@ _Avoid_: daemon mode, daemon, autostart
 ### Control & safety
 
 **Approval**:
-A per-action gate: before the extension executes a gated command, it asks the human once, who allows or denies that single action. The agent keeps the browser; exactly one action is held for confirmation.
+A human decision about granting access to an origin or allowing a particular action once. The agent gets an immediate denial for the gated command and must retry after approval.
 _Avoid_: confirmation prompt, human-in-the-loop, manual gate
 
 **Takeover**:
@@ -118,6 +118,10 @@ _Avoid_: macro, artifact, program, script
 
 ### Human surface
 
+**Approval reminder**:
+An opt-in desktop notification showing one total for pending origin access and one-time action requests, even when the Side panel is open. The notification labels the total as pending approvals. Closing it leaves the Approval cards and badge in place and conveys no decision to the agent.
+_Avoid_: approval prompt, download alert, badge
+
 **Side panel**:
 The browser-managed right-side panel of the extension, opened by clicking the extension icon (after `chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })`). Per-tab; survives in-tab navigations; browser-owned lifecycle, so it does not vanish on focus loss the way the legacy popup did. Hosts the human surface: connection state, approval cards, origins, blocklist, paused downloads, takeover, and the entry point to the settings tab.
 _Avoid_: popup, drawer, side drawer, sidebar
@@ -131,7 +135,7 @@ One of the tabs in the strip below the state bar — Approvals, Origins, Blockli
 _Avoid_: tab page, workspace tab
 
 **Default view**:
-What the user sees first when the side panel opens. State bar plus the Approvals tab when there are pending denials or paused downloads; otherwise the Origins tab. UI state (selected tab, scroll position, transient filters) does not persist across reopens — the default view always returns.
+The initial view each time the human opens the Side panel from the extension icon, independent of the previous tab, scroll position and filters. The State bar appears above Approvals if there are denial cards, Downloads if only paused downloads remain, or Origins if neither is present.
 _Avoid_: landing view, last-view
 
 **Settings tab**:

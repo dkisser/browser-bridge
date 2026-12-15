@@ -54,6 +54,8 @@ ADR records what changed since. Read the chain, not just the newest file.
 | [0043](./0043-one-mark-two-grounds.md) | One mark, two grounds: a light and a dark asset family, same colours | 0042 |
 | [0044](./0044-the-go-implementation-is-the-only-one.md) | The Go implementation is the only one; the fixtures are the frozen reference | [0012](./0012-control-plane-and-cli-in-go.md) — the rewrite transition is closed |
 | [0045](./0045-a-batch-is-one-round-trip.md) | A batch is one round trip: N ordered commands, one budget, one response | |
+| [0046](./0046-approval-reminders-lead-to-the-side-panel.md) | Opt-in desktop reminders lead to Approvals in the side panel ([interaction design](../design/approval-reminders.md)) | [0010](./0010-side-panel-replaces-popup.md), [0040](./0040-dismissal-is-a-stance-the-agent-can-read.md) |
+| [0047](./0047-side-panel-defaults-and-approval-counts.md) | Route downloads-only opens to Downloads and show one combined approval total on the desktop | [0010](./0010-side-panel-replaces-popup.md), [0046](./0046-approval-reminders-lead-to-the-side-panel.md) |
 
 ## The foundations (0001–0016)
 

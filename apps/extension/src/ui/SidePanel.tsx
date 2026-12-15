@@ -8,11 +8,15 @@ import {
   useRef,
   useState,
 } from 'react';
+import { observeApprovalClicks } from '../approval-navigation';
 import { type PolicyState, updateBadge } from '../policy-state';
 import { type SidePanelTab, selectDefaultView } from '../side-panel-state';
+import { GlassSwitch } from './components/GlassSwitch';
+import { ReminderIntro } from './components/ReminderIntro';
 import { SegmentedNav } from './components/SegmentedNav';
 import { TakeoverHero } from './components/TakeoverHero';
 import { toErrorMessage } from './format';
+import { useApprovalReminders } from './hooks/useApprovalReminders';
 import { useBridgeStatus } from './hooks/useBridgeStatus';
 import { usePolicyState } from './hooks/usePolicyState';
 import { ApprovalsPanel } from './panels/ApprovalsPanel';
@@ -69,6 +73,9 @@ export function SidePanel() {
 
   // --- Data sources ---
   const { state, error: policyError } = usePolicyState(setMessage);
+  const paired = state !== null && state.pairingToken !== null;
+  const reminders = useApprovalReminders(paired, setMessage);
+  const panelHost = useRef<HTMLDivElement>(null);
   const { browserConnected, browserId } = useBridgeStatus(
     setMessage,
     clearTransientMessage,
@@ -101,6 +108,15 @@ export function SidePanel() {
     userPickedTab.current = true;
     setActiveTab(tab);
   }, []);
+
+  useEffect(
+    () =>
+      observeApprovalClicks(() => {
+        onActivateTab('approvals');
+        panelHost.current?.scrollTo({ top: 0 });
+      }),
+    [onActivateTab],
+  );
 
   useEffect(() => {
     if (state !== null) {
@@ -262,7 +278,7 @@ export function SidePanel() {
           permissionMode={policy?.permissionMode ?? null}
           browserConnected={browserConnected}
           browserId={browserId}
-          paired={policy !== null && policy.pairingToken !== null}
+          paired={paired}
           onTakeoverChange={handleTakeoverChange}
           onPermissionModeChange={handlePermissionModeChange}
           onOpenSettings={handleOpenSettings}
@@ -290,7 +306,14 @@ export function SidePanel() {
           onActivate={onActivateTab}
         />
       </div>
-      <div className={styles.panelHost}>
+      <div className={styles.panelHost} ref={panelHost}>
+        {reminders.showIntro && (
+          <ReminderIntro
+            pinned={reminders.pinned}
+            onEnable={() => void reminders.change(true)}
+            onDismiss={reminders.dismissIntro}
+          />
+        )}
         {activeTab !== null && (
           <>
             <section
@@ -299,6 +322,13 @@ export function SidePanel() {
               aria-labelledby="tab-approvals"
               className={panelClass(activeTab === 'approvals')}
             >
+              <GlassSwitch
+                label="Desktop notifications"
+                className={styles.approvalReminderSwitch}
+                checked={reminders.enabled}
+                disabled={reminders.disabled}
+                onChange={reminders.change}
+              />
               <ApprovalsPanel
                 denials={policy?.recentDenials ?? []}
                 onDenialAction={handleDenialAction}
