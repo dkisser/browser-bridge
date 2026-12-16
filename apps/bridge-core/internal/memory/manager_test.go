@@ -410,11 +410,11 @@ func TestASecondManagerOverALiveDirectoryIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(Options{DataDir: dir, BrowserID: "c"}); !errors.Is(err, ErrWriterLocked) {
-		t.Fatalf("second Manager error = %v, want ErrWriterLocked", err)
+	if _, lockErr := New(Options{DataDir: dir, BrowserID: "c"}); !errors.Is(lockErr, ErrWriterLocked) {
+		t.Fatalf("second Manager error = %v, want ErrWriterLocked", lockErr)
 	}
-	if err := first.Close(); err != nil {
-		t.Fatal(err)
+	if closeErr := first.Close(); closeErr != nil {
+		t.Fatal(closeErr)
 	}
 	// Close releases the lock so the next process (a CLI pass after the
 	// daemon stopped, the daemon after a restart) can open the directory.
