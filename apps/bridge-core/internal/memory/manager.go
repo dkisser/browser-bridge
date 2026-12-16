@@ -34,11 +34,11 @@ type Manager struct {
 	// dataDir is Options.DataDir, kept because the store only knows its own
 	// cards/ subdirectory and the guides live beside it (ADR-0034).
 	dataDir string
-	// ownsStream says this Manager may rotate the stream. False for a CLI or
-	// bench process that opened a second Manager over the live directory while
-	// the daemon holds its own handle — rotating from there renames the file
-	// out from under the daemon and stops its learning silently.
-	ownsStream bool
+	// lock is the directory's single-writer lock, held from New until Close.
+	// A Manager is the only writer of the stream, cursor and cards: every
+	// other surface is a reader. See writerlock.go for why the lock replaced
+	// the ownership flag and the second-Manager paths.
+	lock *writerLock
 
 	// signal is the coalescing wakeup (ADR-0020). Capacity one is the whole
 	// design: the unread suffix of the stream is the record of the work, so
@@ -91,7 +91,28 @@ type Manager struct {
 	// per-browser annotation). A card entry remembers the browser it was
 	// observed under and is withheld from the others.
 	browserID string
+
+	// Trace writes are handed to a single writer goroutine through a bounded
+	// queue instead of being done inline on the router's command/response
+	// paths. The router calls Record* before dispatch and before returning a
+	// response; a slow disk or a large snapshot digest must not delay the
+	// browser command it is only observing. Overflow drops the trace record
+	// (the learning signal) and never the command.
+	writeMu       sync.Mutex
+	writeCh       chan traceWrite
+	writerDone    chan struct{}
+	writeClosed   bool
+	droppedWrites int64
 }
+
+// traceWriteItem is one queued append, or a barrier (barrier != nil) used to
+// wait until every record enqueued before it has hit the file.
+type traceWrite struct {
+	rec     TraceRecord
+	barrier chan struct{}
+}
+
+const traceQueueSize = 4096
 
 type inflightCmd struct {
 	args map[string]any
@@ -150,30 +171,21 @@ type Options struct {
 	// IdleAfter overrides how long the learner waits for quiet.
 	IdleAfter time.Duration
 	Logf      func(format string, args ...any)
-	// OwnsRotation says this Manager may roll the stream over: at open, and
-	// again after every learn pass so the ceiling is enforced for the whole
-	// life of the process rather than only at startup.
-	//
-	// Only the process that owns $BB_HOME/data may set it — the daemon.
-	// `bridge memory learn` and `bench record` open a *second* Manager over
-	// the live directory while the daemon still holds its own handle, and
-	// Rotate renames stream.jsonl out from under it: the daemon's open fd
-	// follows the inode to stream.jsonl.1 and keeps appending there, while its
-	// ReadFrom reads the new empty file and never sees another record. Learning
-	// stops for the rest of that daemon's life and nothing reports it.
-	OwnsRotation bool
 }
 
-// rotateOwnedStream rolls the stream over when it has outgrown its ceiling and
-// the learner has consumed all of it, resetting the cursor to the start of the
-// retained generation.
+// rotateStream rolls the stream over when it has outgrown its ceiling and the
+// learner has consumed all of it. The cursor needs no adjustment; see the long
+// comment inside about why resetting it was corrupting the ledger.
 //
 // Called at open and again after every learn pass. A ceiling checked once per
 // process start is not a ceiling on the process that matters: a daemon up for a
 // week is the one that accumulates records without bound, and because ReadFrom
 // scans from the cursor each pass while the file keeps growing, idle CPU stays a
 // function of uptime — the exact cost ADR-0032 says it fixed.
-func rotateOwnedStream(stream *Stream, cursor *Cursor, logf func(string, ...any)) {
+//
+// Only a Manager can call this, and only one Manager exists per data directory
+// (writerlock.go), so the rotation cannot race another writer's handle.
+func rotateStream(stream *Stream, cursor *Cursor, logf func(string, ...any)) {
 	rotated, err := stream.Rotate(cursor.Get())
 	if err != nil {
 		logf("memory: rotate stream: %v", err)
@@ -219,8 +231,15 @@ func New(opts Options) (*Manager, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	// The lock comes first: a second Manager must be refused before it opens
+	// (and possibly creates) anything in a directory another process owns.
+	lock, err := acquireWriterLock(opts.DataDir)
+	if err != nil {
+		return nil, err
+	}
 	stream, err := OpenStream(opts.DataDir)
 	if err != nil {
+		_ = releaseWriterLock(lock)
 		return nil, err
 	}
 	// OpenStream holds an append handle for the life of the manager, so a
@@ -229,11 +248,13 @@ func New(opts Options) (*Manager, error) {
 	// recoverable — app.go logs "self-learning disabled" and runs anyway — so
 	// the daemon lived on with an unclosed append handle, reachable whenever
 	// data/cards exists as a regular file or the data dir turns read-only
-	// between the two opens.
+	// between the two opens. The writer lock has to be released on the same
+	// path, or one failed start would disable memory for every later attempt.
 	ok := false
 	defer func() {
 		if !ok {
 			_ = stream.Close()
+			_ = releaseWriterLock(lock)
 		}
 	}()
 	store, err := OpenStore(opts.DataDir)
@@ -245,28 +266,26 @@ func New(opts Options) (*Manager, error) {
 	// consumed all of it. See Stream.Rotate for why the second half is the
 	// condition that makes it safe. Restarting the cursor is the whole cost, and
 	// it costs nothing at all, because the cursor needs no reset. See
-	// rotateOwnedStream.
+	// rotateStream.
 	//
-	// Gated on owning the stream, and repeated after every learn pass — a
-	// check that runs once per process start does not enforce a ceiling on a
-	// daemon that stays up for a week, which is the only process that
-	// accumulates enough to matter.
-	if opts.OwnsRotation {
-		rotateOwnedStream(stream, cursor, logf)
-	}
+	// Every Manager owns the directory exclusively now, so there is no longer
+	// a flag to gate this on; and the check is repeated after every learn pass
+	// because a check that runs once per process start does not enforce a
+	// ceiling on a daemon that stays up for a week.
+	rotateStream(stream, cursor, logf)
 	learn := NewLearn(stream, store, cursor, opts.Compressor, logf)
 	idle := opts.IdleAfter
 	if idle <= 0 {
 		idle = defaultIdleAfter
 	}
 	ok = true
-	return &Manager{
+	m := &Manager{
 		stream:     stream,
 		store:      store,
 		cursor:     cursor,
 		learn:      learn,
 		logf:       logf,
-		ownsStream: opts.OwnsRotation,
+		lock:       lock,
 		dataDir:    opts.DataDir,
 		signal:     make(chan struct{}, 1),
 		idleAfter:  idle,
@@ -274,14 +293,81 @@ func New(opts Options) (*Manager, error) {
 		tabs:       make(map[int]*tabState),
 		inflight:   make(map[string]inflightCmd),
 		browserID:  opts.BrowserID,
-	}, nil
+		writeCh:    make(chan traceWrite, traceQueueSize),
+		writerDone: make(chan struct{}),
+	}
+	go m.writeLoop()
+	return m, nil
+}
+
+// writeLoop is the single consumer of the trace queue. Records are appended
+// in arrival order; barriers acknowledge that everything before them is on
+// disk so a reader in this process (the learner, the pull path, tests) never
+// races a still-buffered trace.
+func (m *Manager) writeLoop() {
+	defer close(m.writerDone)
+	for item := range m.writeCh {
+		if item.barrier != nil {
+			close(item.barrier)
+			continue
+		}
+		if err := m.stream.Append(item.rec); err != nil {
+			m.logf("memory: append trace record: %v", err)
+		}
+	}
+}
+
+// enqueueTrace hands a record to the writer without blocking the caller. A
+// full queue drops the record: losing an observation is preferable to making
+// a browser command wait on the learning system.
+func (m *Manager) enqueueTrace(rec TraceRecord) {
+	if m == nil {
+		return
+	}
+	m.writeMu.Lock()
+	if m.writeClosed {
+		m.writeMu.Unlock()
+		return
+	}
+	select {
+	case m.writeCh <- traceWrite{rec: rec}:
+		m.writeMu.Unlock()
+	default:
+		m.droppedWrites++
+		n := m.droppedWrites
+		m.writeMu.Unlock()
+		if n == 1 || n%1000 == 0 {
+			m.logf("memory: trace queue full, dropped %d record(s)", n)
+		}
+	}
+}
+
+// flushTrace waits until every record enqueued so far has been written. It is
+// the barrier every in-process reader of the stream sits behind.
+func (m *Manager) flushTrace() {
+	if m == nil || m.writeCh == nil {
+		return
+	}
+	done := make(chan struct{})
+	m.writeMu.Lock()
+	if m.writeClosed {
+		m.writeMu.Unlock()
+		<-m.writerDone
+		return
+	}
+	m.writeCh <- traceWrite{barrier: done}
+	m.writeMu.Unlock()
+	<-done
 }
 
 // Store exposes the card store for `bridge memory`.
 func (m *Manager) Store() *Store { return m.store }
 
 // Stream exposes the append-only stream for `bridge memory history`.
-func (m *Manager) Stream() *Stream { return m.stream }
+func (m *Manager) Stream() *Stream {
+	m.flushTrace()
+	return m.stream
+}
 
 // Cursor exposes the learner cursor for `bridge memory status`.
 func (m *Manager) Cursor() *Cursor { return m.cursor }
@@ -308,9 +394,7 @@ func (m *Manager) RecordCommand(envelopeID, command, host string, tabID int, arg
 		Args:    redacted,
 		AtMs:    nowMs(),
 	}
-	if err := m.stream.Append(rec); err != nil {
-		m.logf("memory: record command %s: %v", command, err)
-	}
+	m.enqueueTrace(rec)
 	m.mu.Lock()
 	m.inflight[envelopeID] = inflightCmd{args: redacted}
 	m.inflightOrder = append(m.inflightOrder, envelopeID)
@@ -350,9 +434,7 @@ func (m *Manager) RecordRouterError(envelopeID, command, host string, tabID int,
 		Outcome:  OutcomeError,
 		ErrCode:  errCode(p.Error),
 	}
-	if err := m.stream.Append(rec); err != nil {
-		m.logf("memory: record router error %s: %v", command, err)
-	}
+	m.enqueueTrace(rec)
 	// The learner is woken so the cursor keeps pace with the trace, but there
 	// is nothing here for it to learn: buildSegments drops the record before it
 	// can reach a segment.
@@ -420,9 +502,7 @@ func (m *Manager) RecordResult(envelopeID, command, host string, tabID int, p co
 		// A failure is worth waking the learner for immediately: it is the
 		// signal that creates a card for a host (the cold-start rule) and the
 		// only tier that cannot be misread.
-		if err := m.stream.Append(rec); err != nil {
-			m.logf("memory: record failure %s: %v", command, err)
-		}
+		m.enqueueTrace(rec)
 		m.wake()
 		return
 	}
@@ -539,9 +619,7 @@ func (m *Manager) RecordResult(envelopeID, command, host string, tabID int, p co
 		m.mu.Unlock()
 	}
 
-	if err := m.stream.Append(rec); err != nil {
-		m.logf("memory: record result %s: %v", command, err)
-	}
+	m.enqueueTrace(rec)
 	m.wake()
 }
 
@@ -704,9 +782,7 @@ func (m *Manager) recordShown(host string, tabID int, out string) string {
 		Browser: m.browserID,
 		Entries: countCardLines(out),
 	}
-	if err := m.stream.Append(rec); err != nil {
-		m.logf("memory: record card shown %s: %v", host, err)
-	}
+	m.enqueueTrace(rec)
 	return out
 }
 
@@ -756,9 +832,7 @@ func (m *Manager) noteShown(card *SiteCard, digest *PageDigest, verifiedHost str
 		Summary:  fmt.Sprintf("%d of %d site-map entries no longer match the page", missing, len(card.Map)),
 		AtMs:     nowMs(),
 	}
-	if err := m.stream.Append(TraceRecord{Kind: KindCardStale, AtMs: obs.AtMs, Revision: &obs}); err != nil {
-		m.logf("memory: record staleness %s: %v", card.Host, err)
-	}
+	m.enqueueTrace(TraceRecord{Kind: KindCardStale, AtMs: obs.AtMs, Revision: &obs})
 	m.wake()
 }
 
@@ -978,35 +1052,34 @@ func (m *Manager) loop(ctx context.Context) {
 			if !m.waitQuiet(ctx) {
 				return
 			}
+			m.flushTrace()
 			if err := m.learn.Run(); err != nil {
 				m.logf("memory: learn pass: %v", err)
 			}
-			m.rotateIfOwned()
+			m.maybeRotate()
 			timer.Reset(m.idleAfter)
 		case <-timer.C:
 			// A pass on a timer as well as on a signal: if the daemon was
 			// killed with unread records and the cursor never moved, the next
 			// start still makes progress without needing a new signal.
+			m.flushTrace()
 			if err := m.learn.Run(); err != nil {
 				m.logf("memory: learn pass: %v", err)
 			}
-			m.rotateIfOwned()
+			m.maybeRotate()
 			timer.Reset(m.idleAfter)
 		}
 	}
 }
 
-// rotateIfOwned rolls the stream over when this Manager owns it.
+// maybeRotate rolls the stream over after a learn pass.
 //
 // The cursor has just been advanced to the end of a pass, which is the state
 // Rotate requires: every record in the active generation is learned, so moving
-// the file aside cannot renumber anything out from under a reader. A no-op for
-// a Manager that does not own the stream.
-func (m *Manager) rotateIfOwned() {
-	if !m.ownsStream {
-		return
-	}
-	rotateOwnedStream(m.stream, m.cursor, m.logf)
+// the file aside cannot renumber anything out from under a reader.
+func (m *Manager) maybeRotate() {
+	m.flushTrace()
+	rotateStream(m.stream, m.cursor, m.logf)
 }
 
 // waitQuiet blocks until no new record has arrived for idleAfter, reporting
@@ -1026,14 +1099,32 @@ func (m *Manager) waitQuiet(ctx context.Context) bool {
 
 // LearnNow runs one pass synchronously. `bridge memory learn` uses it, and it
 // is how the first shadow-mode data is produced on demand.
-func (m *Manager) LearnNow() error { return m.learn.Run() }
+func (m *Manager) LearnNow() error {
+	m.flushTrace()
+	return m.learn.Run()
+}
 
-// Close releases the stream handle.
+// Close drains and stops the trace writer, releases the stream handle, then
+// releases the directory's writer lock so a later Manager (a CLI learn pass,
+// a restarted daemon) can take it.
 func (m *Manager) Close() error {
 	if m == nil {
 		return nil
 	}
-	return m.stream.Close()
+	m.writeMu.Lock()
+	if !m.writeClosed {
+		m.writeClosed = true
+		close(m.writeCh)
+	}
+	m.writeMu.Unlock()
+	if m.writerDone != nil {
+		<-m.writerDone
+	}
+	err := m.stream.Close()
+	if rerr := releaseWriterLock(m.lock); err == nil {
+		err = rerr
+	}
+	return err
 }
 
 var _ core.MemoryHook = (*Manager)(nil)

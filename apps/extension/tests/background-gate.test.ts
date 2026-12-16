@@ -14,6 +14,7 @@ import {
   SENSITIVE_FIELD_RECHECK_ERROR,
 } from '@browser-bridge/shared';
 import type * as background from '../src/background';
+import { invalidatePolicyCache, updatePolicyState } from '../src/policy-state';
 import {
   emitLocalStorageChanges,
   assertTakeoverUnchanged as moduleAssertTakeoverUnchanged,
@@ -26,7 +27,23 @@ const HOUR = 60 * 60 * 1000;
 
 // In-memory chrome stand-ins. storage.local is async but not transactional;
 // the policy-state write queue is what keeps concurrent commands correct.
-const store = new Map<string, unknown>();
+class PolicyStorageStub extends Map<string, unknown> {
+  override set(key: string, value: unknown): this {
+    super.set(key, value);
+    if (key === 'policyState') invalidatePolicyCache();
+    return this;
+  }
+  override delete(key: string): boolean {
+    const removed = super.delete(key);
+    if (key === 'policyState') invalidatePolicyCache();
+    return removed;
+  }
+  override clear(): void {
+    super.clear();
+    invalidatePolicyCache();
+  }
+}
+const store = new PolicyStorageStub();
 const tabUrls = new Map<number, string>();
 const sentToContentScript: Record<string, unknown>[] = [];
 // What the worker broadcast out over chrome.runtime.sendMessage, so the
@@ -88,18 +105,25 @@ let onNthStorageRead: { n: number; run: () => void } | null = null;
 // read-ordinal flip targets. See the cold-tab test below.
 let onExecuteScript: (() => void) | null = null;
 let pingFailuresBeforeInjection = 0;
+// Tabs whose content script has been injected in this test. A document that
+// was never injected has no listener: non-ping messages must fail the way
+// Chrome does, or the optimistic send path would skip the injection that the
+// takeover-window tests above exist to exercise.
+let injectedTabs = new Set<number>();
 
 function fireTabUpdated(
   tabId: number,
   changeInfo: chrome.tabs.TabChangeInfo,
 ): void {
-  // The new document commits here, so the tab starts showing the target.
+  // The new document commits here, so the tab starts showing the target and
+  // the content script injected into the old document is gone.
   if (changeInfo.status === 'complete') {
     const pending = pendingNavUrl.get(tabId);
     if (pending !== undefined) {
       tabUrls.set(tabId, pending);
       pendingNavUrl.delete(tabId);
     }
+    injectedTabs.delete(tabId);
   }
   for (const listener of [...onUpdatedListeners]) listener(tabId, changeInfo);
 }
@@ -343,18 +367,26 @@ beforeAll(async () => {
       sendMessage: async (_tabId: number, message: Record<string, unknown>) => {
         if (message.type === 'ping') {
           // Failing the first N pings is how a test reaches the *injection*
-          // path: ensureContentScript returns early when the listener already
-          // answers, so the default mock never injects, and a test that cannot
-          // inject cannot observe anything that happens around the injection.
-          // waitForListener pings again afterwards, so only the pre-injection
-          // pings need to fail.
+          // path: a tab that was never injected has no listener, and
+          // waitForListener pings again after executeScript, so only the
+          // pre-injection pings need to fail.
           if (pingFailuresBeforeInjection > 0) {
             pingFailuresBeforeInjection -= 1;
             throw new Error(
               'Could not establish connection. Receiving end does not exist.',
             );
           }
+          if (!injectedTabs.has(_tabId)) {
+            throw new Error(
+              'Could not establish connection. Receiving end does not exist.',
+            );
+          }
           return { type: 'pong' };
+        }
+        if (!injectedTabs.has(_tabId)) {
+          throw new Error(
+            'Could not establish connection. Receiving end does not exist.',
+          );
         }
         if (message.type === 'preflight') {
           // Mirrors `content.ts:570`'s post-fix wire shape
@@ -398,12 +430,16 @@ beforeAll(async () => {
       onRemoved: { addListener: () => {} },
     },
     scripting: {
-      executeScript: async () => {
+      executeScript: async (injection: {
+        target: { tabId: number };
+        files: string[];
+      }) => {
         // The injection boundary. Everything the content script needs before
         // it can listen happens inside this call, and it is the slowest await
         // in the dispatch path on a cold tab — which is exactly why a
         // takeover check that runs *before* it covers a window that has
         // already been closed by the time the command is sent.
+        injectedTabs.add(injection.target.tabId);
         const hook = onExecuteScript;
         onExecuteScript = null;
         if (hook) hook();
@@ -449,6 +485,7 @@ beforeEach(() => {
   tabUrls.clear();
   onExecuteScript = null;
   pingFailuresBeforeInjection = 0;
+  injectedTabs = new Set<number>();
   sentToContentScript.length = 0;
   createdTabs.length = 0;
   queriedTabs.length = 0;
@@ -817,16 +854,14 @@ describe('takeover is re-checked at the execution point', () => {
   });
 
   it('withdraws a command when the human takes over after the gate allowed it', async () => {
-    // Read 1 is the gate's verdict, read 2 is the execution-point re-check.
-    // Flipping between them is the sequence this whole re-check exists for:
-    // the user reaching for the kill switch while a command is in flight.
+    // The gate's decision is taken against cached state; the takeover flip
+    // is enqueued through the real writer (policy_op path) on that read, so
+    // it lands between the gate's decision and the execution-point re-check
+    // — the sequence this whole re-check exists for.
     onNthStorageRead = {
-      n: 2,
+      n: 1,
       run: () => {
-        store.set('policyState', {
-          takeover: true,
-          origins: { [APPROVED]: 'always' },
-        });
+        void updatePolicyState((state) => ({ ...state, takeover: true }));
       },
     };
 
@@ -926,6 +961,7 @@ describe('takeover is re-checked at the execution point', () => {
         origins: { [APPROVED]: 'always' },
       });
       tabUrls.set(1, `${APPROVED}/form`);
+      injectedTabs = new Set<number>();
       sentToContentScript.length = 0;
       pingFailuresBeforeInjection = 1;
       onExecuteScript = () => {
@@ -988,12 +1024,9 @@ describe('takeover is re-checked at the execution point', () => {
     // user had nothing to dismiss, and left the panel still saying the
     // human was in control after they released the browser.
     onNthStorageRead = {
-      n: 2,
+      n: 1,
       run: () => {
-        store.set('policyState', {
-          takeover: true,
-          origins: { [APPROVED]: 'always' },
-        });
+        void updatePolicyState((state) => ({ ...state, takeover: true }));
       },
     };
 
@@ -1616,13 +1649,9 @@ describe('a withdrawn command has still spent its grant', () => {
     // is the stronger half of the claim it was making. Spreading keeps the
     // consumed array visible as an empty one, which is what "burned" means.
     onNthStorageRead = {
-      n: 2,
+      n: 1,
       run: () => {
-        store.set('policyState', {
-          ...(store.get('policyState') as Record<string, unknown>),
-          takeover: true,
-          origins: { [APPROVED]: 'always' },
-        });
+        void updatePolicyState((state) => ({ ...state, takeover: true }));
       },
     };
 

@@ -293,6 +293,11 @@ bridge memory learn                   # run the learner now instead of waiting f
 bridge memory rm mail.example.com     # forget a site
 ```
 
+`bridge memory learn` writes the same store the daemon owns, so it only runs while
+the service is stopped (start it again afterwards). While the service is running it
+learns on its own after idle; the command says so rather than opening a second
+writer beside it (ADR-0048).
+
 `--resolve` exists because plain `show` cannot print the site map: the map's refs
 are only meaningful against the page they were resolved from, and a bare `show`
 has no page. `--resolve` reads the last one out of the trace, so it works with
@@ -310,7 +315,9 @@ the human's request, never auto-generated (ADR-0028).
 ### Is it actually worth anything?
 
 `bridge memory bench` measures that, in two halves that answer different
-questions.
+questions. It is a development harness, not part of the shipped binary: build
+with `-tags bench` (or `go -C apps/bridge-core run -tags bench ./cmd/bridge
+memory bench …`) to use it (ADR-0048).
 
 ```bash
 # Deterministic: a synthetic page with the same difficulty as the real one,

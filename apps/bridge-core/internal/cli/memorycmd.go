@@ -4,6 +4,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -330,15 +331,14 @@ func showResolved(cmd *cobra.Command, host string, card *memory.SiteCard) error 
 // built around.
 //
 // One read of the whole stream, not a scan back from the end: the file is
-// append-only and never rotated, so there is no tail to seek to, and a
-// diagnostic that only runs when a person is looking at a card does not need a
-// reader that streams.
+// append-only (ReadFrom walks the active and retained generations), so there
+// is no tail to seek to, and a diagnostic that only runs when a person is
+// looking at a card does not need a reader that streams.
 func lastPageFor(dir string, host string) (*memory.PageDigest, int64, error) {
-	stream, err := memory.OpenStream(dir)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = stream.Close() }()
+	// Read-only handle: this runs beside a live daemon, which owns the writer
+	// lock and the rotation; a read must not create the stream or need a write
+	// descriptor to work.
+	stream := memory.OpenStreamRead(dir)
 	recs, _, _, err := stream.ReadFrom(0)
 	if err != nil {
 		return nil, 0, err
@@ -358,7 +358,9 @@ func newMemoryLearnCommand(g *globals) *cobra.Command {
 			"The daemon does this on its own when the machine goes quiet; this is for\n" +
 			"seeing the result immediately, and for the first run — a card written by\n" +
 			"`bridge memory show` cannot be checked against a baseline that does not\n" +
-			"exist yet.",
+			"exist yet.\n\n" +
+			"This writes the same store the daemon owns, so the service must be stopped\n" +
+			"first; while it runs, learning happens automatically after idle.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			env, err := EnvFromOSEnv()
@@ -367,6 +369,9 @@ func newMemoryLearnCommand(g *globals) *cobra.Command {
 			}
 			m, err := memory.New(memory.Options{DataDir: env.DataDir()})
 			if err != nil {
+				if errors.Is(err, memory.ErrWriterLocked) {
+					return fmt.Errorf("memory learn: the service is running and owns the store; stop it to run one pass by hand (the daemon already learns after idle)")
+				}
 				return err
 			}
 			defer func() { _ = m.Close() }()
@@ -430,11 +435,9 @@ func newMemoryHistoryCommand(g *globals) *cobra.Command {
 			if host == "" {
 				return fmt.Errorf("%q is not a host name", args[0])
 			}
-			stream, err := memory.OpenStream(env.DataDir())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = stream.Close() }()
+			// Read-only: history is an audit view and runs while the daemon is
+			// live, so it must not take the writer lock or hold an append fd.
+			stream := memory.OpenStreamRead(env.DataDir())
 			revs, err := stream.Revisions(host, limit)
 			if err != nil {
 				return err

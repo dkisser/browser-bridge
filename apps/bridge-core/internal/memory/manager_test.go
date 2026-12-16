@@ -5,6 +5,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -396,60 +397,72 @@ func openFDs(t *testing.T) int {
 	return len(entries)
 }
 
-// A process that does not own $BB_HOME/data must not roll its stream over.
+// Only one Manager may write a data directory at a time.
 //
-// `bridge memory learn` and `bench record` open a second Manager over the live
-// directory while the daemon holds its own handle. Rotate closes the caller's
-// fd, renames stream.jsonl to stream.jsonl.1 and creates a fresh empty
-// stream.jsonl — so the daemon's already-open fd follows the inode to the
-// renamed file and keeps appending there, while its own ReadFrom reads the new
-// empty one and never sees another record. Learning stops for the rest of that
-// daemon's life and nothing reports it.
-func TestOnlyTheOwningManagerRotatesTheStream(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		owns     bool
-		wantFile bool // whether stream.jsonl.1 should exist afterwards
-	}{
-		{"the daemon rotates", true, true},
-		{"a second Manager over a live dir does not", false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			// A stream past the ceiling, fully consumed, which is the state
-			// Rotate requires.
-			stream, err := OpenStream(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = stream.Append(TraceRecord{
-				Kind: KindCommand, AtMs: 1, Envelope: "e1", Command: "gettext",
-				Args: map[string]any{"selector": strings.Repeat("x", streamRotateBytes)},
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if _, _, _, err = stream.ReadFrom(0); err != nil {
-				t.Fatal(err)
-			}
-			if err = stream.Close(); err != nil {
-				t.Fatal(err)
-			}
-			cursor := LoadCursor(dir)
-			if err = cursor.Set(1); err != nil {
-				t.Fatal(err)
-			}
+// The trace stream used to be shared by several processes — the daemon,
+// `bridge memory learn`, `bench record` — and each had to be trusted not to
+// collide: only the daemon rotated, the cursor was re-read before every pass,
+// and the rest was enforced by convention. The writer lock refuses the second
+// Manager instead, so the collision has nothing to manage.
+func TestASecondManagerOverALiveDirectoryIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	first, err := New(Options{DataDir: dir, BrowserID: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Options{DataDir: dir, BrowserID: "c"}); !errors.Is(err, ErrWriterLocked) {
+		t.Fatalf("second Manager error = %v, want ErrWriterLocked", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Close releases the lock so the next process (a CLI pass after the
+	// daemon stopped, the daemon after a restart) can open the directory.
+	second, err := New(Options{DataDir: dir, BrowserID: "c"})
+	if err != nil {
+		t.Fatalf("after Close: %v", err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
 
-			m, err := New(Options{DataDir: dir, BrowserID: "b", OwnsRotation: tc.owns})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = m.Close() })
+// The lone Manager rotates at startup when the stream is past its ceiling and
+// the learner has consumed everything. There is no longer a second Manager
+// that has to be told not to rotate: it cannot open at all.
+func TestTheLoneManagerRotatesAtStartup(t *testing.T) {
+	dir := t.TempDir()
+	// A stream past the ceiling, fully consumed, which is the state Rotate
+	// requires.
+	stream, err := OpenStream(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = stream.Append(TraceRecord{
+		Kind: KindCommand, AtMs: 1, Envelope: "e1", Command: "gettext",
+		Args: map[string]any{"selector": strings.Repeat("x", streamRotateBytes)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = stream.ReadFrom(0); err != nil {
+		t.Fatal(err)
+	}
+	if err = stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cursor := LoadCursor(dir)
+	if err = cursor.Set(1); err != nil {
+		t.Fatal(err)
+	}
 
-			_, statErr := os.Stat(filepath.Join(dir, "stream.jsonl.1"))
-			if got := statErr == nil; got != tc.wantFile {
-				t.Errorf("retained generation present = %v, want %v", got, tc.wantFile)
-			}
-		})
+	m, err := New(Options{DataDir: dir, BrowserID: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	if _, statErr := os.Stat(filepath.Join(dir, "stream.jsonl.1")); statErr != nil {
+		t.Errorf("the stream outgrew its ceiling at startup and was not rotated: %v", statErr)
 	}
 }
 
@@ -460,17 +473,17 @@ func TestOnlyTheOwningManagerRotatesTheStream(t *testing.T) {
 // accumulated records without bound — and because ReadFrom scans from the
 // cursor each pass while the file keeps growing, idle CPU stayed a function of
 // uptime, which is the specific cost ADR-0032 says it fixed. The check is
-// repeated after each learn pass for a Manager that owns the stream.
-func TestTheOwningManagerRotatesDuringItsLifeNotOnlyAtStartup(t *testing.T) {
+// repeated after each learn pass.
+func TestTheManagerRotatesDuringItsLifeNotOnlyAtStartup(t *testing.T) {
 	dir := t.TempDir()
-	m, err := New(Options{DataDir: dir, BrowserID: "b", OwnsRotation: true})
+	m, err := New(Options{DataDir: dir, BrowserID: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
 
 	// Nothing to rotate yet.
-	m.rotateIfOwned()
+	m.maybeRotate()
 	if _, statErr := os.Stat(filepath.Join(dir, "stream.jsonl.1")); statErr == nil {
 		t.Fatal("rotated an empty stream; the test is not testing the ceiling")
 	}
@@ -486,7 +499,7 @@ func TestTheOwningManagerRotatesDuringItsLifeNotOnlyAtStartup(t *testing.T) {
 	if err = m.LearnNow(); err != nil {
 		t.Fatalf("learn pass: %v", err)
 	}
-	m.rotateIfOwned()
+	m.maybeRotate()
 
 	if _, statErr := os.Stat(filepath.Join(dir, "stream.jsonl.1")); statErr != nil {
 		t.Errorf("the stream outgrew its ceiling during the process's life and was not rotated: %v", statErr)
@@ -729,7 +742,7 @@ func TestASnapshotThatArmsCarriesTheWholeCard(t *testing.T) {
 // never run.
 func TestARotationDoesNotReapplyWhatWasAlreadyLearned(t *testing.T) {
 	dir := t.TempDir()
-	m, err := New(Options{DataDir: dir, BrowserID: "b", OwnsRotation: true})
+	m, err := New(Options{DataDir: dir, BrowserID: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -782,7 +795,7 @@ func TestARotationDoesNotReapplyWhatWasAlreadyLearned(t *testing.T) {
 		beforeFails += f.Count
 	}
 
-	m.rotateIfOwned()
+	m.maybeRotate()
 	if _, statErr := os.Stat(filepath.Join(dir, "stream.jsonl.1")); statErr != nil {
 		t.Fatalf("the stream did not rotate, so the test is not exercising the reset: %v", statErr)
 	}

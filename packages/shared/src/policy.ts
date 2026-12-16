@@ -1,5 +1,6 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
+import { commandsAtSafety, commandsWhere } from './commands';
 import type { CommandType } from './types';
 
 // The human's three-way supervision switch (ADR-0038). It moves the threshold
@@ -109,35 +110,23 @@ export interface PolicyContext {
   now?: number;
 }
 
+// Per-command classification comes from the single manifest in commands.ts
+// (backed by commands.json, which the Go contract test also reads). The old
+// hand-maintained arrays here and in the extension drifted by construction;
+// this keeps one owner while preserving the same named sets below.
+
 // Browser-level reads; these need no origin lookup before evaluation. Derived
 // into isReadOnlyCommand below.
-const READONLY_COMMANDS_ARR = ['tab:list', 'pageinfo'] as const;
+const READONLY_COMMANDS_ARR = commandsWhere((meta) => meta.readonly);
 
 // Commands that act on or read page content; denied outright in protected
 // contexts and on blocklist hits, before any other rule, in every mode.
-const PAGE_CONTEXT_COMMANDS_ARR = [
-  'navigate',
-  'tab:new',
-  'goBack',
-  'goForward',
-  'refresh',
-  'click',
-  'type',
-  'select',
-  'scroll',
-  'hover',
-  'gettext',
-  'gethtml',
-  'snapshot',
-  'wait:element',
-  'screenshot',
-] as const;
+const PAGE_CONTEXT_COMMANDS_ARR = commandsWhere((meta) => meta.pageContext);
 
 // Safety levels (ADR-0038). The Permission mode decides which of these must
 // clear the Working scope before running silent; it does not decide whether
-// they are safe. The four arrays are exhaustive over CommandType and the
-// check below makes a new command uncompilable until it is classified — a
-// command nobody thought about must not inherit a level by accident.
+// they are safe. packages/shared/tests/commands.test.ts pins that every
+// CommandType is classified exactly once in the manifest.
 
 // Browser state and passive waits. Never gated in any mode: they reveal
 // nothing the human has not already put on screen, and holding them would
@@ -151,60 +140,23 @@ const PAGE_CONTEXT_COMMANDS_ARR = [
 // command had to be approved twice before it could even see the page. The
 // cost is that an approved-origin gate no longer applies to an existence
 // probe, so it is called out in the CHANGELOG rather than left implicit.
-const OBSERVER_COMMANDS_ARR = [
-  'tab:list',
-  'pageinfo',
-  'tab:switch',
-  'wait:element',
-  'wait:navigation',
-  'goBack',
-  'goForward',
-  'refresh',
-  // A batch is a container, not an action: every command inside it is
-  // classified and gated on its own, so the container has no origin of its
-  // own to check and no level to inherit. Classifying it as an observer is
-  // what says "the container itself asks nothing" — the members still ask
-  // everything they always asked.
-  'batch',
-] as const;
+const OBSERVER_COMMANDS_ARR = commandsAtSafety('observer');
 
 // Reaching a new origin or carrying page content out of one. `tab:new` with a
 // url classifies here rather than as observer: renaming `navigate` must not
 // walk around the gate. (A url-less `tab:new` is an observer in effect — see
 // the blankNewTab branch, which allows it before this classification is read.)
-const READ_COMMANDS_ARR = [
-  'navigate',
-  'tab:new',
-  'snapshot',
-  'gettext',
-  'gethtml',
-] as const;
+const READ_COMMANDS_ARR = commandsAtSafety('read');
 
 // Acting on page elements. Changes what the page holds but is confined to it.
-const WRITE_COMMANDS_ARR = [
-  'click',
-  'type',
-  'select',
-  'scroll',
-  'hover',
-] as const;
+const WRITE_COMMANDS_ARR = commandsAtSafety('write');
 
-// Safe or dangerous by context rather than by label (ADR-0007's evidence):
-// whose tab, whose origin, whether the keystroke submits. These keep their own
-// binding rules in every mode, and `type` reaches this level through its
-// submit / sensitive-field flags rather than by sitting in this array.
-const SENSITIVE_COMMANDS_ARR = ['screenshot', 'tab:close'] as const;
-
-type SafetyLevelCommand =
-  | (typeof OBSERVER_COMMANDS_ARR)[number]
-  | (typeof READ_COMMANDS_ARR)[number]
-  | (typeof WRITE_COMMANDS_ARR)[number]
-  | (typeof SENSITIVE_COMMANDS_ARR)[number];
-type AllCommandsClassified = [CommandType] extends [SafetyLevelCommand]
-  ? true
-  : never;
-const _allCommandsClassified: AllCommandsClassified = true;
-void _allCommandsClassified;
+// Sensitive commands (manifest safety: "sensitive") are safe or dangerous by
+// context rather than by label (ADR-0007's evidence): whose tab, whose origin,
+// whether the keystroke submits. They keep their own binding rules in every
+// mode, and `type` reaches that level through its submit / sensitive-field
+// flags rather than by sitting in an array — which is why this level has no
+// Set here: no decision below consults one.
 
 const READONLY_COMMANDS = new Set<CommandType>(READONLY_COMMANDS_ARR);
 const PAGE_CONTEXT_COMMANDS = new Set<CommandType>(PAGE_CONTEXT_COMMANDS_ARR);

@@ -321,6 +321,42 @@ describe('dispatchToContentScript', () => {
     expect(err).toMatchObject({ reason: 'tab_not_found', tabId: 1 });
   });
 
+  it('does not resend when the message port closes after delivery', async () => {
+    const { chrome, state } = createMock({ requireInjectionForPing: false });
+    state.tabs.set(1, tab(1));
+    const realSend = chrome.tabs.sendMessage;
+    chrome.tabs.sendMessage = async (tabId, message) => {
+      const msg = message as { type?: string };
+      if (msg.type === 'ping') return realSend(tabId, message);
+      state.sendCalls.push({
+        tabId,
+        message: message as Record<string, unknown>,
+      });
+      throw new Error(
+        'The message port closed before a response was received.',
+      );
+    };
+
+    await expect(
+      dispatchToContentScript(chrome, 1, {
+        type: 'command',
+        payload: { command: 'click', selector: '#a' },
+      }),
+    ).rejects.toThrow('message port closed');
+
+    // The command may have already run before the document went away, so the
+    // optimistic path must not inject and send it a second time.
+    const commandSends = state.sendCalls.filter(
+      (c) =>
+        (c.message as { type?: string; payload?: unknown }).type ===
+          'command' ||
+        (c.message as { type?: string; payload?: unknown }).payload !==
+          undefined,
+    );
+    expect(commandSends).toHaveLength(1);
+    expect(state.scriptingCalls).toHaveLength(0);
+  });
+
   it('propagates content script status:error responses as Error', async () => {
     const { chrome, state } = createMock({ requireInjectionForPing: false });
     state.tabs.set(1, tab(1));

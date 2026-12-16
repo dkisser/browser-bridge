@@ -96,6 +96,23 @@ func OpenStream(dir string) (*Stream, error) {
 	return s, nil
 }
 
+// OpenStreamRead opens the stream for reading only. It creates nothing, opens
+// no descriptor and does not take the writer lock: the reader surfaces (`bridge
+// memory history`, `memory show --resolve`'s last-page scan, the bench's live
+// trace window) must work while the daemon owns the directory, and must never
+// create an empty stream file just by being invoked.
+//
+// A Stream from here has no append handle, so Append fails with the same
+// "closed stream" error closing a writer does. ReadFrom and Stamp only need
+// the path and the retained generation, both of which are resolved here.
+func OpenStreamRead(dir string) *Stream {
+	return &Stream{
+		path:     filepath.Join(dir, streamFileName),
+		rotated:  existingRotation(dir),
+		lastByte: '\n',
+	}
+}
+
 // existingRotation reports the retained generation in dir, or "" if there is
 // none. A stat error of any kind reads as "no rotation": the active stream is
 // still perfectly usable without it, so a failure to look must not be a
@@ -194,12 +211,12 @@ type StreamStamp struct {
 // Stamp exists to avoid.
 //
 // The retained generation is stat'ed by *path*, not by the handle's rotated
-// field. The handle that rotates and the handle that reads need not be the same
-// — ADR-0036 already established that a second Manager over the live directory
-// is a real situation — and a handle that never rotated has an empty rotated
-// field, so it would report no generation and a reader holding a cursor would
-// never learn that its indices had been renumbered. Rotate always renames to
-// this fixed name, so the path is knowable without having rotated.
+// field. A read-only handle (OpenStreamRead) is constructed after some
+// rotation may already have happened, and a handle that never rotated has an
+// empty rotated field, so it would report no generation and a reader holding a
+// cache keyed on the stamp would never learn that indices had been renumbered.
+// Rotate always renames to this fixed name, so the path is knowable without
+// having rotated.
 func (s *Stream) Stamp() StreamStamp {
 	s.mu.Lock()
 	path := s.path
@@ -541,12 +558,11 @@ func LoadCursor(dir string) *Cursor {
 
 // Get reports the learner's position, re-reading the file first.
 //
-// The file is the shared truth because the cursor is shared: `bridge memory
-// learn` and `bench record` open a second Manager over the live data directory
-// while the daemon holds its own (they are safe to open precisely because they
-// do not own the rotation). Each holds an in-memory copy, and a pass that reads
-// a stale one re-consumes records the other process already consumed — which
-// applySegment then *increments*, so the card's counts double.
+// The file is the truth, not the in-memory copy: the writer lock means only
+// one Manager exists at a time, but a Manager is created afresh each time its
+// process starts (the daemon after a restart, a CLI pass after the daemon
+// stopped), and the persisted cursor is how the next one resumes instead of
+// re-consuming records applySegment would then *increment* a second time.
 func (c *Cursor) Get() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -578,12 +594,11 @@ func (c *Cursor) readOnDisk() (int64, bool) {
 // after its writes have landed.
 // Monotonic: a Set that would move the cursor backwards is ignored.
 //
-// Two processes can hold a Cursor over the same file, and the whole file is
-// rewritten by whoever writes last. Without this a short-lived CLI pass could
-// finish after a long daemon pass and put the shared cursor back to its own
-// older, in-memory value — after which the daemon re-reads the records the CLI
-// just consumed and double-counts them. Refusing the write costs a redundant
-// read; allowing it costs a corrupted card.
+// The writer lock already rules out two processes holding a Cursor at once;
+// the monotonic check stays because the file is the authority a new process
+// reads at construction while an older in-memory copy can still lag behind a
+// write this process made (or a crash left on disk). Refusing the write costs
+// a redundant read; allowing it costs a corrupted card.
 //
 // The invariant this depends on is that the cursor never legitimately moves
 // backwards. It held before this check and it holds now that a rotation does

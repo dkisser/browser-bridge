@@ -1,5 +1,8 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
+
+//go:build bench
+
 package cli
 
 import (
@@ -212,13 +215,12 @@ func newBenchRecordCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, err := memory.New(memory.Options{DataDir: env.DataDir()})
-			if err != nil {
-				return err
-			}
-			defer func() { _ = m.Close() }()
+			// Read-only: record feeds the trend from the trace the daemon
+			// already wrote. It must work while the service is live, and it
+			// must not become a second writer of the store.
+			stream := memory.OpenStreamRead(env.DataDir())
 
-			window, err := traceWindow(m, host, since)
+			window, err := traceWindow(stream, host, since)
 			if err != nil {
 				return err
 			}
@@ -375,12 +377,12 @@ func liveCost(calls int, ok bool) int {
 	return calls + bench.Budget
 }
 
-func traceWindow(m *memory.Manager, host string, since time.Duration) (traceCounts, error) {
+func traceWindow(stream *memory.Stream, host string, since time.Duration) (traceCounts, error) {
 	out := traceCounts{ByCommand: map[string]int{}}
 	cutoff := time.Now().Add(-since).UnixMilli()
 	from := int64(0)
 	for {
-		recs, next, _, err := m.Stream().ReadFrom(from)
+		recs, next, _, err := stream.ReadFrom(from)
 		if err != nil {
 			return out, err
 		}

@@ -13,28 +13,34 @@ export interface Envelope {
 
 export type BrowserStatus = 'online' | 'idle_wait' | 'offline';
 
-export type CommandType =
-  | 'navigate'
-  | 'goBack'
-  | 'goForward'
-  | 'refresh'
-  | 'tab:list'
-  | 'tab:new'
-  | 'tab:close'
-  | 'tab:switch'
-  | 'click'
-  | 'type'
-  | 'select'
-  | 'scroll'
-  | 'hover'
-  | 'gettext'
-  | 'gethtml'
-  | 'snapshot'
-  | 'screenshot'
-  | 'pageinfo'
-  | 'wait:element'
-  | 'wait:navigation'
-  | 'batch';
+// Runtime list backing CommandType, in one place. The per-command metadata
+// (safety level, executor, batch rules, landing facts) lives beside it in
+// commands.json; packages/shared/tests/commands.test.ts pins the two together.
+export const COMMAND_TYPES = [
+  'navigate',
+  'goBack',
+  'goForward',
+  'refresh',
+  'tab:list',
+  'tab:new',
+  'tab:close',
+  'tab:switch',
+  'click',
+  'type',
+  'select',
+  'scroll',
+  'hover',
+  'gettext',
+  'gethtml',
+  'snapshot',
+  'screenshot',
+  'pageinfo',
+  'wait:element',
+  'wait:navigation',
+  'batch',
+] as const;
+
+export type CommandType = (typeof COMMAND_TYPES)[number];
 
 export interface CommandPayload {
   command: CommandType;

@@ -56,6 +56,7 @@ ADR records what changed since. Read the chain, not just the newest file.
 | [0045](./0045-a-batch-is-one-round-trip.md) | A batch is one round trip: N ordered commands, one budget, one response | |
 | [0046](./0046-approval-reminders-lead-to-the-side-panel.md) | Opt-in desktop reminders lead to Approvals in the side panel ([interaction design](../design/approval-reminders.md)) | [0010](./0010-side-panel-replaces-popup.md), [0040](./0040-dismissal-is-a-stance-the-agent-can-read.md) |
 | [0047](./0047-side-panel-defaults-and-approval-counts.md) | Route downloads-only opens to Downloads and show one combined approval total on the desktop | [0010](./0010-side-panel-replaces-popup.md), [0046](./0046-approval-reminders-lead-to-the-side-panel.md) |
+| [0048](./0048-one-owner-per-concern.md) | One owner per concern: command manifest, split extension modules, single memory writer, no second writers on hot paths | [0036](./0036-the-ceiling-that-never-fired.md) (rotation ownership superseded by the writer lock), [0045](./0045-a-batch-is-one-round-trip.md) (async trace adopted for decoupling, not latency) |
 
 ## The foundations (0001–0016)
 

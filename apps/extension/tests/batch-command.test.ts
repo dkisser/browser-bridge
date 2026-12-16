@@ -22,12 +22,29 @@ import type {
   CommandType,
 } from '@browser-bridge/shared';
 import type * as background from '../src/background';
+import { invalidatePolicyCache } from '../src/policy-state';
 import { handleCommand as moduleHandleCommand } from './helpers/background-env';
 
 // In-memory chrome stand-ins. The policy state lives in `store` exactly as
 // it does in the extension, so a command inside a batch is gated by the
 // same code path a standalone command is.
-const store = new Map<string, unknown>();
+class PolicyStorageStub extends Map<string, unknown> {
+  override set(key: string, value: unknown): this {
+    super.set(key, value);
+    if (key === 'policyState') invalidatePolicyCache();
+    return this;
+  }
+  override delete(key: string): boolean {
+    const removed = super.delete(key);
+    if (key === 'policyState') invalidatePolicyCache();
+    return removed;
+  }
+  override clear(): void {
+    super.clear();
+    invalidatePolicyCache();
+  }
+}
+const store = new PolicyStorageStub();
 const tabUrls = new Map<number, string>();
 // Every command that reached the content script, in the order it reached it.
 // This is what the ordering test reads.
@@ -35,6 +52,12 @@ const dispatched: { command: string; params: Record<string, unknown> }[] = [];
 // How many pings the content script answered — one per ensure, so this is
 // what the "ensure once per tab" test reads.
 let pingCount = 0;
+// Whether the mock has a content-script listener for the tab yet, and how
+// many times the script was injected. Non-ping sends fail like Chrome until
+// the script is there, so the cold-tab ensure path is exercised rather than
+// skipped by the optimistic send.
+let scriptInjected = false;
+let injectionCount = 0;
 const createdTabs: { url?: string; active?: boolean }[] = [];
 const removedTabs: number[] = [];
 // Every tab that was activated, so a test can see which tab a command
@@ -182,7 +205,17 @@ beforeAll(async () => {
       sendMessage: async (_tabId: number, message: Record<string, unknown>) => {
         if (message.type === 'ping') {
           pingCount += 1;
+          if (!scriptInjected) {
+            throw new Error(
+              'Could not establish connection. Receiving end does not exist.',
+            );
+          }
           return { type: 'pong' };
+        }
+        if (!scriptInjected) {
+          throw new Error(
+            'Could not establish connection. Receiving end does not exist.',
+          );
         }
         if (message.type === 'preflight') {
           return { status: 'ok', data: { sensitive: false } };
@@ -210,7 +243,11 @@ beforeAll(async () => {
       onRemoved: { addListener: () => {} },
     },
     scripting: {
-      executeScript: async () => [],
+      executeScript: async () => {
+        scriptInjected = true;
+        injectionCount += 1;
+        return [];
+      },
     },
     tabGroups: {
       query: async () => [],
@@ -245,6 +282,8 @@ beforeEach(() => {
   tabUrls.set(1, 'https://example.com/page');
   dispatched.length = 0;
   pingCount = 0;
+  scriptInjected = false;
+  injectionCount = 0;
   createdTabs.length = 0;
   removedTabs.length = 0;
   updatedTabs.length = 0;
@@ -560,16 +599,18 @@ describe('batch command', () => {
     expect(timeout as number).toBeGreaterThan(0);
   });
 
-  it('ensures the content script once per tab instead of once per command', async () => {
+  it('ensures the content script once per tab for a cold tab', async () => {
     await runBatch([
       { command: 'gettext', tabId: 1, params: { selector: '#a' } },
       { command: 'gettext', tabId: 1, params: { selector: '#b' } },
       { command: 'gettext', tabId: 1, params: { selector: '#c' } },
     ]);
 
-    // One ping for the whole batch: the second and third commands reuse the
-    // script the first one ensured.
-    expect(pingCount).toBe(1);
+    // The first command's optimistic send finds no receiver, injects once,
+    // and retries; the second and third commands reuse the same script with
+    // no ensure round trip at all.
+    expect(injectionCount).toBe(1);
+    expect(pingCount).toBe(2);
     expect(dispatched).toHaveLength(3);
   });
 });

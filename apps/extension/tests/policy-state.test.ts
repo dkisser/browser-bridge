@@ -4,13 +4,30 @@ import { applyPolicyOp } from '../src/policy-operations';
 import {
   decideWithState,
   getPolicyState,
+  invalidatePolicyCache,
   recordDenial,
   updatePolicyState,
 } from '../src/policy-state';
 
 // In-memory chrome.storage.local stand-in. Async by construction, so a
 // non-serialized read-modify-write would lose updates under concurrency.
-const store = new Map<string, unknown>();
+class PolicyStorageStub extends Map<string, unknown> {
+  override set(key: string, value: unknown): this {
+    super.set(key, value);
+    if (key === 'policyState') invalidatePolicyCache();
+    return this;
+  }
+  override delete(key: string): boolean {
+    const removed = super.delete(key);
+    if (key === 'policyState') invalidatePolicyCache();
+    return removed;
+  }
+  override clear(): void {
+    super.clear();
+    invalidatePolicyCache();
+  }
+}
+const store = new PolicyStorageStub();
 
 (globalThis as Record<string, unknown>).chrome = {
   storage: {

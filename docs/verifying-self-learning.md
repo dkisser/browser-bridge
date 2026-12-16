@@ -1,7 +1,10 @@
 # Verifying self-learning by hand
 
 The fixture baseline (`bridge memory bench run`, ADR-0025) proves the mechanism
-works and puts a number on it. It cannot prove three things, because its site is
+works and puts a number on it. The bench harness is compiled in only with
+`-tags bench` (ADR-0048): use `go -C apps/bridge-core run -tags bench ./cmd/bridge
+memory bench …` from a checkout; a release binary's `memory bench` stub prints the
+same instruction. It cannot prove three things, because its site is
 synthetic and its agent is a script:
 
 1. that a card actually reaches a real agent's context,

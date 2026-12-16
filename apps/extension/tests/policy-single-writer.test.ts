@@ -28,6 +28,10 @@ const ALLOWED_WRITERS = new Set([
   join(SRC_DIR, 'background.ts'),
   join(SRC_DIR, 'agent-group.ts'),
   join(SRC_DIR, 'policy-state.ts'),
+  // Service-worker modules split out of background.ts; still imported only
+  // by the worker / its command path, never by a UI context.
+  join(SRC_DIR, 'command-dispatch.ts'),
+  join(SRC_DIR, 'command-executor.ts'),
 ]);
 
 // A module outside the allow-list must not mutate policy state at all, by

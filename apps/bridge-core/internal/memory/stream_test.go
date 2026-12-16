@@ -585,16 +585,13 @@ func fileSize(t *testing.T, path string) int64 {
 	return fi.Size()
 }
 
-// The cursor is shared between the daemon and any CLI pass, and it must not
-// move backwards.
+// The cursor must never move backwards.
 //
-// `bridge memory learn` and `bench record` open a second Manager over the live
-// data directory — safe precisely because they do not own the rotation — and
-// each holds its own in-memory copy while the whole file is rewritten by
-// whoever writes last. So a short CLI pass finishing after a long daemon pass
-// used to put the shared cursor back to the CLI's older value, and the daemon's
-// next pass re-read the records the CLI had just consumed. applySegment
-// increments rather than recomputes, so every count doubled.
+// The writer lock means two processes no longer hold a Manager at once, but
+// each process still loads its own copy from the file and keeps it in memory
+// afterwards. A stale in-memory copy must not put the file back to an older
+// value, or the next pass would re-consume records applySegment increments
+// rather than recomputes — doubling every count.
 func TestTheSharedCursorNeverMovesBackwards(t *testing.T) {
 	dir := t.TempDir()
 	// The daemon's handle, holding an older in-memory value.
