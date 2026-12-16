@@ -44,6 +44,10 @@ _Avoid_: auth, authentication, login
 Starting bridge services automatically at macOS login via a per-user LaunchAgent — login-scoped and per-user, never a boot-time system daemon.
 _Avoid_: daemon mode, daemon, autostart
 
+**Command manifest**:
+`packages/shared/src/commands.json` — the single list of command names with their safety, page-context, navigation/landing, host-reporting and batch metadata. TypeScript derives `CommandType` and the policy sets from it, the extension's batch rules use its predicates, and Go's landing/host-reporting tables are checked against it by a test. It classifies commands; it does not generate their wire shapes or execution switches (ADR-0048).
+_Avoid_: command registry, command table, command enum
+
 ### Control & safety
 
 **Approval**:

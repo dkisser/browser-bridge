@@ -7,6 +7,18 @@ export {
   blocklistHit,
 } from './blocklist';
 export {
+  COMMAND_MANIFEST,
+  type CommandMeta,
+  commandMeta,
+  commandsAtSafety,
+  commandsWhere,
+  isBatchForbidden,
+  isDomCommand,
+  isNavigationCommand,
+  isTargetInParams,
+  type SafetyLevel,
+} from './commands';
+export {
   LOCAL_HOST,
   LOCAL_WS_PORT,
   MAX_READ_RESULT_CHARS,
@@ -81,4 +93,5 @@ export type {
   UrlTitleResult,
   WaitElementResult,
 } from './types';
+export { COMMAND_TYPES } from './types';
 export { isLocalhost } from './utils';

@@ -168,9 +168,42 @@ export function normalizePolicyState(stored: unknown): PolicyState {
   };
 }
 
+// In-memory mirror of the single chrome.storage.local policy key. The service
+// worker is the only writer (policy_op routes every UI mutation through its
+// queue), so the cached value is authoritative inside this context; an
+// external change (storage.onChanged) invalidates it. Without this every
+// command paid a chrome.storage.local.get in the policy gate — and each batch
+// member paid another.
+let cachedPolicyState: PolicyState | null = null;
+
+// invalidatePolicyCache drops the mirror so the next read comes from storage.
+// Called by the SW's storage.onChanged listener (another context may have
+// cleared or changed the key) and by tests that mutate their storage stub.
+export function invalidatePolicyCache(): void {
+  cachedPolicyState = null;
+}
+
+// Every context that imports this module has its own cached copy (the side
+// panel calls updateBadge → getPolicyState too), so the invalidation has to
+// live here rather than in the service worker: chrome.storage.onChanged fires
+// in every extension context whenever the policy key changes, including the
+// one that wrote it.
+const storageOnChanged = (globalThis as { chrome?: typeof chrome }).chrome
+  ?.storage?.onChanged;
+if (storageOnChanged !== undefined) {
+  storageOnChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.policyState !== undefined) {
+      invalidatePolicyCache();
+    }
+  });
+}
+
 export async function getPolicyState(): Promise<PolicyState> {
+  if (cachedPolicyState !== null) return cachedPolicyState;
   const result = await chrome.storage.local.get(STORAGE_KEY);
-  return normalizePolicyState(result[STORAGE_KEY]);
+  const state = normalizePolicyState(result[STORAGE_KEY]);
+  cachedPolicyState = state;
+  return state;
 }
 
 // Writes the resolved mode back once, so a profile's answer stops depending
@@ -226,6 +259,7 @@ export async function updatePolicyState(
     if (patch === null) return current;
     const next = { ...current, ...patch };
     await chrome.storage.local.set({ [STORAGE_KEY]: next });
+    cachedPolicyState = next;
     return next;
   });
 }
@@ -247,6 +281,7 @@ export async function decideWithState(
       );
       const next = { ...state, grants };
       await chrome.storage.local.set({ [STORAGE_KEY]: next });
+      cachedPolicyState = next;
       return { decision, state: next };
     }
     return { decision, state };

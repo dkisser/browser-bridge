@@ -37,15 +37,60 @@ function isSensitiveField(el: Element): boolean {
   );
 }
 
+const SKIP_SUBTREE_TAGS = new Set([
+  'SCRIPT',
+  'STYLE',
+  'HEAD',
+  'NOSCRIPT',
+  'TEMPLATE',
+  'SVG',
+  'MATH',
+]);
+
+// Matching by visible text used to read `el.textContent` on every element in a
+// SHOW_ELEMENT walk. textContent concatenates the whole subtree, so a nested
+// page paid O(N·depth) — quadratic on deep DOMs — on every selector miss.
+// Instead walk text nodes only and climb from the matching run to the highest
+// ancestor that still has the same text, which keeps the element-level result
+// without ever materialising an ancestor's full subtree text repeatedly.
 function querySelectorByText(text: string): Element {
-  const walker = document.createTreeWalker(
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let node: Node | null = walker.nextNode();
+  while (node) {
+    if ((node.textContent ?? '').trim() === text) {
+      let best = node.parentElement;
+      // The text run matching says nothing about its container: a button
+      // holding `Save <span>now</span>` has a text node reading "Save" but
+      // its full text is not the target. Only accept an element whose full
+      // trimmed text is the target, then climb while that stays true.
+      if (best && (best.textContent ?? '').trim() === text) {
+        let current = best;
+        while (current && current !== document.body) {
+          const parent = current.parentElement;
+          if (!parent) break;
+          if ((parent.textContent ?? '').trim() === text) {
+            best = parent;
+            current = parent;
+          } else {
+            break;
+          }
+        }
+        return best;
+      }
+    }
+    node = walker.nextNode();
+  }
+  // A short text split across sibling nodes (e.g. `Save <span>changes</span>`)
+  // has no single text node equal to the whole trim; fall back to the element
+  // walk for that rare case. The common single-run case above is linear.
+  const elements = document.createTreeWalker(
     document.body,
     NodeFilter.SHOW_ELEMENT,
   );
-  let node: Element | null = walker.nextNode() as Element | null;
-  while (node) {
-    if (node.textContent?.trim() === text) return node;
-    node = walker.nextNode() as Element | null;
+  let element = elements.nextNode() as Element | null;
+  while (element) {
+    if ((element.textContent ?? '').trim() === text) return element;
+    element = elements.nextNode() as Element | null;
   }
   throw new Error(`Element with text not found: ${text}`);
 }
@@ -64,6 +109,32 @@ function formatCharCount(n: number): string {
   return n >= 1000 ? `${Math.round(n / 100) / 10}K` : String(n);
 }
 
+// Memoised structural subtree text length. Reading el.innerText on every
+// candidate forces layout and text extraction per element (O(N·depth) across
+// nested divs, all on the error path); this computes each node's text length
+// once and reuses it for ancestors. It counts text nodes only, skipping
+// script/style-like subtrees, so hidden text still counts — the hint's
+// character counts are an approximation of size, not a layout measurement.
+function subtreeTextLength(
+  el: Element,
+  memo: WeakMap<Element, number>,
+): number {
+  const cached = memo.get(el);
+  if (cached !== undefined) return cached;
+  let length = 0;
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      length += (child.textContent ?? '').trim().length;
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      const childEl = child as Element;
+      if (SKIP_SUBTREE_TAGS.has(childEl.tagName)) continue;
+      length += subtreeTextLength(childEl, memo);
+    }
+  }
+  memo.set(el, length);
+  return length;
+}
+
 // Leaf-most meaty text containers, for the not-found error: the agent just
 // failed a selector, so hand it the observation instead of making it
 // snapshot in a second round-trip. Smallest-first greedy accept skips
@@ -72,6 +143,7 @@ function textContainerCandidates(): string[] {
   const matches = document.querySelectorAll(
     'main, article, [role="main"], section, div',
   );
+  const lengths = new WeakMap<Element, number>();
   const pool: { el: Element; length: number }[] = [];
   for (const el of Array.from(matches)) {
     const addressable =
@@ -80,7 +152,7 @@ function textContainerCandidates(): string[] {
       CANDIDATE_TAGS.has(el.tagName) ||
       el.getAttribute('role') === 'main';
     if (!addressable) continue;
-    const length = el instanceof HTMLElement ? el.innerText.trim().length : 0;
+    const length = subtreeTextLength(el, lengths);
     if (length < CANDIDATE_MIN_TEXT_CHARS) continue;
     pool.push({ el, length });
   }
@@ -126,15 +198,6 @@ function resolveSelector(selector: string): Element {
   }
 }
 
-const SKIP_SUBTREE_TAGS = new Set([
-  'SCRIPT',
-  'STYLE',
-  'HEAD',
-  'NOSCRIPT',
-  'TEMPLATE',
-  'SVG',
-  'MATH',
-]);
 const MAX_VISITED_NODES = 20000;
 const TEXT_INPUT_TYPES = new Set([
   'text',

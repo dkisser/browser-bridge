@@ -404,6 +404,26 @@ func TestEveryMemorySubcommandHonoursJSON(t *testing.T) {
 	}
 }
 
+// `bridge memory learn` writes the same store the daemon owns, so it cannot
+// open a second writer while the service is running. The refusal names the
+// remedy rather than surfacing the raw lock error.
+func TestMemoryLearnExplainsWhenTheServiceOwnsTheStore(t *testing.T) {
+	home := resolvedHome(t)
+	m, err := memory.New(memory.Options{DataDir: home + "/data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = m.Close() }()
+
+	_, stderr, err := runCLI(t, "memory", "learn")
+	if err == nil {
+		t.Fatal("memory learn opened a second writer beside a live Manager")
+	}
+	if !strings.Contains(stderr, "the service is running") {
+		t.Errorf("learn refusal does not say the service owns the store:\n%s", stderr)
+	}
+}
+
 // The pull an agent actually makes has to carry the content, not just be
 // parseable. `card` is the stored card and `guide` the human-curated prose, so
 // a single command gives the agent both halves.

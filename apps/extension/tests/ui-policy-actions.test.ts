@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'bun:test';
 import { applyPolicyOp, type PolicyOp } from '../src/policy-operations';
 import {
   getPolicyState,
+  invalidatePolicyCache,
   normalizePolicyState,
   recordDenial,
   updatePolicyState,
@@ -10,7 +11,23 @@ import { handleDenialAction } from '../src/ui/policy-actions';
 
 // In-memory chrome.storage.local stand-in. Mirrors the fixture used by
 // tests/policy-state.test.ts so the two suites stay self-contained.
-const store = new Map<string, unknown>();
+class PolicyStorageStub extends Map<string, unknown> {
+  override set(key: string, value: unknown): this {
+    super.set(key, value);
+    if (key === 'policyState') invalidatePolicyCache();
+    return this;
+  }
+  override delete(key: string): boolean {
+    const removed = super.delete(key);
+    if (key === 'policyState') invalidatePolicyCache();
+    return removed;
+  }
+  override clear(): void {
+    super.clear();
+    invalidatePolicyCache();
+  }
+}
+const store = new PolicyStorageStub();
 
 (globalThis as Record<string, unknown>).chrome = {
   storage: {

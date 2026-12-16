@@ -480,6 +480,9 @@ func (m *Manager) LastPageDigest(host string) (*PageDigest, int64, error) {
 	// lock, merge inside — needs a second copy of the scan position and gets
 	// the two racers advancing it out of order. The read is a tail now, so
 	// serialising it costs one record per concurrent pull.
+	// Trace appends are queued off the command path; make them visible to the
+	// scan before reading so a pull sees the snapshot that just landed.
+	m.flushTrace()
 	m.pageMu.Lock()
 	defer m.pageMu.Unlock()
 

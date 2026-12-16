@@ -55,6 +55,17 @@ const RESTRICTED_URL_PREFIXES = [
 
 const RECEIVING_END_PATTERN = /Receiving end does not exist/i;
 
+// A reply from the content script that is not a clean success: either
+// status:'error' or an ambiguous/empty response. Distinct from a Chrome
+// transport rejection because the message may have reached the page and the
+// command may already have run, so it must never be retried optimistically.
+class ContentScriptResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ContentScriptResponseError';
+  }
+}
+
 export class ContentScriptUnavailableError extends Error {
   readonly reason: ContentScriptUnavailableReason;
   readonly tabId: number;
@@ -177,79 +188,80 @@ export async function ensureContentScript(
 
 /**
  * Send a message to the content script on the given tab, ensuring it's
- * loaded and listening first.
+ * loaded and listening first when the optimistic send finds no receiver.
+ *
+ * The optimistic path exists because `ensureContentScript` costs a
+ * `tabs.get` plus a ping round trip before every DOM command, while in the
+ * common case the listener is already there. Instead of checking first, send
+ * once; a Chrome transport rejection means the message was never delivered
+ * (no listener, closed tab, restricted page), so it is safe to ensure and
+ * retry once. A content script response (`status: 'error'`) proves the
+ * message arrived and the command may have acted — it is never retried.
  *
  * Wraps a mid-command "Receiving end does not exist" as
  * {@link ContentScriptUnavailableError} with reason `no_listener` so the
  * caller doesn't have to pattern-match the Chrome error string.
  *
- * `beforeSend` runs after the content script is listening and immediately
- * before the message goes out. That is the only seam where a check is worth
- * having: everything above is awaits that can take real time on a cold tab
- * (a `tabs.get`, a ping, an `executeScript`, and a listener wait of up to
- * two seconds), and everything below is the part the caller cannot take
- * back. A check placed before `ensureContentScript` covers a window that has
- * already closed by the time the command is delivered.
+ * `beforeSend` runs immediately before each send attempt. That is the only
+ * seam where a check is worth having: everything before the first attempt is
+ * the part the caller cannot take back, and a re-ensure on the retry path is
+ * another await that can reopen the window, so the check runs again there.
  *
- * `options.skipEnsure` skips the ensure step for a caller that already knows
- * the tab is listening — a batch running several DOM commands against one
- * tab, where every command would otherwise pay a `tabs.get` plus a ping
- * round trip (the ping runs on the page's main thread, which is exactly
- * where the time goes). The skip is an optimization, not a promise: a page
- * that navigated since the last ensure has no listener, and that is
- * recovered from rather than reported, because the message was never
- * delivered and re-sending it cannot double an action.
+ * `options.skipEnsure` is kept for callers that already ensured this tab (a
+ * batch); the optimistic attempt and its ensure-and-retry fallback are the
+ * same either way, so the hint no longer changes the path.
  */
 export async function dispatchToContentScript(
   chrome: ChromeLike,
   tabId: number,
   message: Record<string, unknown>,
   beforeSend?: () => void | Promise<void>,
-  options?: { skipEnsure?: boolean },
+  _options?: { skipEnsure?: boolean },
 ): Promise<unknown> {
-  const skipped = options?.skipEnsure === true;
-  if (!skipped) {
-    await ensureContentScript(chrome, tabId);
-  }
   await beforeSend?.();
-
   try {
-    if (skipped) {
-      try {
-        return await sendCommand(chrome, tabId, message);
-      } catch (err) {
-        if (!isReceivingEndError(err)) throw err;
-        // The listener is gone — the page navigated, or reloaded, since the
-        // batch ensured it. Chrome says this when there was no receiver, so
-        // the command never reached the page and sending it again cannot
-        // click twice. Re-ensure and retry once; the takeover re-check runs
-        // again too, because the window it covers reopened.
-        await ensureContentScript(chrome, tabId);
-        await beforeSend?.();
-      }
-    }
     return await sendCommand(chrome, tabId, message);
   } catch (err) {
-    if (isReceivingEndError(err)) {
-      // Chrome emits "Receiving end does not exist" for both "the listener
-      // disappeared" and "the tab itself is gone". Without this re-check,
-      // agents retry blindly on a tab that will never come back. The cheap
-      // round-trip is worth the precise reason code.
-      let tabStillExists = true;
-      try {
-        await chrome.tabs.get(tabId);
-      } catch {
-        tabStillExists = false;
-      }
-      throw new ContentScriptUnavailableError(
-        tabStillExists
-          ? `content script on tab ${tabId} stopped responding mid-command`
-          : `tab ${tabId} was closed during command`,
-        tabStillExists ? 'no_listener' : 'tab_not_found',
-        tabId,
-      );
+    // A reply from the page means the command may already have run.
+    if (err instanceof ContentScriptResponseError) throw err;
+    if (!isReceivingEndError(err)) {
+      // Other transport rejections are ambiguous: "the message port closed
+      // before a response was received" arrives after the listener may have
+      // executed the command and the document went away. Never resend those;
+      // still run ensure to turn a closed tab or restricted page into its
+      // precise reason code, and otherwise propagate the original error.
+      await ensureContentScript(chrome, tabId);
+      throw err;
     }
-    throw err;
+  }
+
+  // "Receiving end does not exist" proves nothing was delivered. Ensure the
+  // content script is there (this also classifies closed tabs and restricted
+  // pages), re-run the policy re-check because the await reopened its
+  // window, and retry once.
+  await ensureContentScript(chrome, tabId);
+  await beforeSend?.();
+  try {
+    return await sendCommand(chrome, tabId, message);
+  } catch (err) {
+    if (err instanceof ContentScriptResponseError) throw err;
+    if (!isReceivingEndError(err)) throw err;
+    // Still no receiver after a successful ensure: Chrome reports this both
+    // for a listener that disappeared and for a tab that is gone. The cheap
+    // re-check is worth the precise reason code.
+    let tabStillExists = true;
+    try {
+      await chrome.tabs.get(tabId);
+    } catch {
+      tabStillExists = false;
+    }
+    throw new ContentScriptUnavailableError(
+      tabStillExists
+        ? `content script on tab ${tabId} stopped responding mid-command`
+        : `tab ${tabId} was closed during command`,
+      tabStillExists ? 'no_listener' : 'tab_not_found',
+      tabId,
+    );
   }
 }
 
@@ -268,10 +280,14 @@ async function sendCommand(
     | { status?: string; data?: unknown; error?: string }
     | undefined;
   if (response?.status === 'error') {
-    throw new Error(response.error ?? 'Content script command failed');
+    throw new ContentScriptResponseError(
+      response.error ?? 'Content script command failed',
+    );
   }
   if (response?.status === 'ok') {
     return response.data;
   }
-  throw new Error('Content script did not respond');
+  // An undefined/unknown reply is ambiguous: the command may have run, so it
+  // is reported as a delivery-uncertain failure rather than retried.
+  throw new ContentScriptResponseError('Content script did not respond');
 }

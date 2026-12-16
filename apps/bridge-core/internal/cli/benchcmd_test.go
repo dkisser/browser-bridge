@@ -1,5 +1,8 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
+
+//go:build bench
+
 package cli
 
 import (
