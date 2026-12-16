@@ -67,8 +67,8 @@ func TestClosingAManagerReleasesTheWriterLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Close(); err != nil {
-		t.Fatal(err)
+	if closeErr := m.Close(); closeErr != nil {
+		t.Fatal(closeErr)
 	}
 	again, err := New(Options{DataDir: dir, BrowserID: "b"})
 	if err != nil {
