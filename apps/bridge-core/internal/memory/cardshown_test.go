@@ -200,7 +200,14 @@ func TestStalenessDoesNotMintARevisionThatWasNeverWritten(t *testing.T) {
 
 	// And the observation is still on the record, against the revision it is
 	// about — not dropped just because it is no longer a change.
-	stale, err := m.stream.Staleness(host, 0)
+	//
+	// noteShown hands the record to the writer instead of blocking on it, so
+	// the observation is on disk only once the queue ahead of it has drained.
+	// Reading the stream handle directly skips that barrier and sees the
+	// observation only when the writer happens to have got to it — which is
+	// why this read goes through Manager.Stream(), the accessor that flushes
+	// the trace queue first.
+	stale, err := m.Stream().Staleness(host, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
