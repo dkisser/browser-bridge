@@ -49,3 +49,9 @@ validation error rather than a silently wrong image. The Go server is the
 contract on this branch — the TS control plane is deleted — so the snapshot's
 original job, "match what TS served", has been overtaken by "record what we
 deliberately serve". If you regenerate, re-apply this section.
+
+## Document binding (ADR-0050)
+
+The DOM tool schemas now accept `expected` and `document_id`. Actions require
+a string. Observations allow omission or null unless addressing a Ref, which
+the content script checks. Batch members carry the wire key `params.documentId`.

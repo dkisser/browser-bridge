@@ -331,13 +331,25 @@ type tabNewArgs struct {
 	TimeoutMS *int    `json:"timeout_ms,omitempty"`
 }
 
+// DOMArgs binds an MCP command to the document observed by its caller.
+type DOMArgs struct {
+	DocumentID *string           `json:"document_id,omitempty"`
+	Expected   map[string]string `json:"expected,omitempty"`
+}
+
+func (a DOMArgs) guard() core.DOMGuard {
+	return core.DOMGuard{DocumentID: a.DocumentID, Expected: a.Expected}
+}
+
 type selectorTabArgs struct {
+	DOMArgs
 	Selector  string `json:"selector"`
 	TabID     int    `json:"tab_id"`
 	TimeoutMS *int   `json:"timeout_ms,omitempty"`
 }
 
 type typeArgs struct {
+	DOMArgs
 	Selector  string `json:"selector"`
 	Text      string `json:"text"`
 	Submit    *bool  `json:"submit,omitempty"`
@@ -346,6 +358,7 @@ type typeArgs struct {
 }
 
 type selectArgs struct {
+	DOMArgs
 	Selector  string `json:"selector"`
 	Value     string `json:"value"`
 	TabID     int    `json:"tab_id"`
@@ -353,6 +366,7 @@ type selectArgs struct {
 }
 
 type scrollArgs struct {
+	DOMArgs
 	X         int    `json:"x"`
 	Y         int    `json:"y"`
 	Selector  string `json:"selector"`
@@ -476,7 +490,7 @@ func (s *MCPServer) executeClick(ctx context.Context, req *mcp.CallToolRequest, 
 	return s.runMessageTool(ctx, req, "click", commandSpec{
 		name:   "click",
 		tabID:  args.TabID,
-		params: selectorTabParams{Selector: args.Selector, TabID: args.TabID},
+		params: selectorTabParams{DOMGuard: args.guard(), Selector: args.Selector, TabID: args.TabID},
 	}, args.TimeoutMS, "Click failed", fmt.Sprintf("Clicked %s", args.Selector))
 }
 
@@ -485,6 +499,7 @@ func (s *MCPServer) executeType(ctx context.Context, req *mcp.CallToolRequest, a
 		name:  "type",
 		tabID: args.TabID,
 		params: typeParams{
+			DOMGuard: args.guard(),
 			Selector: args.Selector,
 			Text:     args.Text,
 			Submit:   args.Submit,
@@ -498,6 +513,7 @@ func (s *MCPServer) executeSelect(ctx context.Context, req *mcp.CallToolRequest,
 		name:  "select",
 		tabID: args.TabID,
 		params: selectParams{
+			DOMGuard: args.guard(),
 			Selector: args.Selector,
 			Value:    args.Value,
 			TabID:    args.TabID,
@@ -510,6 +526,7 @@ func (s *MCPServer) executeScroll(ctx context.Context, req *mcp.CallToolRequest,
 		name:  "scroll",
 		tabID: args.TabID,
 		params: scrollParams{
+			DOMGuard: args.guard(),
 			Selector: args.Selector,
 			X:        args.X,
 			Y:        args.Y,
@@ -522,7 +539,7 @@ func (s *MCPServer) executeHover(ctx context.Context, req *mcp.CallToolRequest, 
 	return s.runMessageTool(ctx, req, "hover", commandSpec{
 		name:   "hover",
 		tabID:  args.TabID,
-		params: selectorTabParams{Selector: args.Selector, TabID: args.TabID},
+		params: selectorTabParams{DOMGuard: args.guard(), Selector: args.Selector, TabID: args.TabID},
 	}, args.TimeoutMS, "Hover failed", fmt.Sprintf("Hovered %s", args.Selector))
 }
 
@@ -545,6 +562,7 @@ func (s *MCPServer) executeWaitElement(ctx context.Context, req *mcp.CallToolReq
 		name:  "wait:element",
 		tabID: args.TabID,
 		params: waitParams{
+			DOMGuard: args.guard(),
 			Selector: &args.Selector,
 			Timeout:  int(budget.Milliseconds()),
 			TabID:    args.TabID,

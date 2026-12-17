@@ -83,14 +83,22 @@ type TabNewParams struct {
 	Active *bool   `json:"active,omitempty"`
 }
 
+// DOMGuard carries the caller's observation, never a cached tab identity.
+type DOMGuard struct {
+	DocumentID *string           `json:"documentId,omitempty"`
+	Expected   map[string]string `json:"expected,omitempty"`
+}
+
 // SelectorTabParams is click / hover / gettext / gethtml.
 type SelectorTabParams struct {
+	DOMGuard
 	Selector string `json:"selector"`
 	TabID    int    `json:"tabId"`
 }
 
 // TypeParams is type.
 type TypeParams struct {
+	DOMGuard
 	Selector string `json:"selector"`
 	Text     string `json:"text"`
 	Submit   *bool  `json:"submit,omitempty"`
@@ -99,6 +107,7 @@ type TypeParams struct {
 
 // SelectParams is select.
 type SelectParams struct {
+	DOMGuard
 	Selector string `json:"selector"`
 	Value    string `json:"value"`
 	TabID    int    `json:"tabId"`
@@ -106,6 +115,7 @@ type SelectParams struct {
 
 // ScrollParams is scroll.
 type ScrollParams struct {
+	DOMGuard
 	Selector string `json:"selector"`
 	X        int    `json:"x"`
 	Y        int    `json:"y"`
@@ -116,6 +126,7 @@ type ScrollParams struct {
 // its neighbours are camelCase — that is what the extension reads
 // (content.ts: normalizeMaxChars(params.max_chars, filter)).
 type SnapshotParams struct {
+	DOMGuard
 	Selector *string `json:"selector,omitempty"`
 	Filter   string  `json:"filter"`
 	MaxChars int     `json:"max_chars"`
@@ -130,6 +141,7 @@ type ScreenshotParams struct {
 // WaitParams is wait:element / wait:navigation, carrying the in-page wait
 // budget to the content script.
 type WaitParams struct {
+	DOMGuard
 	Selector *string `json:"selector,omitempty"`
 	Timeout  int     `json:"timeout"`
 	TabID    int     `json:"tabId"`
@@ -154,9 +166,10 @@ type GethtmlResult struct {
 }
 
 // SnapshotResult is SnapshotResult in packages/shared/src/snapshot.ts. The
-// MCP layer renders all five fields; the CLI needs a subset, and decoding
+// MCP layer renders the document ID and tree statistics; the CLI needs a subset, and decoding
 // the rest is free.
 type SnapshotResult struct {
+	DocumentID   string `json:"documentId,omitempty"`
 	Snapshot     string `json:"snapshot"`
 	Truncated    bool   `json:"truncated"`
 	NodesTotal   int    `json:"nodes_total"`

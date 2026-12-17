@@ -240,3 +240,28 @@ func TestGuideHintURLFallsBackToTheAskedForURL(t *testing.T) {
 		t.Errorf("tab:new without a url has no landing to point at: %q", got)
 	}
 }
+
+func TestDocumentBinding(t *testing.T) {
+	for _, id := range []string{"", "null", "current"} {
+		g := &globals{documentID: id}
+		for _, cmd := range []string{"click", "type", "select", "scroll", "hover"} {
+			if bindDocument(g, cmd, map[string]any{"selector": "#a"}) == nil {
+				t.Errorf("%s accepted %q", cmd, id)
+			}
+		}
+		if bindDocument(g, "gettext", map[string]any{"selector": "@e12"}) == nil {
+			t.Errorf("Ref accepted %q", id)
+		}
+		if err := bindDocument(g, "snapshot", map[string]any{}); (err == nil) != (id != "current") {
+			t.Errorf("snapshot %q: %v", id, err)
+		}
+	}
+	params := map[string]any{"selector": "#a"}
+	if err := bindDocument(&globals{documentID: "original", expected: `{"name":"View"}`}, "click", params); err != nil {
+		t.Fatal(err)
+	}
+	expected, ok := params["expected"].(map[string]string)
+	if params["documentId"] != "original" || !ok || expected["name"] != "View" {
+		t.Fatalf("lost target guard: %v", params)
+	}
+}

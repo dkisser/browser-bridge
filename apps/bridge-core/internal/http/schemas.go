@@ -89,7 +89,7 @@ func timeoutOnlySchema() *jsonschema.Schema {
 	})
 }
 
-var toolInputSchemas = map[string]*jsonschema.Schema{
+var toolInputSchemas = domSchemas(map[string]*jsonschema.Schema{
 	"list_browsers": timeoutOnlySchema(),
 	"set_browser": objectSchema(
 		[]string{"browserId"},
@@ -233,4 +233,27 @@ var toolInputSchemas = map[string]*jsonschema.Schema{
 			"all":      {Type: "boolean"},
 		},
 	),
+})
+
+// Bind actions to an observation. Reads can bootstrap with null or omission.
+// Ref reads are checked by the content script, which owns the binding.
+func domSchemas(tools map[string]*jsonschema.Schema) map[string]*jsonschema.Schema {
+	expected := &jsonschema.Schema{Type: "object", AdditionalProperties: falseSchema(), Properties: map[string]*jsonschema.Schema{
+		"role": {Type: "string"}, "name": {Type: "string"}, "href": {Type: "string"}, "type": {Type: "string"},
+	}}
+	for _, name := range []string{"click", "type", "select", "scroll", "hover", "get_text", "get_html", "snapshot", "wait_element"} {
+		s := tools[name]
+		id := &jsonschema.Schema{Description: "Copy the original snapshot document_id for actions and all @e refs. Re-observe after navigation.", MinLength: intPtr(1)}
+		switch name {
+		case "click", "type", "select", "scroll", "hover":
+			id.Type = "string"
+			s.Required = append(s.Required, "document_id")
+		default:
+			id.Types = []string{"string", "null"}
+		}
+		s.PropertyOrder = append(s.PropertyOrder, "document_id", "expected")
+		s.Properties["document_id"] = id
+		s.Properties["expected"] = expected
+	}
+	return tools
 }

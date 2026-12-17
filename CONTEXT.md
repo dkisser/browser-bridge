@@ -18,8 +18,16 @@ _Avoid_: fetch, scrape, dump, text snapshot
 The Snapshot's format: one line per element carrying role, name, and the attributes agents act on (href, values, ref), with indentation for nesting. Deliberately not the browser's accessibility tree — roles come from a small custom vocabulary and attribute retention is chosen by us, not by Chrome.
 _Avoid_: aria tree, DOM tree, outline
 
+**Document ID**:
+The identity of the document observed by a Snapshot. A tab can successively hold several documents with the same URL. A Ref belongs to one Document ID.
+_Avoid_: tab id, URL, snapshot number
+
+**Target semantics**:
+The observable meaning of a control, including its role, name, destination and type. Identical target semantics can belong to different business records.
+_Avoid_: business identity
+
 **Ref**:
-A short handle (`@e12`) assigned to an element when it appears in a Snapshot; every element-addressing command accepts it in place of a selector.
+A short handle (`@e12`) assigned to an element when it appears in a Snapshot; every element-addressing command accepts it in place of a selector. Within one document, a Ref stays with the same DOM element while its target semantics remain unchanged. It resolves only while that element belongs to the document and was indexed by the latest successful Snapshot, including a scoped one. Take a new Snapshot after navigation and send its Document ID on every Ref access (ADR-0050).
 _Avoid_: locator, xpath, element id
 
 ### System shape

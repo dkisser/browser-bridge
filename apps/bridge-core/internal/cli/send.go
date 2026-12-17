@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -16,6 +17,34 @@ import (
 	"browser-bridge/internal/memory"
 	"browser-bridge/internal/ws"
 )
+
+func bindDocument(g *globals, command string, params map[string]any) error {
+	selector, _ := params["selector"].(string)
+	required := strings.HasPrefix(selector, "@")
+	switch command {
+	case "click", "type", "select", "scroll", "hover":
+		required = true
+	case "snapshot", "gettext", "gethtml", "wait:element":
+	default:
+		return nil
+	}
+	if g.documentID == "current" {
+		return errors.New("use the original snapshot documentId, not current")
+	}
+	if g.documentID != "" && g.documentID != "null" {
+		params["documentId"] = g.documentID
+	} else if required {
+		return errors.New("pass --document-id from the original snapshot")
+	}
+	if g.expected != "" {
+		var expected map[string]string
+		if err := json.Unmarshal([]byte(g.expected), &expected); err != nil || expected == nil {
+			return errors.New("--expected requires a JSON object of target attributes")
+		}
+		params["expected"] = expected
+	}
+	return nil
+}
 
 // sendCommand is apps/cli/src/commands/sendCommand.ts: dial, send one
 // command envelope, unwrap the response payload.
@@ -26,6 +55,10 @@ func sendCommand(ctx context.Context, g *globals, command string, params map[str
 	}
 	if params == nil {
 		params = map[string]any{}
+	}
+
+	if err := bindDocument(g, command, params); err != nil {
+		return nil, err
 	}
 
 	// TS: waitForOpen(5000) bounds the connect.
@@ -458,6 +491,9 @@ func newSnapshotCommand(g *globals) *cobra.Command {
 			var result snapshotResult
 			if err := json.Unmarshal(data, &result); err != nil {
 				return fail(cmd, g, "command_failed", fmt.Sprintf("decode snapshot result: %v", err))
+			}
+			if result.DocumentID != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), "documentId:", result.DocumentID)
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), result.Snapshot)
 			fmt.Fprintf(cmd.OutOrStdout(), "[nodes: %d/%d | tier: %d | truncated: %t]\n",

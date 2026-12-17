@@ -77,7 +77,7 @@ Every browser command exists in both interfaces; examples in this skill use the 
 | `screenshot` | `screenshot` |
 | `pageinfo` | `pageinfo` |
 
-`@eN` refs from a snapshot work as `selector` in both interfaces.
+Keep each snapshot's document ID paired with its `@eN` refs. Supply it for **every Ref access** and **every click, type, select, hover or scroll**, including CSS and text selectors. Use MCP `document_id`, CLI `--document-id`, or batch member `params.documentId`. For initial observation without a Ref, omit it or pass null. After navigation, observe the destination before issuing actions in a separate request. On stale targets, observe again and reconsider the action. Never replay with a newer ID automatically.
 
 ### Memory tools (store only; no `tab_id`, no `timeout_ms`)
 
@@ -114,7 +114,7 @@ Every page-level task starts with `snapshot`. It is the only tool that shows the
 Once you have the structure, choose the follow-up by what you came to do:
 
 - **Scraping page data** — article bodies, listings, email subjects, comments, prices. Locate the content container in the snapshot, then `get_text` (CLI: `gettext`) on that container. Plain text is the right shape for data; snapshot text runs are truncated and not meant for reading.
-- **Operating the page** — clicking, filling, selecting, hovering. Find the target element in the snapshot (its `@eN` ref is the fastest handle), then `get_html` (CLI: `gethtml`) on the target to inspect its real DOM — tag, `id`, `class`, `name`, form structure — and build a precise CSS selector from those attributes for `click`/`type`/`select`/`hover`. The snapshot shows what is on the page; `get_html` reveals the attributes you can act on durably.
+- **Operating the page** — use the observed Ref directly so the extension can verify its meaning. For CSS or text, add `expected` (CLI `--expected` JSON) to check role, name, absolute href or type. Verify the row identity separately for recycled controls.
 
 ### Virtualized lists (Gmail, large tables)
 
@@ -137,9 +137,9 @@ The snapshot stats line tells you what happened — `[12/484 nodes | tier=1 | tr
 `get_text`/`get_html` find nothing unless the selector exists in the DOM, and many sites (e.g. eastmoney, most portal CMSs) wrap article bodies in plain `<div>` containers instead of semantic tags like `<article>`. The same applies to acting on elements (`click`, `type`, `select`, `hover`, `wait_element`): a guessed selector either misses or waits forever. Do not pass a semantic guess (`article`, `.content`, `.post`) on a page you have not inspected. Before acting on an unfamiliar page:
 
 1. `snapshot` with `filter="full"` to see what is actually rendered — a `@eN` ref from the snapshot is the most reliable selector.
-2. Follow up by goal: `get_text` on the confirmed container to read it, or `get_html` on the confirmed element to derive a durable CSS selector for interaction.
+2. Follow up by goal: `get_text` on the confirmed container to read it, or use the Ref directly for interaction.
 
-The robust sequence is always navigate → `wait_navigation` → `snapshot` → follow-up: `get_text` for data scraping, `get_html` before clicking or filling. If a link opened the target in a new tab, run `tab_list` and use the new tab's id first — the original tab still shows the old page.
+The robust sequence is always navigate → `wait_navigation` → `snapshot` → follow-up: `get_text` for data scraping, the observed Ref and document ID for clicking or filling. If a link opened the target in a new tab, run `tab_list` and use the new tab's id first — the original tab still shows the old page.
 
 Two failure anti-patterns, both observed in the wild:
 
@@ -168,12 +168,12 @@ Most browser tasks need several calls. Plan the sequence, run them in order, and
 2. `tab_new(url="https://mail.google.com")` — note the returned `tab_id`, e.g. `101`
 3. `wait_navigation(tab_id=101)` — raise `timeout_ms` to ~15000 if needed
 4. `snapshot(tab_id=101)` to find the notification rows and the mark-as-read control
-5. `get_html` on the confirmed `@eN` ref to derive a durable CSS selector for the control
-6. `click(selector, tab_id=101)` with that selector
+5. Verify the row and keep its control Ref and document ID together
+6. `click(selector=ref, tab_id=101, document_id=observed_id)`
 7. Confirm with another `snapshot` or `get_text` if needed
 8. `tab_close(tab_id=101)` when done
 
-CLI equivalent of steps 2-8: `bridge --browser <id> tab:new https://mail.google.com`, then pass `--tab <id>` to each command (`wait:navigation`, `snapshot`, `gethtml`, `click`, `tab:close`).
+CLI equivalent of steps 2-8: `bridge --browser <id> tab:new https://mail.google.com`, then pass `--tab <id>` to each command and use `--document-id <observed-id>` on the click.
 
 ## Handling large outputs
 

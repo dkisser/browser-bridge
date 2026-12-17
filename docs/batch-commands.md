@@ -1,5 +1,7 @@
 # 批量命令（batch）
 
+每个 DOM 操作和所有 Ref 访问都要在该成员的 `params.documentId` 中传入原快照的 ID。比如 `{"command":"click","tabId":12345,"params":{"selector":"@e2","documentId":"<原快照 ID>"}}`。导航后先获取新快照，下一批再执行操作。无 Ref 的观察允许省略 ID 或传 `null`。
+
 一条命令一次往返。`batch` 把 N 条互不依赖的命令装进**一个信封**发出去，浏览器扩展
 按顺序执行完，一次回来 N 个结果，整批共享**一个预算**（默认 30 秒）。
 

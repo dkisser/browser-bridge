@@ -89,6 +89,7 @@ function mockResultFor(
     case 'snapshot':
       return {
         snapshot: '',
+        documentId: 'test-doc',
         truncated: false,
         nodes_total: 0,
         nodes_emitted: 0,

@@ -25,8 +25,8 @@ import (
 // ADR-0003 says belongs here: this is a tool an agent has to remember to
 // reach for, so the moment to use it is the description.
 const batchDescription = "Run several browser commands in one round trip. " +
-	"Give it the commands that do not depend on each other — open the page, then read it, " +
-	"then act on it — and they run in order under one budget and come back as one result per " +
+	"Give it the commands that do not depend on each other — open a page and observe it, " +
+	"for example — and they run in order under one budget and come back as one result per " +
 	"command, each under its own heading. " +
 	"Use it when every command's arguments are known before the first one runs: if a later " +
 	"command needs something an earlier one returns, those have to be separate calls. " +
@@ -35,7 +35,7 @@ const batchDescription = "Run several browser commands in one round trip. " +
 	"Each member's params are that command's own parameters as the wire spells them: " +
 	"navigate takes url; click, gettext, gethtml and hover take selector; type takes selector " +
 	"and text; select takes selector and value; snapshot takes filter and max_chars; " +
-	"wait:element takes selector and timeout. " +
+	"wait:element takes selector and timeout. DOM actions and all Ref accesses require params.documentId from the original snapshot. After navigation observe first, then act in a later batch. " +
 	"The whole batch shares one budget (30s by default), so a slow first command leaves less " +
 	"for the ones after it."
 

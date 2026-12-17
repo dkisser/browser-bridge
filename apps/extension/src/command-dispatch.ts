@@ -136,7 +136,7 @@ export async function applyPolicyGate(
   if (command === 'type' && origin !== null) {
     // Protected contexts deny `type` below regardless of the field kind, and
     // content scripts cannot be injected there — skip the preflight.
-    const preflight = await preflightSelector(tabId, params.selector as string);
+    const preflight = await preflightSelector(tabId, params);
     sensitiveField = preflight.sensitive;
   }
 
@@ -223,14 +223,16 @@ export async function sendToContentScript(
 // target element (password / credit-card) before the policy decision.
 async function preflightSelector(
   tabId: number | undefined,
-  selector: string,
+  params: Record<string, unknown>,
 ): Promise<{ sensitive: boolean }> {
   if (typeof tabId !== 'number') {
     throw new Error('Missing required tabId');
   }
   const data = await dispatchToContentScript(tabId, {
     type: 'preflight',
-    selector,
+    selector: params.selector,
+    documentId: params.documentId,
+    expected: params.expected,
   });
   return data as { sensitive: boolean };
 }

@@ -67,13 +67,13 @@ func TestWireParamKeys(t *testing.T) {
 		},
 		{
 			tool:     "type",
-			args:     map[string]any{"selector": "#a", "text": "hi", "tab_id": 1, "submit": true},
-			wantKeys: []string{"selector", "submit", "tabId", "text"},
+			args:     map[string]any{"document_id": "doc", "selector": "#a", "text": "hi", "tab_id": 1, "submit": true},
+			wantKeys: []string{"documentId", "selector", "submit", "tabId", "text"},
 		},
 		{
 			tool:        "type",
-			args:        map[string]any{"selector": "#a", "text": "hi", "tab_id": 1},
-			wantKeys:    []string{"selector", "tabId", "text"},
+			args:        map[string]any{"document_id": "doc", "selector": "#a", "text": "hi", "tab_id": 1},
+			wantKeys:    []string{"documentId", "selector", "tabId", "text"},
 			wantOmitted: []string{"submit"},
 		},
 		{
@@ -89,8 +89,8 @@ func TestWireParamKeys(t *testing.T) {
 		},
 		{
 			tool:     "scroll",
-			args:     map[string]any{"selector": "page", "x": 0, "y": 100, "tab_id": 1},
-			wantKeys: []string{"selector", "tabId", "x", "y"},
+			args:     map[string]any{"document_id": "doc", "selector": "page", "x": 0, "y": 100, "tab_id": 1},
+			wantKeys: []string{"documentId", "selector", "tabId", "x", "y"},
 		},
 	}
 
@@ -137,7 +137,7 @@ func TestRouteDeadlineFollowsCallerTimeout(t *testing.T) {
 	router := &fakeRouter{script: okScript}
 	session := newTestClient(t, newTestServer(router, []core.BrowserConnection{onlineBrowser("b-1")}))
 
-	callTool(t, session, "click", map[string]any{
+	callTool(t, session, "click", map[string]any{"document_id": "doc",
 		"selector":   "#a",
 		"tab_id":     1,
 		"timeout_ms": 60000,
