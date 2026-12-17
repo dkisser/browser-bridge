@@ -895,10 +895,10 @@ func TestMCPSetBrowserThenClick(t *testing.T) {
 
 	// click routes through the extension and falls back to the tool's own
 	// success text when the response carries no message.
-	served := runCommandServer(fx, "click", map[string]any{"selector": "#btn"}, `{"status":"ok"}`)
+	served := runCommandServer(fx, "click", map[string]any{"selector": "#btn", "documentId": "doc"}, `{"status":"ok"}`)
 	clickResult, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "click",
-		Arguments: map[string]any{"selector": "#btn", "tab_id": 3},
+		Arguments: map[string]any{"selector": "#btn", "tab_id": 3, "document_id": "doc"},
 	})
 	if err != nil {
 		t.Fatalf("click: %v", err)

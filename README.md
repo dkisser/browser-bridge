@@ -119,6 +119,8 @@ Agents pay for every character that enters the context window — and noise cost
 
 The tools enforce three mechanisms instead of leaving them to the model's judgment:
 
+Use the **documentId** from the original snapshot for DOM actions and all Ref reads (CLI `--document-id`, MCP `document_id`, batch `params.documentId`). After navigation take a fresh snapshot. Upgrade the extension and client together.
+
 1. **Observe first.** `snapshot` returns a budgeted pseudo-tree of interactive elements and headings (typically 3–8K characters) with stable `@eN` refs, so every subsequent read has a target.
 2. **Read the container, not the page.** Follow an `@eN` ref, or a candidate container from an error message, and `get_text` only the node that holds the signal. Rendered text also skips hidden subtrees, scripts, and styles.
 3. **Hard caps as guardrails.** Results over 100K characters are rejected before they can enter the context window; the rejection reports the exact size, so even a failed dump teaches the model to read narrower.
@@ -172,8 +174,9 @@ bridge --browser <browser-id> tab:close <tab-id>
 
 # Navigation and interaction
 bridge --browser <browser-id> --tab <tab-id> navigate https://github.com
-bridge --browser <browser-id> --tab <tab-id> click "button.login"
-bridge --browser <browser-id> --tab <tab-id> type "input#search" "browser bridge"
+bridge --browser <browser-id> --tab <tab-id> snapshot
+bridge --browser <browser-id> --tab <tab-id> --document-id <snapshot-id> click "button.login"
+bridge --browser <browser-id> --tab <tab-id> --document-id <snapshot-id> type "input#search" "browser bridge"
 bridge --browser <browser-id> --tab <tab-id> gettext "h1"
 bridge --browser <browser-id> --tab <tab-id> snapshot
 bridge --browser <browser-id> --tab <tab-id> screenshot
@@ -216,7 +219,8 @@ bridge --browser <browser-id> tab:new https://news.ycombinator.com
 
 # 3. Drive that tab explicitly
 bridge --browser <browser-id> --tab 12345 gettext "a.title"
-bridge --browser <browser-id> --tab 12345 click "a.title"
+bridge --browser <browser-id> --tab 12345 snapshot
+bridge --browser <browser-id> --tab 12345 --document-id <snapshot-id> click "a.title"
 bridge --browser <browser-id> --tab 12345 wait:navigation
 ```
 

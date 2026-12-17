@@ -117,6 +117,8 @@ curl 一键安装默认**不会**安装 skill；如需安装，请使用 `--with
 
 三个手段由工具强制执行，而不是依赖模型当时的判断：
 
+DOM 操作和所有 Ref 读取必须携带原快照的 **documentId**（CLI `--document-id`、MCP `document_id`、Batch `params.documentId`）。跳转后先重新观察。请同步升级客户端和扩展。
+
 1. **观测先行**。`snapshot` 用 3K–8K 字符给出交互元素与标题的预算化结构视图，带稳定的 `@eN` 引用，让后续每次读取都有目标。
 2. **定向读容器**。跟随 `@eN` 引用，或错误信息里给出的候选容器，只对装着信号的那一小块 `get_text`；渲染文本还会跳过隐藏子树和脚本样式。
 3. **上限兜底**。超过十万字符的结果在进入上下文前就被拒绝，拒绝信息附带精确字符数——失败的 dump 本身也在教模型读得更窄。
@@ -170,8 +172,9 @@ bridge --browser <browser-id> tab:close <tab-id>
 
 # 页面导航与交互
 bridge --browser <browser-id> --tab <tab-id> navigate https://github.com
-bridge --browser <browser-id> --tab <tab-id> click "button.login"
-bridge --browser <browser-id> --tab <tab-id> type "input#search" "browser bridge"
+bridge --browser <browser-id> --tab <tab-id> snapshot
+bridge --browser <browser-id> --tab <tab-id> --document-id <snapshot-id> click "button.login"
+bridge --browser <browser-id> --tab <tab-id> --document-id <snapshot-id> type "input#search" "browser bridge"
 bridge --browser <browser-id> --tab <tab-id> gettext "h1"
 bridge --browser <browser-id> --tab <tab-id> snapshot
 bridge --browser <browser-id> --tab <tab-id> screenshot
@@ -209,7 +212,8 @@ bridge --browser <browser-id> tab:new https://news.ycombinator.com
 
 # 3. 显式操作该标签页
 bridge --browser <browser-id> --tab 12345 gettext "a.title"
-bridge --browser <browser-id> --tab 12345 click "a.title"
+bridge --browser <browser-id> --tab 12345 snapshot
+bridge --browser <browser-id> --tab 12345 --document-id <snapshot-id> click "a.title"
 bridge --browser <browser-id> --tab 12345 wait:navigation
 ```
 

@@ -54,11 +54,12 @@ var ErrReported = errors.New("error already reported")
 // globals carries the persistent flags, mirroring GlobalOptions in
 // apps/cli/src/index.ts.
 type globals struct {
-	server  string
-	browser string
-	tab     int
-	json    bool
-	timeout int
+	documentID, expected string
+	server               string
+	browser              string
+	tab                  int
+	json                 bool
+	timeout              int
 }
 
 // New builds the bridge command tree. version is the binary version
@@ -79,6 +80,8 @@ func New(version string) *cobra.Command {
 	root.SetVersionTemplate("bridge {{.Version}}\n")
 	root.PersistentFlags().StringVar(&g.server, "server", defaultServer, "WS Server URL")
 	root.PersistentFlags().StringVar(&g.browser, "browser", "", "Target browser instance")
+	root.PersistentFlags().StringVar(&g.documentID, "document-id", "", "Original snapshot documentId (required for DOM actions and @refs)")
+	root.PersistentFlags().StringVar(&g.expected, "expected", "", "Expected DOM target as JSON (role, name, href, type)")
 	root.PersistentFlags().IntVar(&g.tab, "tab", 0, "Target tab id")
 	root.PersistentFlags().BoolVar(&g.json, "json", false, "Structured JSON output")
 	root.PersistentFlags().IntVar(&g.timeout, "timeout", defaultTimeout, "Command timeout")

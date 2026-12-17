@@ -84,7 +84,7 @@ func (s *MCPServer) executeGettext(ctx context.Context, req *mcp.CallToolRequest
 	result, fail := s.dispatch(ctx, req, "get_text", commandSpec{
 		name:   "gettext",
 		tabID:  args.TabID,
-		params: selectorTabParams{Selector: args.Selector, TabID: args.TabID},
+		params: selectorTabParams{DOMGuard: args.guard(), Selector: args.Selector, TabID: args.TabID},
 	}, args.TimeoutMS, "gettext failed")
 	if fail != nil {
 		return fail, nil, nil
@@ -114,7 +114,7 @@ func (s *MCPServer) executeGethtml(ctx context.Context, req *mcp.CallToolRequest
 	result, fail := s.dispatch(ctx, req, "get_html", commandSpec{
 		name:   "gethtml",
 		tabID:  args.TabID,
-		params: selectorTabParams{Selector: args.Selector, TabID: args.TabID},
+		params: selectorTabParams{DOMGuard: args.guard(), Selector: args.Selector, TabID: args.TabID},
 	}, args.TimeoutMS, "gethtml failed")
 	if fail != nil {
 		return fail, nil, nil
@@ -131,6 +131,7 @@ func (s *MCPServer) executeGethtml(ctx context.Context, req *mcp.CallToolRequest
 }
 
 type snapshotArgs struct {
+	DOMArgs
 	Selector  *string `json:"selector,omitempty"`
 	Filter    *string `json:"filter,omitempty"`
 	MaxChars  *int    `json:"max_chars,omitempty"`
@@ -152,6 +153,7 @@ func (s *MCPServer) executeSnapshot(ctx context.Context, req *mcp.CallToolReques
 		name:  "snapshot",
 		tabID: args.TabID,
 		params: snapshotParams{
+			DOMGuard: args.guard(),
 			Selector: args.Selector,
 			Filter:   filter,
 			MaxChars: maxChars,
@@ -171,6 +173,9 @@ func (s *MCPServer) executeSnapshot(ctx context.Context, req *mcp.CallToolReques
 	// The snapshot is the second injection point (ADR-0019): the card's
 	// predicates are checked against exactly this page, on a call that was
 	// going to happen anyway.
+	if data.DocumentID != "" {
+		data.Snapshot = "document_id: " + data.DocumentID + "\n" + data.Snapshot
+	}
 	return toolText(appendSiteNote(data.Snapshot+"\n\n"+stats, result)), nil, nil
 }
 

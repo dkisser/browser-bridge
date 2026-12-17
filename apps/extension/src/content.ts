@@ -172,11 +172,92 @@ function textContainerCandidates(): string[] {
 
 // Keep identity private to this document. Only the latest successful walk
 // supplies targets, and detached nodes must not be kept alive by the index.
-const elementRefs = new WeakMap<Element, string>();
+// getRandomValues also works on non-secure HTTP pages.
+const documentId = Array.from(
+  crypto.getRandomValues(new Uint8Array(16)),
+  (byte) => byte.toString(16).padStart(2, '0'),
+).join('');
+interface Binding {
+  ref: string;
+  signature: string;
+}
+const elementRefs = new WeakMap<Element, Binding>();
 let nextRef = 1;
 let snapshotTargets = new Map<string, WeakRef<Element>>();
 
-function resolveSelector(selector: string): Element {
+function validateDocument(
+  command: DomCommandType,
+  params: DomCommand['params'],
+) {
+  const id = params.documentId;
+  const observes =
+    command === 'snapshot' ||
+    command === 'gettext' ||
+    command === 'gethtml' ||
+    command === 'wait:element';
+  const byRef =
+    typeof params.selector === 'string' && params.selector.startsWith('@');
+  if (observes && !byRef && (id === undefined || id === null)) return;
+  if (id !== documentId) {
+    throw new Error(
+      'Missing or stale documentId. Take a fresh snapshot and verify the target.',
+    );
+  }
+}
+
+function semantics(el: Element) {
+  const nativeRole = mapRole(el).role;
+  const role = el.getAttribute('role') || nativeRole;
+  const nameRole = role === 'button' || role === 'link' ? role : nativeRole;
+  return {
+    role,
+    name: resolveName(el, nameRole) ?? '',
+    href: el.tagName === 'A' ? (el as HTMLAnchorElement).href : '',
+    type: el.getAttribute('type') ?? '',
+  };
+}
+
+function signature(el: Element): string {
+  const target = semantics(el);
+  return JSON.stringify([
+    el.tagName,
+    target,
+    el.getAttribute('name'),
+    el.getAttribute('formaction'),
+    el.getAttribute('aria-labelledby'),
+    target.role === 'button' || target.role === 'link'
+      ? textName(el.textContent)
+      : undefined,
+    el.getAttribute('title'),
+    el.tagName === 'INPUT' && target.role === 'button'
+      ? (el as HTMLInputElement).value
+      : undefined,
+  ]);
+}
+
+function resolveSelector(selector: string, expected?: unknown): Element {
+  const el = findTarget(selector);
+  if (expected !== undefined) {
+    const actual = semantics(el);
+    if (
+      !expected ||
+      typeof expected !== 'object' ||
+      Array.isArray(expected) ||
+      Object.entries(expected).some(
+        ([key, value]) =>
+          !Object.hasOwn(actual, key) ||
+          actual[key as keyof typeof actual] !== value,
+      )
+    ) {
+      throw new Error(
+        'Target does not match expected semantics. Take a fresh snapshot.',
+      );
+    }
+  }
+  return el;
+}
+
+function findTarget(selector: string): Element {
   if (selector.startsWith('@')) {
     const ref = selector.slice(1);
     if (!/^e\d+$/.test(ref)) {
@@ -186,6 +267,14 @@ function resolveSelector(selector: string): Element {
     if (!el || el.getRootNode() !== document) {
       throw new Error(
         `Ref ${selector} not found on page. Take a fresh snapshot: use refs from the latest snapshot.`,
+      );
+    }
+    const binding = elementRefs.get(el);
+    if (binding?.ref !== ref || binding.signature !== signature(el)) {
+      snapshotTargets.delete(ref);
+      elementRefs.delete(el);
+      throw new Error(
+        `Ref ${selector} changed meaning. Take a fresh snapshot.`,
       );
     }
     return el;
@@ -432,10 +521,13 @@ function walkElement(
 
   let ref: string | undefined;
   if (isNotable(el, role)) {
-    ref = elementRefs.get(el);
-    if (!ref) {
+    const previous = elementRefs.get(el);
+    const observed = signature(el);
+    if (previous?.signature === observed) {
+      ref = previous.ref;
+    } else {
       ref = `e${nextRef++}`;
-      elementRefs.set(el, ref);
+      elementRefs.set(el, { ref, signature: observed });
     }
     state.targets.set(ref, new WeakRef(el));
   }
@@ -486,31 +578,49 @@ function executeCommand(
 ): DomCommandResult | Promise<WaitElementResult> {
   const { command, params } = payload;
 
+  validateDocument(command, params);
+  if (
+    params.expected !== undefined &&
+    (!params.selector || (command === 'scroll' && params.selector === 'page'))
+  ) {
+    throw new Error('Expected target semantics require an element selector.');
+  }
+  const target = () =>
+    resolveSelector(params.selector as string, params.expected);
   switch (command) {
     case 'click': {
-      const el = resolveSelector(params.selector as string);
+      const el = target();
       (el as HTMLElement).click();
       return { clicked: params.selector as string };
     }
 
     case 'type': {
-      const el = resolveSelector(params.selector as string);
+      const el = target();
       if (params.sensitiveApproved !== true && isSensitiveField(el)) {
         throw new Error(SENSITIVE_FIELD_RECHECK_ERROR);
       }
       const input = el as HTMLInputElement;
       input.focus();
+      if (target() !== input)
+        throw new Error('Target changed on focus. Take a fresh snapshot.');
+      if (params.sensitiveApproved !== true && isSensitiveField(input)) {
+        throw new Error(SENSITIVE_FIELD_RECHECK_ERROR);
+      }
       input.value = params.text as string;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
       if (params.submit === true && input.form) {
+        if (target() !== input)
+          throw new Error(
+            'Target changed before submit. Take a fresh snapshot.',
+          );
         input.form.requestSubmit();
       }
       return { typed: params.text as string };
     }
 
     case 'select': {
-      const el = resolveSelector(params.selector as string);
+      const el = target();
       const select = el as HTMLSelectElement;
       select.value = params.value as string;
       select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -521,21 +631,21 @@ function executeCommand(
       if (params.selector === 'page' || !params.selector) {
         window.scrollBy(params.x as number, params.y as number);
       } else {
-        const el = resolveSelector(params.selector as string);
+        const el = target();
         el.scrollBy(params.x as number, params.y as number);
       }
       return { scrolled: true };
     }
 
     case 'hover': {
-      const el = resolveSelector(params.selector as string);
+      const el = target();
       el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
       el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
       return { hovered: params.selector as string };
     }
 
     case 'gettext': {
-      const el = resolveSelector(params.selector as string);
+      const el = target();
       // innerText reflects rendering: block boxes and <br> become newlines,
       // and script/style/hidden subtrees are excluded. Fall back to a tag-
       // based walk for SVG/MathML and detached nodes.
@@ -544,13 +654,13 @@ function executeCommand(
     }
 
     case 'gethtml': {
-      const el = resolveSelector(params.selector as string);
+      const el = target();
       return { html: el.innerHTML };
     }
 
     case 'snapshot': {
       const selector = params.selector as string | undefined;
-      const rootEl = selector ? resolveSelector(selector) : document.body;
+      const rootEl = selector ? target() : document.body;
       const filter = normalizeFilter(params.filter);
       const state: WalkState = {
         visited: 0,
@@ -568,16 +678,24 @@ function executeCommand(
         filter,
       );
       snapshotTargets = state.targets;
-      return { ...result, truncated: result.truncated || state.truncated };
+      return {
+        ...result,
+        documentId,
+        truncated: result.truncated || state.truncated,
+      };
     }
 
     case 'wait:element': {
       const selector = params.selector as string;
       const timeout = (params.timeout as number) || 10000;
 
+      if (selector.startsWith('@')) {
+        target();
+        return { found: true, selector };
+      }
       const tryResolve = (): Element | null => {
         try {
-          return resolveSelector(selector);
+          return target();
         } catch {
           return null;
         }
@@ -639,7 +757,8 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
     const selector = request.selector as string;
     Promise.resolve()
       .then(() => {
-        const el = resolveSelector(selector);
+        validateDocument('type', request);
+        const el = resolveSelector(selector, request.expected);
         return { sensitive: isSensitiveField(el) };
       })
       .then((data) => sendResponse({ status: 'ok', data }))

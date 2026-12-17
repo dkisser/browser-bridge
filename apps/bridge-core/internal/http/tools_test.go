@@ -109,64 +109,64 @@ func TestCommandTools(t *testing.T) {
 		{
 			name:        "click",
 			tool:        "click",
-			args:        map[string]any{"selector": "#a", "tab_id": 1},
+			args:        map[string]any{"document_id": "doc", "expected": map[string]any{"role": "button"}, "selector": "#a", "tab_id": 1},
 			respond:     ok,
 			wantCommand: "click",
-			wantParams:  map[string]any{"selector": "#a", "tabId": float64(1)},
+			wantParams:  map[string]any{"documentId": "doc", "expected": map[string]any{"role": "button"}, "selector": "#a", "tabId": float64(1)},
 			wantText:    "Clicked #a",
 		},
 		{
 			name:        "type without submit drops the key",
 			tool:        "type",
-			args:        map[string]any{"selector": "#a", "text": "hi", "tab_id": 1},
+			args:        map[string]any{"document_id": "doc", "selector": "#a", "text": "hi", "tab_id": 1},
 			respond:     ok,
 			wantCommand: "type",
-			wantParams:  map[string]any{"selector": "#a", "text": "hi", "tabId": float64(1)},
+			wantParams:  map[string]any{"documentId": "doc", "selector": "#a", "text": "hi", "tabId": float64(1)},
 			wantText:    "Typed into #a",
 		},
 		{
 			name:        "type with explicit submit=false keeps the key",
 			tool:        "type",
-			args:        map[string]any{"selector": "#a", "text": "hi", "submit": false, "tab_id": 1},
+			args:        map[string]any{"document_id": "doc", "selector": "#a", "text": "hi", "submit": false, "tab_id": 1},
 			respond:     ok,
 			wantCommand: "type",
-			wantParams:  map[string]any{"selector": "#a", "text": "hi", "submit": false, "tabId": float64(1)},
+			wantParams:  map[string]any{"documentId": "doc", "selector": "#a", "text": "hi", "submit": false, "tabId": float64(1)},
 			wantText:    "Typed into #a",
 		},
 		{
 			name:        "select",
 			tool:        "select",
-			args:        map[string]any{"selector": "#a", "value": "v", "tab_id": 1},
+			args:        map[string]any{"document_id": "doc", "selector": "#a", "value": "v", "tab_id": 1},
 			respond:     ok,
 			wantCommand: "select",
-			wantParams:  map[string]any{"selector": "#a", "value": "v", "tabId": float64(1)},
+			wantParams:  map[string]any{"documentId": "doc", "selector": "#a", "value": "v", "tabId": float64(1)},
 			wantText:    "Selected v in #a",
 		},
 		{
 			name:        "scroll defaults selector to page",
 			tool:        "scroll",
-			args:        map[string]any{"x": 10, "y": 20, "tab_id": 1},
+			args:        map[string]any{"document_id": "doc", "x": 10, "y": 20, "tab_id": 1},
 			respond:     ok,
 			wantCommand: "scroll",
-			wantParams:  map[string]any{"selector": "page", "x": float64(10), "y": float64(20), "tabId": float64(1)},
+			wantParams:  map[string]any{"documentId": "doc", "selector": "page", "x": float64(10), "y": float64(20), "tabId": float64(1)},
 			wantText:    "Scrolled to (10, 20)",
 		},
 		{
 			name:        "scroll with explicit selector",
 			tool:        "scroll",
-			args:        map[string]any{"x": 1, "y": 2, "selector": "#el", "tab_id": 3},
+			args:        map[string]any{"document_id": "doc", "x": 1, "y": 2, "selector": "#el", "tab_id": 3},
 			respond:     ok,
 			wantCommand: "scroll",
-			wantParams:  map[string]any{"selector": "#el", "x": float64(1), "y": float64(2), "tabId": float64(3)},
+			wantParams:  map[string]any{"documentId": "doc", "selector": "#el", "x": float64(1), "y": float64(2), "tabId": float64(3)},
 			wantText:    "Scrolled to (1, 2)",
 		},
 		{
 			name:        "hover",
 			tool:        "hover",
-			args:        map[string]any{"selector": "#a", "tab_id": 1},
+			args:        map[string]any{"document_id": "doc", "selector": "#a", "tab_id": 1},
 			respond:     ok,
 			wantCommand: "hover",
-			wantParams:  map[string]any{"selector": "#a", "tabId": float64(1)},
+			wantParams:  map[string]any{"documentId": "doc", "selector": "#a", "tabId": float64(1)},
 			wantText:    "Hovered #a",
 		},
 		{
@@ -254,10 +254,10 @@ func TestCommandTools(t *testing.T) {
 			name:        "snapshot renders stats line",
 			tool:        "snapshot",
 			args:        map[string]any{"tab_id": 1},
-			respond:     core.ResponsePayload{Status: "ok", Data: []byte(`{"snapshot":"snap","truncated":false,"nodes_total":5,"nodes_emitted":3,"tier":1}`)},
+			respond:     core.ResponsePayload{Status: "ok", Data: []byte(`{"documentId":"doc","snapshot":"snap","truncated":false,"nodes_total":5,"nodes_emitted":3,"tier":1}`)},
 			wantCommand: "snapshot",
 			wantParams:  map[string]any{"filter": "interactive", "max_chars": float64(8000), "tabId": float64(1)},
-			wantText:    "snap\n\n[3/5 nodes | tier=1]",
+			wantText:    "document_id: doc\nsnap\n\n[3/5 nodes | tier=1]",
 		},
 		{
 			name:        "snapshot full filter with max_chars and truncation",
@@ -361,7 +361,7 @@ func TestCommandErrorMapping(t *testing.T) {
 				return tt.respond, true
 			}}
 			session := newTestClient(t, newTestServer(router, []core.BrowserConnection{onlineBrowser("b-1")}))
-			result := callTool(t, session, "click", map[string]any{"selector": "#a", "tab_id": 1})
+			result := callTool(t, session, "click", map[string]any{"document_id": "doc", "selector": "#a", "tab_id": 1})
 			if !result.IsError {
 				t.Fatalf("result should be isError: %s", resultText(t, result))
 			}
@@ -382,7 +382,7 @@ func TestCommandTimeout(t *testing.T) {
 	srv.defaultTimeout = 50 * time.Millisecond
 	session := newTestClient(t, srv)
 
-	result := callTool(t, session, "click", map[string]any{"selector": "#a", "tab_id": 1})
+	result := callTool(t, session, "click", map[string]any{"document_id": "doc", "selector": "#a", "tab_id": 1})
 	if !result.IsError {
 		t.Fatalf("result should be isError: %s", resultText(t, result))
 	}
@@ -443,7 +443,7 @@ func TestBrowserResolutionErrors(t *testing.T) {
 					t.Fatalf("set_browser failed: %s", resultText(t, setResult))
 				}
 			}
-			result := callTool(t, session, "click", map[string]any{"selector": "#a", "tab_id": 1})
+			result := callTool(t, session, "click", map[string]any{"document_id": "doc", "selector": "#a", "tab_id": 1})
 			if !result.IsError {
 				t.Fatalf("result should be isError: %s", resultText(t, result))
 			}
@@ -683,7 +683,7 @@ func TestCommandReachesAReconnectingBrowser(t *testing.T) {
 	}
 	session := newTestClient(t, newTestServer(router, browsers))
 
-	result := callTool(t, session, "click", map[string]any{"selector": "#a", "tab_id": 1})
+	result := callTool(t, session, "click", map[string]any{"document_id": "doc", "selector": "#a", "tab_id": 1})
 	if result.IsError {
 		t.Fatalf("a reconnecting browser should accept the command for buffering: %s", resultText(t, result))
 	}
@@ -751,5 +751,21 @@ func TestRemovedParametersAreRejectedNotIgnored(t *testing.T) {
 				t.Errorf("router saw %d commands, want 0", len(got))
 			}
 		})
+	}
+}
+
+func TestDocumentIDNullOnlyBootstrapsObservations(t *testing.T) {
+	r := &fakeRouter{script: okScript}
+	session := newTestClient(t, newTestServer(r, []core.BrowserConnection{onlineBrowser("b-1")}))
+	if result := callTool(t, session, "snapshot", map[string]any{"tab_id": 1, "document_id": nil}); result.IsError {
+		t.Fatalf("null snapshot rejected: %v", result.Content)
+	}
+	for _, args := range []map[string]any{{"tab_id": 1, "selector": "#a"}, {"tab_id": 1, "selector": "#a", "document_id": nil}} {
+		if result := callTool(t, session, "click", args); !result.IsError {
+			t.Fatal("unbound action accepted")
+		}
+	}
+	if len(r.captured()) != 1 {
+		t.Fatal("unsafe action dispatched")
 	}
 }

@@ -176,11 +176,11 @@ func TestCommandConstruction(t *testing.T) {
 		// `tab:close 5` prune tab 7's host and leave tab 5's behind.
 		{name: "tab:close", args: []string{"tab:close", "5"}, wantCmd: "tab:close", wantParams: map[string]any{"tabId": float64(5)}, wantTabID: 5},
 		{name: "tab:switch", args: []string{"tab:switch", "5"}, wantCmd: "tab:switch", wantParams: map[string]any{"tabId": float64(5)}, wantTabID: 5},
-		{name: "click", args: []string{"click", "#btn"}, wantCmd: "click", wantParams: map[string]any{"selector": "#btn"}},
-		{name: "type", args: []string{"type", "#input", "hello"}, wantCmd: "type", wantParams: map[string]any{"selector": "#input", "text": "hello"}},
-		{name: "select", args: []string{"select", "#dd", "v1"}, wantCmd: "select", wantParams: map[string]any{"selector": "#dd", "value": "v1"}},
-		{name: "scroll", args: []string{"scroll", "100", "200"}, wantCmd: "scroll", wantParams: map[string]any{"selector": "page", "x": float64(100), "y": float64(200)}},
-		{name: "hover", args: []string{"hover", "#btn"}, wantCmd: "hover", wantParams: map[string]any{"selector": "#btn"}},
+		{name: "click", args: []string{"--document-id", "doc", "click", "#btn"}, wantCmd: "click", wantParams: map[string]any{"documentId": "doc", "selector": "#btn"}},
+		{name: "type", args: []string{"--document-id", "doc", "type", "#input", "hello"}, wantCmd: "type", wantParams: map[string]any{"documentId": "doc", "selector": "#input", "text": "hello"}},
+		{name: "select", args: []string{"--document-id", "doc", "select", "#dd", "v1"}, wantCmd: "select", wantParams: map[string]any{"documentId": "doc", "selector": "#dd", "value": "v1"}},
+		{name: "scroll", args: []string{"--document-id", "doc", "scroll", "100", "200"}, wantCmd: "scroll", wantParams: map[string]any{"documentId": "doc", "selector": "page", "x": float64(100), "y": float64(200)}},
+		{name: "hover", args: []string{"--document-id", "doc", "hover", "#btn"}, wantCmd: "hover", wantParams: map[string]any{"documentId": "doc", "selector": "#btn"}},
 		{name: "gettext", args: []string{"gettext", "#btn"}, wantCmd: "gettext", wantParams: map[string]any{"selector": "#btn"}},
 		{name: "gethtml", args: []string{"gethtml", "#btn"}, wantCmd: "gethtml", wantParams: map[string]any{"selector": "#btn"}},
 		{name: "screenshot", args: []string{"screenshot"}, wantCmd: "screenshot", wantParams: map[string]any{}},
@@ -386,13 +386,13 @@ func TestCommandTimeout(t *testing.T) {
 // TestSnapshotHumanOutput: the snapshot command prints the tree plus the
 // stats line, not the raw JSON.
 func TestSnapshotHumanOutput(t *testing.T) {
-	payload := `{"status":"ok","data":{"snapshot":"@e1 button [Submit]","nodes_emitted":1,"nodes_total":9,"tier":0,"truncated":false}}`
+	payload := `{"status":"ok","data":{"documentId":"doc","snapshot":"@e1 button [Submit]","nodes_emitted":1,"nodes_total":9,"tier":0,"truncated":false}}`
 	url, done := fakeBridge(t, serveCommand("snapshot", 0, map[string]any{}, payload))
 	stdout, _, err := runCLI(t, "--server", url, "--browser", "b-1", "snapshot")
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	want := "@e1 button [Submit]\n[nodes: 1/9 | tier: 0 | truncated: false]\n"
+	want := "documentId: doc\n@e1 button [Submit]\n[nodes: 1/9 | tier: 0 | truncated: false]\n"
 	if stdout != want {
 		t.Errorf("stdout = %q, want %q", stdout, want)
 	}
