@@ -187,7 +187,17 @@ func TestStalenessDoesNotMintARevisionThatWasNeverWritten(t *testing.T) {
 	}
 	m.noteShown(card, digest, host)
 
-	revs, err := m.stream.Revisions(host, 0)
+	// This read guards the other half of the rule: noteShown must not write a
+	// card_revision, only observe one. Today it is safe to read the stream
+	// handle directly, because the only record enqueued so far is the
+	// observation and Revisions filters by kind — but that is an accident of
+	// ordering, not a guarantee. If the observation ever became an
+	// asynchronous card_revision write, this read would run before the record
+	// reached disk and quietly pass, missing exactly the regression it is
+	// here to catch. The barrier is what makes it a real check: Manager.Stream()
+	// flushes the trace queue first, so the read sees every record written so
+	// far.
+	revs, err := m.Stream().Revisions(host, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
