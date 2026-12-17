@@ -170,16 +170,22 @@ function textContainerCandidates(): string[] {
     );
 }
 
+// Keep identity private to this document. Only the latest successful walk
+// supplies targets, and detached nodes must not be kept alive by the index.
+const elementRefs = new WeakMap<Element, string>();
+let nextRef = 1;
+let snapshotTargets = new Map<string, WeakRef<Element>>();
+
 function resolveSelector(selector: string): Element {
   if (selector.startsWith('@')) {
     const ref = selector.slice(1);
     if (!/^e\d+$/.test(ref)) {
       throw new Error(`Invalid ref selector: ${selector} (expected @e<N>)`);
     }
-    const el = document.querySelector(`[data-bb-ref="${ref}"]`);
-    if (!el) {
+    const el = snapshotTargets.get(ref)?.deref();
+    if (!el || el.getRootNode() !== document) {
       throw new Error(
-        `Ref ${selector} not found on page. Take a fresh snapshot: refs are re-assigned on each snapshot.`,
+        `Ref ${selector} not found on page. Take a fresh snapshot: use refs from the latest snapshot.`,
       );
     }
     return el;
@@ -220,7 +226,7 @@ const REF_ROLES = new Set<SnapshotRole>([
 
 interface WalkState {
   visited: number;
-  refCounter: number;
+  targets: Map<string, WeakRef<Element>>;
   truncated: boolean;
 }
 
@@ -426,9 +432,12 @@ function walkElement(
 
   let ref: string | undefined;
   if (isNotable(el, role)) {
-    state.refCounter++;
-    ref = `e${state.refCounter}`;
-    el.setAttribute('data-bb-ref', ref);
+    ref = elementRefs.get(el);
+    if (!ref) {
+      ref = `e${nextRef++}`;
+      elementRefs.set(el, ref);
+    }
+    state.targets.set(ref, new WeakRef(el));
   }
 
   const children: SnapshotNode[] = [];
@@ -545,7 +554,7 @@ function executeCommand(
       const filter = normalizeFilter(params.filter);
       const state: WalkState = {
         visited: 0,
-        refCounter: 0,
+        targets: new Map(),
         truncated: false,
       };
       const tree = walkElement(rootEl, 0, state) ?? {
@@ -558,6 +567,7 @@ function executeCommand(
         { title: document.title, url: location.href },
         filter,
       );
+      snapshotTargets = state.targets;
       return { ...result, truncated: result.truncated || state.truncated };
     }
 

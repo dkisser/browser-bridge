@@ -19,7 +19,7 @@ The Snapshot's format: one line per element carrying role, name, and the attribu
 _Avoid_: aria tree, DOM tree, outline
 
 **Ref**:
-A short handle (`@e12`) assigned to an element when it appears in a Snapshot; every element-addressing command accepts it in place of a selector.
+A short handle (`@e12`) assigned to an element when it appears in a Snapshot; every element-addressing command accepts it in place of a selector. Within one document, a Ref stays with the same DOM element. It resolves only while that element belongs to the document and was indexed by the latest successful Snapshot, including a scoped one. Take a new Snapshot after navigation (ADR-0049).
 _Avoid_: locator, xpath, element id
 
 ### System shape
