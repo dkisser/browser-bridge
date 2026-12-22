@@ -42,7 +42,7 @@
 - 🔒 **Local session, local control** — reuse your logged-in browser; no cloud browser or cookie sync needed.
 - 🔗 **MCP server** — Streamable HTTP MCP server exposes browser tools to Claude Desktop, Cursor, and other MCP clients.
 - 🎯 **Token-efficient reads** — observe-first snapshots, targeted container reads, and hard output caps keep page noise out of your agent's context window.
-- 🧠 **Learns how each site works** — the control plane keeps a per-host *site card* built from what your agent actually did, and hands it back the next time the agent lands there: which container holds the content, which calls have already failed on that site, and which sequences have worked. No extra tool call, no new tool — it rides along on the result you were going to get anyway. See [Self-learning](#-self-learning).
+- 🧠 **Learns how each site works** — the control plane keeps a per-host set of **read strategies** built from what your agent actually did: a scoped, reusable read, the purpose it serves, and the conditions it needs. A landing tells the agent *that* the host has strategies and how to pull them; the agent pulls them itself, so a stored claim never arrives disguised as an observation. See [Self-learning](#-self-learning).
 
 ---
 
@@ -121,7 +121,7 @@ The tools enforce three mechanisms instead of leaving them to the model's judgme
 
 Use the **documentId** from the original snapshot for DOM actions and all Ref reads (CLI `--document-id`, MCP `document_id`, batch `params.documentId`). After navigation take a fresh snapshot. Upgrade the extension and client together.
 
-1. **Observe first.** A single `snapshot` defaults to `auto`. A live match for verified knowledge returns `mode: context` with read recommendations. Otherwise it returns an interactive tree. Use `--filter interactive` for guaranteed refs or `--filter full` for text runs. Consumers expecting a `snapshot` string should request a tree explicitly.
+1. **Observe, or read what you already know.** A `snapshot` returns observation and nothing else: the interactive tree by default (`--filter interactive`), or the text runs and structure with `--filter full`. A read whose strategy is already verified can also be issued directly — by recall id, or by the strategy's stored structural selector — without observing the page first.
 2. **Read the container, not the page.** Follow an `@eN` ref, or a candidate container from an error message, and `get_text` only the node that holds the signal. Rendered text also skips hidden subtrees, scripts, and styles.
 3. **Hard caps as guardrails.** Results over 100K characters are rejected before they can enter the context window; the rejection reports the exact size, so even a failed dump teaches the model to read narrower.
 
@@ -181,9 +181,10 @@ bridge --browser <browser-id> --tab <tab-id> gettext "h1"
 bridge --browser <browser-id> --tab <tab-id> snapshot
 bridge --browser <browser-id> --tab <tab-id> screenshot
 
-# Learned site cards
+# Learned read strategies
 bridge memory list
-bridge memory show <host>
+bridge memory show <host> [url]
+bridge memory search <host> [url] [query]
 ```
 
 ### Batch commands — one round trip, many commands
@@ -235,82 +236,73 @@ real: an agent working Gmail burned dozens of round-trips guessing selectors
 that did not exist, and would have done it again on the next visit. This feature
 makes the second visit cheaper than the first.
 
-Everything happens in the control plane. When the agent lands on a host it has
-seen before, it gets a short labelled card — injected into the `navigate` result
-on the MCP path, pulled with `bridge memory show <host>` on the CLI path
-(ADR-0027):
+Everything happens in the control plane. What it learns is one kind of thing: a
+**read strategy** — a scoped, reusable read (the command to run, the purpose it
+serves, and the structural conditions it needs), scoped to a **page view**: a host
+and a path, with the query string and the fragment dropped. `/orders/12345` and
+`/orders/12346` are different views and learn separately.
+
+Memory is delivered by **pull only**. When the agent lands on a host it has
+learned before, the landing carries one line of pointer — never the knowledge
+itself:
 
 ```
-[learned site patterns] mail.example.com
-Observed to fail here (do not repeat):
-  - element_not_found on gettext with "[data-message-subject=\"…\"]" (4x)
+memory: mail.example.com has 2 learned read strategies — pull them with memory_show(host="mail.example.com"). The conditions they list are unverified until they match the page.
 ```
 
-and the first `snapshot` after it carries the site map — which container on
-*this* page holds the content, with refs resolved against the page in hand:
+The agent then pulls them itself, keyed on the url it observed:
+
+```bash
+bridge memory show mail.example.com https://mail.example.com/mail/u/0/#inbox
+```
+
+and gets back each strategy's purpose, status, structural conditions, the last
+time it was adopted, and the command to run:
 
 ```
-Site map (checked against this page):
-  - text container · list [Inbox] → @e12 (6x)
-  - text container · toolbar [Mailbox actions] → @e7 (6x)
+learned read strategies for /mail/u/0 (host mail.example.com) — conditions are unverified: nothing here was checked against a page.
+  - [verified] Read the first email's subject. snapshot tr:has([data-thread-id])
+      recall_id: r_2f9c
+      conditions (unverified): path=/mail/u/0 landmarks=list,row
+      last adopted: 2026-09-15 08:41:02
 ```
 
 A few things worth knowing before you rely on it:
 
-- **It is advice, not a command.** A card never replaces the agent's own reading
-  of the page. A site that redesigns itself makes the card go stale, the agent
-  is told so, and it falls back to looking — a stale card costs calls, never
-  correctness.
+- **It is a hypothesis, not a command.** A pull reads the store and checks
+  nothing against a page. If the conditions do not hold, the read is refused —
+  and it is never widened to the whole page. Observing the page is the fallback.
 - **Nothing about your browsing is written down in the clear.** The record is
-  structural: commands, outcomes, and the page's shape (roles, truncated
-  labels, one attribute and a ref per node). No page text, no page title, no
-  typed input, and not a query string — a URL is kept down to scheme, host and
-  path, and a selector is kept down to its shape, so
-  `[data-message-subject="Standup notes"]` is recorded as
+  structural: the command, the purpose, and the page's shape (the path and the
+  landmark mask). No page text, no page title, no typed input, and not a query
+  string — a URL is kept down to scheme, host and path, and a selector is kept
+  down to its shape, so `[data-message-subject="Standup notes"]` is recorded as
   `[data-message-subject=…]`. That is a real trade and it is the right way round:
   "a data-message-subject selector does not resolve here" is the lesson, and it
-  holds for the next message too, where the literal would not. The one number
-  added per read is how many characters came back, which is what lets the card
-  rank containers by whether they are worth reading.
-- **A card is only created from evidence.** A host with no observed failure and
-  no confirmed read gets no card, so wandering through twenty sites leaves
-  twenty no cards.
-- **Cards update themselves, and every revision is kept.** `bridge memory
-  history <host>` shows what changed and what evidence caused it.
-- **Opt out by deleting the card**, or the whole `data/` directory. The store is
-  plain files under `~/.browser-bridge/data/` and nothing is ever uploaded — with
-  one explicit opt-in exception: setting `BRIDGE_MEMORY_API_KEY` enables card
-  compression, which sends the rendered card (site structure, never the trace)
-  off-machine to your configured OpenAI-compatible endpoint (ADR-0022). The
-  endpoint must be `https://`; a local proxy is the one case that needs
-  `BRIDGE_MEMORY_ALLOW_INSECURE=1` to say so out loud. A reply that tries to
-  hand back a ref, impersonate a card section, or open one of its own is
-  discarded rather than stored — the endpoint is untrusted even when you chose
-  it.
+  holds for the next message too, where the literal would not.
+- **A strategy is only created from evidence.** It takes an explicit report of a
+  read's outcome — `bridge memory feedback <operation-id> success --purpose "Read
+  the first email's subject."` — so a host nobody reported a success on has no
+  strategies.
+- **Strategies age, minimally.** Each one records when it was last recalled and
+  adopted, and a pull shows it. A host that reaches its cap loses the least
+  recently adopted strategy rather than refusing a new one. Silence never demotes
+  a verified strategy: not being used is not evidence of being wrong.
+- **Opt out by deleting the host's store file**, or the whole `data/` directory.
+  The store is plain files under `~/.browser-bridge/data/` and nothing is ever
+  uploaded.
 
 ```bash
-bridge memory list                    # every host with a card
-bridge memory show mail.example.com   # exactly what the agent is told
-bridge memory show mail.example.com --resolve  # ...and the site map, resolved
+bridge memory list                    # every host with a learned strategy
+bridge memory show mail.example.com   # the pull: what the agent can learn here
+bridge memory show mail.example.com --raw   # the same pull, as JSON
 bridge memory history mail.example.com # what changed, and why
-bridge memory learn                   # run the learner now instead of waiting for idle
 bridge memory rm mail.example.com     # forget a site
 ```
 
-`bridge memory learn` writes the same store the daemon owns, so it only runs while
-the service is stopped (start it again afterwards). While the service is running it
-learns on its own after idle; the command says so rather than opening a second
-writer beside it (ADR-0048).
-
-`--resolve` exists because plain `show` cannot print the site map: the map's refs
-are only meaningful against the page they were resolved from, and a bare `show`
-has no page. `--resolve` reads the last one out of the trace, so it works with
-the service stopped — and it labels what it did. The refs it prints are real, and
-they are **not** valid for whatever is in your browser right now (ADR-0026).
-
-Curated knowledge sits beside the machine's cards: the `browser-bridge-memory`
-skill lets an agent record what a card cannot learn — *why* steps are ordered,
-which banner to dismiss first — as per-host **site guides**
+Curated knowledge sits beside the machine's strategies: the
+`browser-bridge-memory` skill lets an agent record what a strategy cannot learn —
+*why* steps are ordered, which banner to dismiss first — as per-host **site guides**
 (`~/.browser-bridge/data/guides/<host>.md`), and crystallize a flow that has
 become fixed into a replayable **routine**
 (`~/.browser-bridge/data/routines/<host>/`). Guides and routines are written at
@@ -325,7 +317,7 @@ memory bench …`) to use it (ADR-0048).
 
 ```bash
 # Deterministic: a synthetic page with the same difficulty as the real one,
-# driven through the real learner. Same numbers every run.
+# driven through the real control plane. Same numbers every run.
 bridge memory bench run
 
 # Live: you run a task in your agent, report one line back. Call and failure
@@ -335,23 +327,27 @@ bridge memory bench record --host news.google.com \
 bridge memory bench report
 ```
 
-The fixture run reports about two calls saved per task on a page with four
-plausible containers, plus one rejected call the failure list prevents. That is
-not a large number, and it is the honest one: the pseudo-tree already tells an
-agent how to find a *named control*, so what a card adds is knowing *which of a
-page's several readable containers is the one worth reading*. The smallest
-saving in the table is the control-finding task, deliberately — it is there to
-keep the claim from growing past what was measured. The decisions are in [ADR-0018](docs/adr/0018-structural-trace.md) through
+The historical fixture baseline — about two calls saved per task on a page with
+four plausible containers, plus one rejected call the failure list prevented —
+measured the card tiers that no longer exist, so as a number it is void
+(ADR-0064). What the fixture still answers is whether the mechanism works; the
+strategy path has its own evidence in the Gmail blind runs under
+`docs/evidence/memory/`, which does not cover the removed tiers. Treat any
+number it prints today as a mechanism check, not a claim about your agent. The
+decisions are in [ADR-0018](docs/adr/0018-structural-trace.md) through
 [ADR-0022](docs/adr/0022-optional-model-call-for-compression.md), and what
 building and measuring them changed is in
 [ADR-0023](docs/adr/0023-a-card-carries-no-handles.md),
 [ADR-0024](docs/adr/0024-site-card-as-implemented.md) and
 [ADR-0025](docs/adr/0025-what-the-baseline-taught.md); how recall reaches the CLI
-path and how curated knowledge sits beside the card is in
+path and how curated knowledge sits beside the machine's strategies is in
 [ADR-0027](docs/adr/0027-the-cli-recalls-by-pull.md) through
-[ADR-0029](docs/adr/0029-crystallization-starts-as-cli-scripts.md) — decision records here are
-append-only, so corrections land in a new file rather than in the one they correct.
-[docs/adr/README.md](docs/adr/README.md) has the full index.
+[ADR-0029](docs/adr/0029-crystallization-starts-as-cli-scripts.md); and the shape
+that is true now — a snapshot observes, memory is pulled, and a read strategy is
+the only machine-learned kind — is
+[ADR-0064](docs/adr/0064-snapshot-observes-and-memory-is-pulled.md) — decision
+records here are append-only, so corrections land in a new file rather than in
+the one they correct. [docs/adr/README.md](docs/adr/README.md) has the full index.
 
 ---
 

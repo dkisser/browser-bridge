@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -226,7 +228,14 @@ func TestStoreRoundTripAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
-	card := &SiteCard{Host: "example.com", Revision: 3, Failures: []FailureEntry{{Signature: "nope", Count: 2}}}
+	card := &SiteCard{Host: "example.com", Revision: 3, Knowledge: []KnowledgeEntry{{
+		ID:            "k1",
+		Version:       1,
+		Status:        KnowledgeVerified,
+		Purpose:       "Read the first entry",
+		Strategy:      ReadStrategy{Command: "gettext", Params: ReadParams{Selector: "tr.zA"}},
+		Applicability: KnowledgeScope{Page: ViewDigest("example.com", "/"), Landmarks: "10001"},
+	}}}
 	if perr := s.Put(card); perr != nil {
 		t.Fatalf("Put: %v", perr)
 	}
@@ -235,8 +244,8 @@ func TestStoreRoundTripAndPermissions(t *testing.T) {
 	if !ok {
 		t.Fatal("Get returned not-ok for a card just written")
 	}
-	if got.Revision != 3 || len(got.Failures) != 1 {
-		t.Errorf("card = %+v, want revision 3 and one failure", got)
+	if got.Revision != 3 || len(got.Knowledge) != 1 {
+		t.Errorf("card = %+v, want revision 3 and one strategy", got)
 	}
 
 	info, err := os.Stat(filepath.Join(s.Dir(), "example.com.json"))
@@ -306,7 +315,10 @@ func TestStoreSeesADeletionMadeByAnotherProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := "shop.example"
-	if putErr := s.Put(&SiteCard{Host: host, Revision: 3, Map: []MapEntry{{Purpose: "cart"}}}); putErr != nil {
+	if putErr := s.Put(&SiteCard{Host: host, Revision: 3, Knowledge: []KnowledgeEntry{{
+		ID: "k1", Version: 1, Status: KnowledgeVerified, Purpose: "Read the cart",
+		Strategy: ReadStrategy{Command: "gettext", Params: ReadParams{Selector: "tr.zA"}},
+	}}}); putErr != nil {
 		t.Fatal(putErr)
 	}
 	// Warm the cache the way a running daemon does.
@@ -326,13 +338,19 @@ func TestStoreSeesADeletionMadeByAnotherProcess(t *testing.T) {
 	}
 
 	// And an edit made elsewhere is picked up, not the stale copy.
-	if putErr := s.Put(&SiteCard{Host: host, Revision: 1, Map: []MapEntry{{Purpose: "cart"}}}); putErr != nil {
+	if putErr := s.Put(&SiteCard{Host: host, Revision: 1, Knowledge: []KnowledgeEntry{{
+		ID: "k1", Version: 1, Status: KnowledgeVerified, Purpose: "Read the cart",
+		Strategy: ReadStrategy{Command: "gettext", Params: ReadParams{Selector: "tr.zA"}},
+	}}}); putErr != nil {
 		t.Fatal(putErr)
 	}
 	if _, ok := s.Get(host); !ok {
 		t.Fatal("card missing after re-put")
 	}
-	rewritten := &SiteCard{Host: host, Revision: 9, Failures: []FailureEntry{{Signature: "no_element", Count: 4}}}
+	rewritten := &SiteCard{Host: host, Revision: 9, Knowledge: []KnowledgeEntry{{
+		ID: "k2", Version: 2, Status: KnowledgeSuspect, Purpose: "Read the cart",
+		Strategy: ReadStrategy{Command: "gettext", Params: ReadParams{Selector: "tr.zB"}},
+	}}}
 	data, err := json.Marshal(rewritten)
 	if err != nil {
 		t.Fatal(err)
@@ -344,8 +362,41 @@ func TestStoreSeesADeletionMadeByAnotherProcess(t *testing.T) {
 	if !ok {
 		t.Fatal("card vanished")
 	}
-	if got.Revision != 9 || len(got.Failures) != 1 {
-		t.Errorf("served a stale card: rev %d, %d failure(s)", got.Revision, len(got.Failures))
+	if got.Revision != 9 || len(got.Knowledge) != 1 {
+		t.Errorf("served a stale card: rev %d, %d strategies", got.Revision, len(got.Knowledge))
+	}
+}
+
+// One file per host, and the name is the escaped one: a host the escape
+// touches must still be one file that `bridge memory rm` can name.
+func TestEachHostGetsOneCardFileWithAnEscapedName(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if putErr := s.Put(&SiteCard{Host: "example.com", Revision: 1}); putErr != nil {
+		t.Fatal(putErr)
+	}
+	if putErr := s.Put(&SiteCard{Host: "::1", Revision: 1}); putErr != nil {
+		t.Fatal(putErr)
+	}
+	entries, err := os.ReadDir(s.Dir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	want := []string{"%3A%3A1.json", "example.com.json"}
+	if !reflect.DeepEqual(names, want) {
+		t.Errorf("the cards dir holds %v, want %v", names, want)
+	}
+	// And the escaped card is reachable by the host it belongs to.
+	if _, ok := s.Get("::1"); !ok {
+		t.Error("the escaped card is not reachable by its host")
 	}
 }
 
@@ -361,10 +412,13 @@ func TestSafeFileNameCannotEscape(t *testing.T) {
 }
 
 // A stream that only grows is the one artefact in this package with no ceiling:
-// cards are bounded, failure lists are bounded, and the benchmark log is a
-// human's own file — but this one grows with every call forever, and the reader
-// scans it from byte 0 on every pass.
-func TestStreamRotatesWhenItIsConsumedAndOverTheCeiling(t *testing.T) {
+// cards are bounded and the strategy list is capped — but this one grows with
+// every call forever, and the reader scans it from byte 0 on every pass.
+//
+// The rotation used to wait for the learner to have consumed the file. There
+// is no learner any more (ADR-0064), so nothing holds a cursor into the
+// stream and the condition has nothing left to protect.
+func TestStreamRotatesWhenItIsOverTheCeiling(t *testing.T) {
 	dir := t.TempDir()
 	s, err := OpenStream(dir)
 	if err != nil {
@@ -380,28 +434,12 @@ func TestStreamRotatesWhenItIsConsumedAndOverTheCeiling(t *testing.T) {
 		t.Fatal(appendErr)
 	}
 
-	// Not rotated while the learner is behind: those records are not learned yet,
-	// and the cursor is a line number, so a rotation now would renumber them.
-	rotated, err := s.Rotate(0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rotated {
-		t.Fatal("rotated with unlearned records behind the cursor")
-	}
-
-	// Rotated once the cursor has caught up.
-	if _, next, _, readErr := s.ReadFrom(0); readErr != nil {
-		t.Fatal(readErr)
-	} else if next != 1 {
-		t.Fatalf("next = %d, want 1", next)
-	}
-	rotated, err = s.Rotate(1)
+	rotated, err := s.Rotate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !rotated {
-		t.Fatal("a consumed, oversized stream was not rotated")
+		t.Fatal("an oversized stream was not rotated")
 	}
 
 	// The retained generation is still readable, and the new active file is
@@ -464,14 +502,12 @@ func TestOpenStreamFindsTheGenerationAPriorProcessRotated(t *testing.T) {
 	}); appendErr != nil {
 		t.Fatal(appendErr)
 	}
-	// The learner has to have caught up first: a rotation while records sit
-	// behind the cursor would renumber them out from under it.
 	if _, next, _, readErr := first.ReadFrom(0); readErr != nil {
 		t.Fatal(readErr)
 	} else if next != 1 {
 		t.Fatalf("ReadFrom(0) next = %d, want 1", next)
 	}
-	rotated, err := first.Rotate(1)
+	rotated, err := first.Rotate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,16 +545,15 @@ func TestOpenStreamFindsTheGenerationAPriorProcessRotated(t *testing.T) {
 	}
 }
 
-// A rotation must not move the active file over a retained generation the
-// learner has not finished reading.
+// A rotation keeps one generation, and the reader sees the retained one and
+// the active file together as one numbered sequence.
 //
-// The cursor is an index into the *combined* numbering ReadFrom produces —
-// retained generation first, active file after it — and the precondition that
-// guards rotation counted only the active file, from zero. With any retained
-// generation present every active line compared less than the cursor, so the
-// loop skipped all of them, parsed nothing, and reported success for a stream
-// it had never looked at. Rotate then replaced the unread retained generation.
-func TestRotationDoesNotDiscardAnUnreadRetainedGeneration(t *testing.T) {
+// The rotation used to refuse while the learner had not read everything, so an
+// unread retained generation could not be thrown away. There is no learner any
+// more (ADR-0064), so the condition is gone: a second rotation drops the
+// oldest generation, which is the point of a ceiling — the stream is a bounded
+// log, not an archive.
+func TestARotationKeepsOneGenerationAndTheReaderSeesBoth(t *testing.T) {
 	dir := t.TempDir()
 	s, err := OpenStream(dir)
 	if err != nil {
@@ -526,63 +561,48 @@ func TestRotationDoesNotDiscardAnUnreadRetainedGeneration(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 
-	// A first generation big enough to rotate, and fully read.
+	// A first generation big enough to rotate.
 	if err = s.Append(TraceRecord{
 		Kind: KindCommand, AtMs: 1, Envelope: "e1", Command: "gettext",
 		Args: map[string]any{"selector": strings.Repeat("x", streamRotateBytes)},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, next, _, rerr := s.ReadFrom(0)
-	if rerr != nil {
-		t.Fatal(rerr)
-	}
-	if next != 1 {
-		t.Fatalf("ReadFrom(0) next = %d, want 1", next)
-	}
-	rotated, err := s.Rotate(1)
+	rotated, err := s.Rotate()
 	if err != nil || !rotated {
 		t.Fatalf("first rotation: rotated=%v err=%v", rotated, err)
 	}
-	retained := filepath.Join(dir, "stream.jsonl.1")
-
-	// The learner has now read nothing of the combined stream: its cursor sits
-	// inside the retained generation. Nothing in the active file may be
-	// rotated away on that basis.
-	if ok := s.unconsumedIsBookkeeping(0); ok {
-		t.Error("the precondition passed with the cursor inside an unread retained generation")
-	}
-	// Nor may a second rotation throw the retained generation away.
-	was := fileSize(t, retained)
-	if err = s.Append(TraceRecord{
-		Kind: KindCommand, AtMs: 2, Envelope: "e2", Command: "gettext",
-		Args: map[string]any{"selector": strings.Repeat("y", streamRotateBytes)},
-	}); err != nil {
+	if err = s.Append(TraceRecord{Kind: KindCommand, AtMs: 2, Envelope: "e2", Command: "click"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Rotate(0); err != nil {
-		t.Fatalf("second rotation: %v", err)
-	}
-	if got := fileSize(t, retained); got < was {
-		t.Errorf("the retained generation shrank from %d to %d bytes, so unread records were discarded", was, got)
-	}
-	// And the whole combined stream is still readable from the start.
+
+	// The retained generation and the active file are one numbered sequence.
 	recs, _, _, err := s.ReadFrom(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recs) != 2 {
-		t.Errorf("ReadFrom(0) returned %d records, want both: %+v", len(recs), recs)
+	if len(recs) != 2 || recs[0].Envelope != "e1" || recs[1].Envelope != "e2" {
+		t.Fatalf("records = %+v, want e1 and e2", recs)
 	}
-}
 
-func fileSize(t *testing.T, path string) int64 {
-	t.Helper()
-	fi, err := os.Stat(path)
+	// A second rotation drops the oldest generation and retains the newer one.
+	if err = s.Append(TraceRecord{
+		Kind: KindCommand, AtMs: 3, Envelope: "e3", Command: "gettext",
+		Args: map[string]any{"selector": strings.Repeat("y", streamRotateBytes)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rotated, err = s.Rotate()
+	if err != nil || !rotated {
+		t.Fatalf("second rotation: rotated=%v err=%v", rotated, err)
+	}
+	recs, _, _, err = s.ReadFrom(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fi.Size()
+	if len(recs) != 2 || recs[0].Envelope != "e2" || recs[1].Envelope != "e3" {
+		t.Fatalf("after the second rotation records = %+v, want e2 and e3", recs)
+	}
 }
 
 // The cursor must never move backwards.
@@ -590,8 +610,7 @@ func fileSize(t *testing.T, path string) int64 {
 // The writer lock means two processes no longer hold a Manager at once, but
 // each process still loads its own copy from the file and keeps it in memory
 // afterwards. A stale in-memory copy must not put the file back to an older
-// value, or the next pass would re-consume records applySegment increments
-// rather than recomputes — doubling every count.
+// value, or a reader would re-consume records it has already accounted for.
 func TestTheSharedCursorNeverMovesBackwards(t *testing.T) {
 	dir := t.TempDir()
 	// The daemon's handle, holding an older in-memory value.
@@ -619,5 +638,26 @@ func TestTheSharedCursorNeverMovesBackwards(t *testing.T) {
 	fresh.Line = 100 // simulate a process that has been running a long time
 	if got := fresh.Get(); got != 900 {
 		t.Errorf("a stale in-memory cursor read as %d, want the on-disk 900", got)
+	}
+}
+
+// The stamp has to cover the rotation, because a rotation does not change the
+// active file's size — it renames it and creates a new one. A stamp built from
+// the active file alone would keep serving a digest from the generation that
+// was just moved aside.
+func TestStreamStampMovesWhenTheStreamGrows(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStream(dir)
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	before := s.Stamp()
+	if err := s.Append(TraceRecord{Kind: "snapshot", AtMs: 1, Host: "example.com"}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if s.Stamp() == before {
+		t.Error("the stamp did not move after an append, so a cached read would never be invalidated")
 	}
 }

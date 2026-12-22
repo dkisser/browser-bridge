@@ -12,198 +12,144 @@ import (
 	"browser-bridge/internal/memory"
 )
 
-// `memory show --resolve` is the only surface that shows a site map's refs
-// without a live snapshot, which makes it the one surface that can print a ref
-// an agent could not act on. The tests below are mostly about what it must NOT
-// print: a stale page's refs, a ref for an entry that did not resolve, and the
-// header that claims the check happened against the current page.
+// `bridge memory show` is the pull an agent makes (ADR-0027, ADR-0064): it
+// reads the store and renders the host's read strategies, scoped to a page
+// view when the caller names the url it observed.
+//
+// It runs in its own process, so it cannot mint a recall id — a recall id is
+// a lease in the running daemon. It shows the stored structural selector
+// instead, and `bridge memory search` is the pull that does hand back recall
+// ids, because it goes through the running service.
 
-func resolvedHome(t *testing.T) string {
+// memoryHome points the CLI at a scratch $BB_HOME.
+func memoryHome(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("BB_HOME", dir)
 	return dir
 }
 
-// mailPage is a PageDigest as the trace would have recorded it. The refs are
-// deliberately not sequential across the two pages below, so a render that
-// picked the older digest would produce a different ref rather than a
-// coincidentally equal one.
-func mailPage(url string, inboxRef string) *memory.PageDigest {
-	return &memory.PageDigest{
-		URL: url,
-		Nodes: []memory.NodeSig{
-			{Role: "list", Name: "Inbox", Ref: inboxRef, Depth: 2},
-			{Role: "toolbar", Name: "Message actions", Ref: "@e2", Depth: 2},
-		},
-	}
-}
-
+// mailCard is a card with two read strategies: one scoped to the inbox page
+// view, one to another page of the same host.
 func mailCard() *memory.SiteCard {
 	return &memory.SiteCard{
 		Host:        "mail.example.com",
 		Revision:    7,
 		UpdatedAtMs: 1_700_000_000_000,
-		Map: []memory.MapEntry{
-			{Purpose: "read mail", Pred: memory.Predicate{Role: "list", Name: "Inbox"}, Value: 88, Uses: 3},
-			{Purpose: "read mail", Pred: memory.Predicate{Role: "toolbar", Name: "Message actions"}, Value: 49},
-			// Folders is not in either recorded page: the site dropped that
-			// sidebar since the entry was learned.
-			{Purpose: "read mail", Pred: memory.Predicate{Role: "navigation", Name: "Folders"}, Value: 31},
-		},
-		Failures: []memory.FailureEntry{
-			{Signature: "no such element", Command: "gettext", Sel: "#compose-btn", Count: 2},
-		},
-		Procedures: []memory.ProcedureEntry{
-			{Goal: "read a message", Successes: 3, Steps: []memory.Step{
-				{Command: "gettext", On: "list[Inbox]"},
-			}},
+		Knowledge: []memory.KnowledgeEntry{
+			{
+				ID: "k_inbox", Version: 1, Purpose: "Read the inbox list", Status: memory.KnowledgeVerified,
+				Applicability:   memory.KnowledgeScope{Page: memory.ViewDigest("mail.example.com", "/u/0/inbox"), Landmarks: "nav,list"},
+				Strategy:        memory.ReadStrategy{Command: "gettext", Params: memory.ReadParams{Selector: "tr.zA"}},
+				LastAdoptedAtMs: 1_700_000_500_000,
+			},
+			{
+				ID: "k_sent", Version: 1, Purpose: "Read the sent folder", Status: memory.KnowledgeCandidate,
+				Applicability: memory.KnowledgeScope{Page: memory.ViewDigest("mail.example.com", "/u/0/sent"), Landmarks: "nav"},
+				Strategy:      memory.ReadStrategy{Command: "gettext", Params: memory.ReadParams{Selector: "tr.zB"}},
+			},
 		},
 	}
 }
 
-// seed stores a card and a trace with two snapshots for the host and one for a
-// different host.
-func seed(t *testing.T, home string) {
+// seedCard stores a card for the host under a scratch $BB_HOME.
+func seedCard(t *testing.T, home string, card *memory.SiteCard) {
 	t.Helper()
 	store, err := memory.OpenStore(home + "/data")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = store.Put(mailCard()); err != nil {
+	if err := store.Put(card); err != nil {
 		t.Fatal(err)
-	}
-	stream, err := memory.OpenStream(home + "/data")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = stream.Close() }()
-
-	recs := []memory.TraceRecord{
-		// Older page: Inbox is @e40 here, so a render that reached back for the
-		// first digest would print @e40 and the test would catch it.
-		{Kind: memory.KindResponse, AtMs: 1_700_000_000_000, Command: "snapshot", Host: "mail.example.com",
-			Page: mailPage("https://mail.example.com/older", "@e40")},
-		{Kind: memory.KindResponse, AtMs: 1_700_000_100_000, Command: "snapshot", Host: "other.example.com",
-			Page: mailPage("https://other.example.com/", "@e77")},
-		{Kind: memory.KindResponse, AtMs: 1_700_000_200_000, Command: "snapshot", Host: "mail.example.com",
-			Page: mailPage("https://mail.example.com/u/0/#inbox", "@e1")},
-	}
-	for _, r := range recs {
-		if err := stream.Append(r); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 
-func TestShowResolveResolvesAgainstTheLastRecordedPage(t *testing.T) {
-	home := resolvedHome(t)
-	seed(t, home)
-
-	stdout, stderr, err := runCLI(t, "memory", "show", "mail.example.com", "--resolve")
-	if err != nil {
-		t.Fatalf("%v\n%s", err, stderr)
-	}
-
-	for _, want := range []string{
-		"Resolved offline against the last page",
-		"2 of 3 map entries matched that page; 1 did not.",
-		memory.FormatMs(1_700_000_200_000),    // the newest snapshot, not the older
-		"https://mail.example.com/u/0/#inbox", // and its url
-		"→ @e1",                               // resolved from that page
-		"resolved against the page seen",      // the map section names its evidence
-		"no such element",                     // the failure half
-		"Sequences that worked here:",         // and the procedure half
-	} {
-		if !strings.Contains(stdout, want) {
-			t.Errorf("--resolve output is missing %q:\n%s", want, stdout)
-		}
-	}
-
-	// The header the live injection uses is a claim about the browser's current
-	// state. Printing it here would make an offline render indistinguishable
-	// from the real thing, which is the one confusion this flag exists to
-	// prevent.
-	if strings.Contains(stdout, "checked against this page") {
-		t.Errorf("--resolve claims to have checked the current page:\n%s", stdout)
-	}
-	// @e40 is the Inbox ref on the earlier page and @e77 belongs to another
-	// host entirely. Neither may appear.
-	for _, stale := range []string{"@e40", "@e77", "other.example.com"} {
-		if strings.Contains(stdout, stale) {
-			t.Errorf("--resolve used a page other than the last one for this host (%s):\n%s", stale, stdout)
-		}
-	}
-	// The entry that did not resolve must be counted, not rendered with a ref.
-	if strings.Contains(stdout, "Folders") {
-		t.Errorf("--resolve rendered an entry that did not match the page:\n%s", stdout)
-	}
-}
-
-func TestShowResolveWithoutAPageSaysSo(t *testing.T) {
-	home := resolvedHome(t)
-	store, err := memory.OpenStore(home + "/data")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = store.Put(mailCard()); err != nil {
-		t.Fatal(err)
-	}
-
-	stdout, stderr, err := runCLI(t, "memory", "show", "mail.example.com", "--resolve")
-	if err == nil {
-		t.Fatalf("expected a non-nil error when there is nothing to resolve against:\n%s", stdout)
-	}
-	if !strings.Contains(stderr, "No page recorded for mail.example.com") {
-		t.Errorf("the reason is not stated:\n%s", stderr)
-	}
-	// The readable halves still print: a card is not withheld because the map
-	// could not be resolved.
-	if !strings.Contains(stdout, "no such element") {
-		t.Errorf("the card itself should still be readable:\n%s", stdout)
-	}
-	if strings.Contains(stdout, "→ @") {
-		t.Errorf("a ref was printed with no page to resolve it against:\n%s", stdout)
-	}
-}
-
-func TestShowRejectsRawWithResolve(t *testing.T) {
-	home := resolvedHome(t)
-	seed(t, home)
-
-	_, _, err := runCLI(t, "memory", "show", "mail.example.com", "--raw", "--resolve")
-	if err == nil {
-		t.Fatal("--raw and --resolve are contradictory and must not both apply")
-	}
-	if !strings.Contains(err.Error(), "pick one") {
-		t.Errorf("the conflict is not explained: %v", err)
-	}
-}
-
-func TestShowWithoutResolveHasNoRefs(t *testing.T) {
-	home := resolvedHome(t)
-	seed(t, home)
+// The pull is store-only: it shows the stored structural selector, and it
+// cannot show a recall id — a recall id is a lease in the running daemon and
+// this command is not it. An agent that acted on a recall id minted here
+// would send the daemon an id it never issued.
+func TestMemoryShowIsStoreOnlyAndShowsTheStoredSelector(t *testing.T) {
+	home := memoryHome(t)
+	seedCard(t, home, mailCard())
 
 	stdout, stderr, err := runCLI(t, "memory", "show", "mail.example.com")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, stderr)
 	}
-	// The plain rendering has no page behind it, so it must not print a site
-	// map at all — this is the behaviour ADR-0024 records, asserted here so the
-	// flag's existence cannot quietly become the default.
-	if strings.Contains(stdout, "Site map") {
-		t.Errorf("plain `memory show` rendered a site map it cannot resolve:\n%s", stdout)
+	if !strings.Contains(stdout, "tr.zA") {
+		t.Errorf("the pull did not show the stored selector:\n%s", stdout)
 	}
-	if !strings.Contains(stdout, "no such element") {
-		t.Errorf("plain `memory show` lost the failure list:\n%s", stdout)
+	if !strings.Contains(stdout, "Read the inbox list") {
+		t.Errorf("the pull did not show the strategy's purpose:\n%s", stdout)
+	}
+	for _, forbidden := range []string{"recall_id", "recallId", "r_"} {
+		if strings.Contains(stdout, forbidden) {
+			t.Errorf("the store-only pull handed back a recall id (%q):\n%s", forbidden, stdout)
+		}
 	}
 }
 
-// The guide is the card's human-curated half (ADR-0028), and `memory show` is
+// The url the agent observed — the url a snapshot reports — narrows the pull
+// to that page view. The other page's strategies are not applicable here.
+func TestMemoryShowWithAURLNarrowsThePullToThatPageView(t *testing.T) {
+	home := memoryHome(t)
+	seedCard(t, home, mailCard())
+
+	stdout, stderr, err := runCLI(t, "memory", "show", "mail.example.com", "https://mail.example.com/u/0/inbox")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	if !strings.Contains(stdout, "tr.zA") {
+		t.Errorf("the strategy scoped to the observed page is missing:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "tr.zB") {
+		t.Errorf("a strategy scoped to another page came back:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "/u/0/inbox") {
+		t.Errorf("the pull does not name the page view it answered:\n%s", stdout)
+	}
+}
+
+// Without a url every strategy the host has comes back, and the pull says
+// they are matched to no page — because no page was named.
+func TestMemoryShowWithoutAURLReturnsEveryStrategyAndSaysMatchedToNoPage(t *testing.T) {
+	home := memoryHome(t)
+	seedCard(t, home, mailCard())
+
+	stdout, stderr, err := runCLI(t, "memory", "show", "mail.example.com")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	if !strings.Contains(stdout, "tr.zA") || !strings.Contains(stdout, "tr.zB") {
+		t.Errorf("the pull did not return every strategy for the host:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "matched to no page") {
+		t.Errorf("the pull does not say the strategies are matched to no page:\n%s", stdout)
+	}
+}
+
+// The conditions a strategy lists are the ones it requires, not ones that
+// have been checked: a pull reads the store and nothing else.
+func TestMemoryShowLabelsTheConditionsUnverified(t *testing.T) {
+	home := memoryHome(t)
+	seedCard(t, home, mailCard())
+
+	stdout, stderr, err := runCLI(t, "memory", "show", "mail.example.com", "https://mail.example.com/u/0/inbox")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	if !strings.Contains(stdout, "conditions are unverified") {
+		t.Errorf("the pull does not label the conditions unverified:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "conditions (unverified)") {
+		t.Errorf("the conditions a strategy lists are not labelled unverified:\n%s", stdout)
+	}
+}
+
+// The guide is the strategies' missing half (ADR-0028), and `memory show` is
 // the pull every recall path already makes, so the guide rides it (ADR-0033).
-// The tests below pin when it appears: after the card, never in --raw, and
-// even when the card itself is missing — a host can have a guide before it
-// has earned a card.
+// The tests below pin when it appears: after the strategies, and even when
+// there are no strategies — a host can have a guide before it has earned one.
 
 const mailGuide = "# mail.example.com site guide\n\n## Layout\n- compose: button[aria-label=Compose]\n"
 
@@ -218,9 +164,9 @@ func writeMailGuide(t *testing.T, home string) {
 	}
 }
 
-func TestShowAppendsTheCuratedGuide(t *testing.T) {
-	home := resolvedHome(t)
-	seed(t, home)
+func TestMemoryShowAppendsTheCuratedGuide(t *testing.T) {
+	home := memoryHome(t)
+	seedCard(t, home, mailCard())
 	writeMailGuide(t, home)
 
 	stdout, stderr, err := runCLI(t, "memory", "show", "mail.example.com")
@@ -228,7 +174,7 @@ func TestShowAppendsTheCuratedGuide(t *testing.T) {
 		t.Fatalf("%v\n%s", err, stderr)
 	}
 	for _, want := range []string{
-		"no such element", // the card is still there
+		"tr.zA", // the strategies are still there
 		"[site guide] mail.example.com",
 		"data/guides/mail.example.com.md",
 		"aria-label=Compose", // and the guide's own text
@@ -237,48 +183,35 @@ func TestShowAppendsTheCuratedGuide(t *testing.T) {
 			t.Errorf("show with a guide is missing %q:\n%s", want, stdout)
 		}
 	}
-	// The guide rides *after* the card: the card is the machine's claim, the
-	// guide is commentary on it.
-	if strings.Index(stdout, "site guide") < strings.Index(stdout, "no such element") {
-		t.Errorf("the guide printed before the card:\n%s", stdout)
+	// The guide rides *after* the strategies: the strategies are the
+	// machine's claim, the guide is commentary on it.
+	if strings.Index(stdout, "site guide") < strings.Index(stdout, "tr.zA") {
+		t.Errorf("the guide printed before the strategies:\n%s", stdout)
 	}
 }
 
-func TestShowWithoutACardStillPrintsTheGuide(t *testing.T) {
-	home := resolvedHome(t)
+// A guide can arrive before any strategy has been earned — guides are written
+// at a human's request while strategies are earned — so it must still be
+// served, and a host with nothing learned is a value, not a failure.
+func TestMemoryShowWithoutStrategiesStillPrintsTheGuide(t *testing.T) {
+	home := memoryHome(t)
 	writeMailGuide(t, home)
 
-	stdout, _, err := runCLI(t, "memory", "show", "mail.example.com")
-	if err == nil || !strings.Contains(err.Error(), "no card for mail.example.com") {
-		t.Fatalf("the missing card is still reported the way it always was: %v", err)
+	stdout, stderr, err := runCLI(t, "memory", "show", "mail.example.com")
+	if err != nil {
+		t.Fatalf("a host with nothing learned failed: %v\n%s", err, stderr)
 	}
 	if !strings.Contains(stdout, "aria-label=Compose") {
-		t.Errorf("a host with a guide but no card must still hand back the guide:\n%s", stdout)
+		t.Errorf("a host with a guide but no strategies must still hand back the guide:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "no strategies have been learned for this host yet") {
+		t.Errorf("the empty pull was not reported plainly:\n%s", stdout)
 	}
 }
 
-func TestShowRawOmitsTheGuide(t *testing.T) {
-	home := resolvedHome(t)
-	seed(t, home)
-	writeMailGuide(t, home)
-
-	stdout, stderr, err := runCLI(t, "memory", "show", "mail.example.com", "--raw")
-	if err != nil {
-		t.Fatalf("%v\n%s", err, stderr)
-	}
-	// --raw is the editing surface: it prints the stored card JSON, and mixing
-	// prose into it would break the pipe it was asked for.
-	if !strings.Contains(stdout, `"rev": 7`) {
-		t.Errorf("--raw lost the card JSON:\n%s", stdout)
-	}
-	if strings.Contains(stdout, "site guide") {
-		t.Errorf("--raw printed the guide into what must stay card JSON:\n%s", stdout)
-	}
-}
-
-func TestShowWithoutAGuidePrintsNoGuideSection(t *testing.T) {
-	home := resolvedHome(t)
-	seed(t, home)
+func TestMemoryShowWithoutAGuidePrintsNoGuideSection(t *testing.T) {
+	home := memoryHome(t)
+	seedCard(t, home, mailCard())
 
 	stdout, stderr, err := runCLI(t, "memory", "show", "mail.example.com")
 	if err != nil {
@@ -312,7 +245,7 @@ func writeTestGuide(t *testing.T, dataDir, host, content string) {
 // disagreed in practice: one said a card has to be removable, the other
 // admitted hosts the escape hatch could not reach.
 func TestMemoryRmRemovesACardWhoseHostNeededEscaping(t *testing.T) {
-	home := resolvedHome(t)
+	home := memoryHome(t)
 	store, err := memory.OpenStore(home + "/data")
 	if err != nil {
 		t.Fatal(err)
@@ -338,12 +271,11 @@ func TestMemoryRmRemovesACardWhoseHostNeededEscaping(t *testing.T) {
 	}
 }
 
-// The hint readCard prints has to name a file that exists. It used to be
-// built as filepath.Join(store.Dir(), host+".json"), which is not where the
-// store writes a host that needed escaping — so the advice "fix it with an
-// editor" pointed at nothing.
-func TestUnparseableCardHintNamesTheFileThatExists(t *testing.T) {
-	home := resolvedHome(t)
+// A card that will not parse is a failure, not an empty host: an agent told
+// "nothing learned here" would drive a site the bridge has in fact been
+// learning, and the file that needs fixing would stay where it is.
+func TestUnparseableCardIsReportedAsAFailure(t *testing.T) {
+	home := memoryHome(t)
 	store, err := memory.OpenStore(home + "/data")
 	if err != nil {
 		t.Fatal(err)
@@ -353,12 +285,15 @@ func TestUnparseableCardHintNamesTheFileThatExists(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, stderr, runErr := runCLI(t, "memory", "show", host)
-	if runErr == nil {
+	stdout, stderr, err := runCLI(t, "memory", "show", host)
+	if err == nil {
 		t.Fatal("memory show on an unparseable card succeeded")
 	}
-	if !strings.Contains(stderr, store.Path(host)) {
-		t.Errorf("the parse-failure hint does not name the file that exists:\n%s", stderr)
+	if !strings.Contains(stderr, host) {
+		t.Errorf("the failure does not name the host whose card will not parse:\n%s", stderr)
+	}
+	if strings.Contains(stdout, "no strategies have been learned") {
+		t.Errorf("a broken card was reported as an empty host:\n%s", stdout)
 	}
 }
 
@@ -366,26 +301,18 @@ func TestUnparseableCardHintNamesTheFileThatExists(t *testing.T) {
 // ignores it is worse than one that lacks it: the caller has no way to tell.
 //
 // Both skills name `bridge memory show <host> --json` as *the* way an agent
-// pulls a card (ADR-0027 — at coding time nothing has been injected, so the
-// pull is the only way to get it), and an agent piping that command into a JSON
-// parser was getting the human rendering. `memory learn`, `history` and `rm`
-// had the same gap.
+// pulls (ADR-0027 — at coding time nothing has been injected, so the pull is
+// the only way to get it), and an agent piping that command into a JSON parser
+// was getting the human rendering. `history` and `rm` had the same gap.
 func TestEveryMemorySubcommandHonoursJSON(t *testing.T) {
-	home := resolvedHome(t)
-	store, err := memory.OpenStore(home + "/data")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = store.Put(mailCard()); err != nil {
-		t.Fatal(err)
-	}
+	home := memoryHome(t)
+	seedCard(t, home, mailCard())
 	writeTestGuide(t, home+"/data", "mail.example.com", "# mail\n\nLayout notes.\n")
 
 	for _, args := range [][]string{
 		{"memory", "show", "mail.example.com", "--json"},
 		{"memory", "list", "--json"},
 		{"memory", "history", "mail.example.com", "--json"},
-		{"memory", "learn", "--json"},
 		{"memory", "rm", "mail.example.com", "--json"},
 	} {
 		t.Run(args[1], func(t *testing.T) {
@@ -404,38 +331,12 @@ func TestEveryMemorySubcommandHonoursJSON(t *testing.T) {
 	}
 }
 
-// `bridge memory learn` writes the same store the daemon owns, so it cannot
-// open a second writer while the service is running. The refusal names the
-// remedy rather than surfacing the raw lock error.
-func TestMemoryLearnExplainsWhenTheServiceOwnsTheStore(t *testing.T) {
-	home := resolvedHome(t)
-	m, err := memory.New(memory.Options{DataDir: home + "/data"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = m.Close() }()
-
-	_, stderr, err := runCLI(t, "memory", "learn")
-	if err == nil {
-		t.Fatal("memory learn opened a second writer beside a live Manager")
-	}
-	if !strings.Contains(stderr, "the service is running") {
-		t.Errorf("learn refusal does not say the service owns the store:\n%s", stderr)
-	}
-}
-
 // The pull an agent actually makes has to carry the content, not just be
-// parseable. `card` is the stored card and `guide` the human-curated prose, so
-// a single command gives the agent both halves.
-func TestMemoryShowJSONCarriesTheCardAndTheGuide(t *testing.T) {
-	home := resolvedHome(t)
-	store, err := memory.OpenStore(home + "/data")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = store.Put(mailCard()); err != nil {
-		t.Fatal(err)
-	}
+// parseable. The pull is the stored strategies and the guide is the
+// human-curated prose, so a single command gives the agent both halves.
+func TestMemoryShowJSONCarriesThePullAndTheGuide(t *testing.T) {
+	home := memoryHome(t)
+	seedCard(t, home, mailCard())
 	writeTestGuide(t, home+"/data", "mail.example.com", "Layout notes.\n")
 
 	stdout, stderr, err := runCLI(t, "memory", "show", "mail.example.com", "--json")
@@ -443,11 +344,10 @@ func TestMemoryShowJSONCarriesTheCardAndTheGuide(t *testing.T) {
 		t.Fatalf("%v\n%s", err, stderr)
 	}
 	var out struct {
-		Host      string           `json:"host"`
-		Card      *memory.SiteCard `json:"card"`
-		Rendered  string           `json:"rendered"`
-		Guide     *string          `json:"guide"`
-		GuidePath string           `json:"guidePath"`
+		Host      string            `json:"host"`
+		Pull      memory.PullResult `json:"pull"`
+		Guide     *string           `json:"guide"`
+		GuidePath string            `json:"guidePath"`
 	}
 	if err = json.Unmarshal([]byte(stdout), &out); err != nil {
 		t.Fatalf("output is not JSON: %v\n%s", err, stdout)
@@ -455,11 +355,11 @@ func TestMemoryShowJSONCarriesTheCardAndTheGuide(t *testing.T) {
 	if out.Host != "mail.example.com" {
 		t.Errorf("host = %q", out.Host)
 	}
-	if out.Card == nil {
-		t.Fatal("card is null; the agent gets nothing to select from")
+	if len(out.Pull.Strategies) == 0 {
+		t.Fatal("the pull came back with no strategies; the agent gets nothing to select from")
 	}
-	if len(out.Card.Map) == 0 {
-		t.Error("the card came back with an empty site map")
+	if out.Pull.Strategies[0].Selector != "tr.zA" {
+		t.Errorf("the pull lost the stored selector: %+v", out.Pull.Strategies[0])
 	}
 	if out.Guide == nil || *out.Guide != "Layout notes.\n" {
 		t.Errorf("guide = %v, want the curated prose", out.Guide)
@@ -469,21 +369,22 @@ func TestMemoryShowJSONCarriesTheCardAndTheGuide(t *testing.T) {
 	}
 }
 
-// "A `no card for <host>` answer is normal — continue without it." The skill
-// says so, so in JSON mode a missing card is a value and the command succeeds.
-func TestMemoryShowJSONTreatsAMissingCardAsAValue(t *testing.T) {
-	resolvedHome(t)
+// "A host with nothing learned is a normal answer — continue without it." The
+// skill says so, so in JSON mode a missing host is a value and the command
+// succeeds.
+func TestMemoryShowJSONTreatsAMissingHostAsAValue(t *testing.T) {
+	memoryHome(t)
 	stdout, stderr, err := runCLI(t, "memory", "show", "nothing.example.com", "--json")
 	if err != nil {
-		t.Fatalf("a missing card failed in JSON mode, but the skill says to continue: %v\n%s", err, stderr)
+		t.Fatalf("a host with nothing learned failed in JSON mode, but the skill says to continue: %v\n%s", err, stderr)
 	}
 	var out struct {
-		Card *memory.SiteCard `json:"card"`
+		Pull memory.PullResult `json:"pull"`
 	}
 	if err = json.Unmarshal([]byte(stdout), &out); err != nil {
 		t.Fatalf("output is not JSON: %v\n%s", err, stdout)
 	}
-	if out.Card != nil {
-		t.Errorf("card = %+v, want null", out.Card)
+	if len(out.Pull.Strategies) != 0 {
+		t.Errorf("strategies = %+v, want none", out.Pull.Strategies)
 	}
 }

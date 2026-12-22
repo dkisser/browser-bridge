@@ -3,14 +3,16 @@
 package memory
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"browser-bridge/internal/core"
 )
+
+// The guide is a human-written file beside the cards. ADR-0064 removed the
+// injection that used to ride it into the agent’s context; what is left is
+// the file, its size cap, its naming and the flag on the landing’s memory
+// pointer that says one exists.
 
 func writeGuide(t *testing.T, dir, host, content string) {
 	t.Helper()
@@ -80,37 +82,21 @@ func TestReadGuideCapsAtALineBoundary(t *testing.T) {
 	}
 }
 
-func TestGuideNoteAbsentIsEmpty(t *testing.T) {
-	if note := GuideNote(t.TempDir(), "mail.example.com"); note != "" {
-		t.Errorf("a host without a guide must not be announced: %q", note)
-	}
-}
-
-func TestGuideNotePointsAtTheFileNeverTheProse(t *testing.T) {
+// An empty file is not a guide: the pointer says a human wrote something.
+func TestGuideExistsReportsOnlyAHostThatHasOne(t *testing.T) {
 	dir := t.TempDir()
-	writeGuide(t, dir, "mail.example.com", "# the why lives here\n")
-	note := GuideNote(dir, "mail.example.com")
-	for _, want := range []string{"[site guide]", GuidePath(dir, "mail.example.com")} {
-		if !strings.Contains(note, want) {
-			t.Errorf("the pointer is missing %q: %q", want, note)
-		}
+	if GuideExists(dir, "mail.example.com") {
+		t.Error("a host without a guide reported one")
 	}
-	if strings.Contains(note, "the why lives here") {
-		t.Errorf("the pointer must carry the path, never the prose: %q", note)
+	writeGuide(t, dir, "mail.example.com", "# mail.example.com\n")
+	if !GuideExists(dir, "mail.example.com") {
+		t.Error("a host with a guide reported none")
 	}
-}
-
-func TestGuideNoteEmptyFileIsSilent(t *testing.T) {
-	dir := t.TempDir()
-	writeGuide(t, dir, "mail.example.com", "")
-	if note := GuideNote(dir, "mail.example.com"); note != "" {
-		t.Errorf("an empty guide says nothing, so its pointer must too: %q", note)
+	writeGuide(t, dir, "empty.example.com", "")
+	if GuideExists(dir, "empty.example.com") {
+		t.Error("an empty guide file reported a guide")
 	}
 }
-
-// The pointer rides the announcement injection — the landing, or the snapshot
-// that stood in for one — and only there: the verification render stays the
-// bare map, or the agent hears about the same file on every read.
 
 // newGuideTestManager builds the Manager directly rather than through
 // newTestManager, because these tests must write the guide into the same data
@@ -127,81 +113,29 @@ func newGuideTestManager(t *testing.T) (*Manager, string) {
 	return m, dir
 }
 
-func TestLandingCarriesTheGuidePointer(t *testing.T) {
+// The pointer is the only place the guide is announced now, and it says
+// whether one exists — never what it says.
+func TestTheLandingPointerSaysWhetherAGuideExists(t *testing.T) {
 	m, dir := newGuideTestManager(t)
-	host := "example.test"
-	seedCard(t, m, host)
-	writeGuide(t, dir, host, "# example.test\n")
+	withGuide := "example.test"
+	withoutGuide := "example.org"
+	seedCard(t, m, withGuide)
+	seedCard(t, m, withoutGuide)
+	writeGuide(t, dir, withGuide, "# example.test\n")
 
-	land(t, m, host, "e1")
-	note := m.TakeSiteNote("navigate", host, 1)
-	if !strings.Contains(note, "site guide") {
-		t.Errorf("the landing did not announce the guide:\n%s", note)
+	p := m.LandingPointer("navigate", withGuide, 1)
+	if p == nil {
+		t.Fatal("a host with a learned strategy produced no pointer")
 	}
-	if !strings.Contains(note, "selector_not_found") {
-		t.Errorf("the pointer must ride after the card, not replace it:\n%s", note)
-	}
-
-	snapshot(t, m, host, "e2", "link [World] @e1")
-	verify := m.TakeSiteNote("snapshot", host, 1)
-	if strings.Contains(verify, "site guide") {
-		t.Errorf("the verification render must stay the bare map:\n%s", verify)
-	}
-}
-
-func TestLandingWithGuideButNoCardStillAnnounces(t *testing.T) {
-	m, dir := newGuideTestManager(t)
-	host := "example.test"
-	writeGuide(t, dir, host, "# example.test\n")
-
-	land(t, m, host, "e1")
-	note := m.TakeSiteNote("navigate", host, 1)
-	if !strings.Contains(note, "site guide") {
-		t.Fatalf("a guide that arrived before the card is still worth the landing: %q", note)
-	}
-	if n := countKind(t, m, KindCardShown); n != 0 {
-		t.Errorf("%d card_shown records, but no card was shown — the guide is not a card", n)
-	}
-}
-
-func TestLandingWithoutGuideHasNoPointer(t *testing.T) {
-	m, _ := newGuideTestManager(t)
-	host := "example.org"
-	seedCard(t, m, host)
-
-	land(t, m, host, "e1")
-	if note := m.TakeSiteNote("navigate", host, 1); strings.Contains(note, "site guide") {
-		t.Errorf("a host without a guide must not be announced:\n%s", note)
-	}
-}
-
-// The guide's pointer rides the announcement and nothing else.
-//
-// ADR-0034: "The pointer rides the announcement injection only — the landing,
-// or the snapshot that stood in for one. The verification render stays the bare
-// map, or the agent hears about the same file on every read."
-//
-// The no-card branch returned the pointer before the `armed` check that every
-// other branch threads through, so it fired on the verification render as well.
-// A host with a guide but no card has nothing else to say, so the agent heard
-// about the same file on every single read for the life of the session.
-func TestAGuidePointerRidesTheAnnouncementAndNothingElse(t *testing.T) {
-	m := newTestManager(t, "b-1")
-	writeGuide(t, m.dataDir, "shop.example.com", "# shop.example.com\n\nLayout notes.\n")
-
-	// Land on the host. No card exists, so the pointer is the whole note.
-	m.RecordResult("e1", "navigate", "shop.example.com", 3,
-		core.ResponsePayload{Status: "ok", Data: json.RawMessage(`{"url":"https://shop.example.com/"}`)})
-	landing := m.TakeSiteNote("navigate", "shop.example.com", 3)
-	if landing == "" || !strings.Contains(landing, "guide") {
-		t.Fatalf("the landing did not announce the guide: %q", landing)
+	if !p.Guide {
+		t.Error("the pointer did not say that a guide exists")
 	}
 
-	// The verification snapshot that follows is not an announcement.
-	m.RecordCommand("e2", "snapshot", "shop.example.com", 3, nil)
-	m.RecordResult("e2", "snapshot", "shop.example.com", 3,
-		core.ResponsePayload{Status: "ok", Data: json.RawMessage(`{"snapshot":"Page: Shop | https://shop.example.com/\n","nodes_total":0}`)})
-	if again := m.TakeSiteNote("snapshot", "shop.example.com", 3); strings.Contains(again, "guide") {
-		t.Errorf("the verification render announced the guide a second time:\n%s", again)
+	q := m.LandingPointer("navigate", withoutGuide, 1)
+	if q == nil {
+		t.Fatal("a host with a learned strategy produced no pointer")
+	}
+	if q.Guide {
+		t.Error("the pointer claimed a guide that does not exist")
 	}
 }

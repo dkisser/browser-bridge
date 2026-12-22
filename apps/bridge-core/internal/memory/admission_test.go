@@ -11,6 +11,12 @@ import (
 	"browser-bridge/internal/core"
 )
 
+// The admission rules (ADR-0063) are unchanged by ADR-0064: a selector and a
+// purpose are checked the same way, and the reason codes are the same. These
+// two tables are the contract; the rest of this file checks that the same
+// decision is enforced on both sides of the loop — the read that says
+// "learnable" and the feedback that creates the strategy.
+
 func TestStructuralSelectorAdmission(t *testing.T) {
 	cases := []struct {
 		sel, want string
@@ -138,6 +144,12 @@ func TestFinishReadEligibilityMatchesFeedback(t *testing.T) {
 			cmd: core.CommandPayload{Command: "gethtml", TabID: 8, Params: map[string]any{"selector": "tr.zA"}},
 			obs: core.Observation{URL: "chrome://settings", Matched: true}, resp: okResp, eligibility: core.EligibilityNone, reason: "unsupported_scope",
 		},
+		{
+			name: "no landmarks", tab: 9,
+			cmd:  core.CommandPayload{Command: "gethtml", TabID: 9, Params: map[string]any{"selector": "tr.zA"}},
+			obs:  core.Observation{URL: "https://mail.example.com/inbox", View: "v1", Document: "d1", Matched: true},
+			resp: okResp, eligibility: core.EligibilityNone, reason: "landmarks_required",
+		},
 	}
 	m := newTestManager(t, "browser")
 	for _, tc := range cases {
@@ -232,22 +244,32 @@ func TestFeedbackErrorTaxonomyAndRetry(t *testing.T) {
 		t.Fatalf("expired operation = %+v", memErr)
 	}
 
-	// Recall eligibility is recall_only and never creates a second candidate.
+	// An outcome outside the closed set is refused before anything is written.
+	// It needs an operation of its own: an operation that has already been
+	// answered replays its answer instead.
+	fresh := m.FinishRead(cmd, obs, core.ResponsePayload{Status: "ok"})
+	if _, memErr := feedback(fresh.OperationID, map[string]any{"outcome": "maybe", "purpose": "Read the first email's subject."}); memErr == nil || memErr.Code != "unsupported_outcome" {
+		t.Fatalf("unsupported outcome = %+v", memErr)
+	}
+
+	// The recall path (ADR-0064): a pull hands out the strategy, the recall
+	// id executes it, and the validation never creates a second candidate.
 	obs.Document = "d2"
 	m.FinishRead(cmd, obs, core.ResponsePayload{Status: "ok"})
-	search, err := m.MemoryRequest(core.CommandPayload{Command: "memory:search", TabID: 1, Params: map[string]any{"host": "mail.example.com"}})
+	search, err := m.MemoryRequest(core.CommandPayload{Command: "memory:search", TabID: 1, Params: map[string]any{
+		"host": "mail.example.com", "url": "https://mail.example.com/",
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	searchInfo, ok := search.(core.LearningInfo)
+	pull, ok := search.(PullResult)
 	if !ok {
 		t.Fatalf("unexpected search result %T", search)
 	}
-	tips := searchInfo.Recommendations
-	if len(tips) != 1 {
-		t.Fatalf("tips = %+v", tips)
+	if len(pull.Strategies) != 1 || pull.Strategies[0].RecallID == "" {
+		t.Fatalf("strategies = %+v", pull.Strategies)
 	}
-	recallCmd := core.CommandPayload{Command: "gethtml", TabID: 1, Params: map[string]any{"recallId": tips[0].ID}}
+	recallCmd := core.CommandPayload{Command: "gethtml", TabID: 1, Params: map[string]any{"recallId": pull.Strategies[0].RecallID}}
 	if err := m.ResolveRead(&recallCmd); err != nil {
 		t.Fatal(err)
 	}
@@ -255,6 +277,8 @@ func TestFeedbackErrorTaxonomyAndRetry(t *testing.T) {
 	if recInfo.Eligibility != core.EligibilityRecallOnly || recInfo.Reason != "recall" {
 		t.Fatalf("recall eligibility = %+v", recInfo)
 	}
+	// The purpose is optional when a strategy is being validated rather than
+	// created: there is nothing new to name.
 	validated, me := feedback(recInfo.OperationID, map[string]any{"outcome": "success"})
 	if me != nil || validated.Status != KnowledgeVerified {
 		t.Fatalf("recall validation = %+v, %v", validated, me)

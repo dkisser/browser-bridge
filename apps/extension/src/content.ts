@@ -613,6 +613,29 @@ function executeCommand(
   ) {
     throw new Error('Stale recall view. Observe the page again.');
   }
+  // A recalled strategy arrives with the conditions it must satisfy: the host
+  // and path of the page view it was learned under, and the landmark mask that
+  // view had. The check happens here, before anything is read, so a strategy
+  // that does not apply to this page costs a refusal rather than a wrong
+  // answer — and the read stays scoped to the selector either way, so a
+  // refusal never widens into a whole-page read (ADR-0055, ADR-0064).
+  //
+  // The page view is the host plus the path with the query and the fragment
+  // dropped, which is why the comparison is against location.pathname and not
+  // location.href: a changed query string is not a different view.
+  if (params._recall === true) {
+    if (
+      !['snapshot', 'gettext', 'gethtml'].includes(command) ||
+      params.expected !== undefined ||
+      params._scope_host !== location.hostname.toLowerCase() ||
+      params._scope_path !== location.pathname ||
+      params._landmarks !== pageLandmarks()
+    ) {
+      throw new Error(
+        'Recalled strategy does not apply to this page. Observe the page again.',
+      );
+    }
+  }
   if (
     params.expected !== undefined &&
     (!params.selector || (command === 'scroll' && params.selector === 'page'))
@@ -620,9 +643,22 @@ function executeCommand(
     throw new Error('Expected target semantics require an element selector.');
   }
   const target = () => {
-    if (params._view !== undefined) {
-      // Learned selectors are structural CSS. A miss must not fall back to text.
-      return querySelector(params.selector as string);
+    if (params._view !== undefined || params._recall === true) {
+      // Learned selectors are structural CSS. A miss must not fall back to
+      // text, and it has to say what was missing rather than hand a null to
+      // the caller: a null read is a crash the agent cannot interpret, and a
+      // crash on the recall path reads as "the strategy failed" when the
+      // truth is "the strategy does not apply here".
+      let el: Element | null = null;
+      try {
+        el = querySelector(params.selector as string);
+      } catch {
+        el = null;
+      }
+      if (!el) {
+        throw new Error(`Element not found: ${params.selector as string}`);
+      }
+      return el;
     }
     return resolveSelector(params.selector as string, params.expected);
   };
@@ -722,17 +758,10 @@ function executeCommand(
     }
 
     case 'snapshot': {
-      // A private probe leaves existing refs untouched. Only the service
-      // decides whether this observation can replace a rendered tree.
-      if (params._observe === true && params._context === true) {
-        return {
-          mode: 'context',
-          documentId,
-          title: document.title,
-          url: location.href,
-          ...observation(document.body),
-        };
-      }
+      // One shape, always: the observation. The context mode that used to
+      // live here belonged to ADR-0061's auto snapshot, which ADR-0064
+      // superseded — the control plane no longer asks for it, so the
+      // branch would only look like a live path.
       const selector = params.selector as string | undefined;
       const rootEl = selector ? target() : document.body;
       const filter = normalizeFilter(params.filter);

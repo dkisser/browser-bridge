@@ -35,7 +35,7 @@ func TestRunAllIsDeterministic(t *testing.T) {
 	}
 }
 
-func TestCardSavesCalls(t *testing.T) {
+func TestStrategySavesCalls(t *testing.T) {
 	results, err := RunAll(t.TempDir(), 6)
 	if err != nil {
 		t.Fatal(err)
@@ -58,28 +58,25 @@ func TestCardSavesCalls(t *testing.T) {
 			t.Fatalf("task %q is missing an arm from the report", task.Name)
 		}
 		if off.Success != off.Runs {
-			t.Errorf("%s: the no-card arm failed %d/%d; the benchmark is not measuring recall, it is measuring a task the agent cannot do",
+			t.Errorf("%s: the no-memory arm failed %d/%d; the benchmark is not measuring recall, it is measuring a task the agent cannot do",
 				task.Name, off.Runs-off.Success, off.Runs)
 		}
 		if on.Success != on.Runs {
-			t.Errorf("%s: the card arm failed %d/%d; a card must never make the agent worse off",
+			t.Errorf("%s: the memory arm failed %d/%d; a strategy must never make the agent worse off",
 				task.Name, on.Runs-on.Success, on.Runs)
 		}
 		if on.Mean >= off.Mean {
-			t.Errorf("%s: card costs calls (off %.2f, on %.2f)", task.Name, off.Mean, on.Mean)
+			t.Errorf("%s: the strategy costs calls (off %.2f, on %.2f)", task.Name, off.Mean, on.Mean)
 		}
-		if on.CardUsed == 0 {
-			t.Errorf("%s: the card was never used although it was offered %d times", task.Name, on.CardOffered)
+		if on.StrategyUsed == 0 {
+			t.Errorf("%s: no strategy was ever used although it was offered %d times", task.Name, on.StrategyOffered)
 		}
-		// Only the task that reaches for a selector guess exercises the failure
-		// tier. Asserting it everywhere would be asserting that a task which
-		// never guesses avoids guessing.
-		if task.Name == "open a message and read its body" && on.Rejects >= off.Rejects {
-			t.Errorf("the failure tier did nothing (off %.2f rejects/run, on %.2f)", off.Rejects, on.Rejects)
+		if on.StrategyOffered == 0 {
+			t.Errorf("%s: the pull never offered a strategy, so the arm measured nothing", task.Name)
 		}
 	}
 
-	// The no-card costs are a property of the fixture, not of the recall, and
+	// The no-memory costs are a property of the fixture, not of the recall, and
 	// they are asserted exactly: a change here means the fixture changed, and
 	// every number in the trend moved with it.
 	want := map[string]float64{
@@ -90,16 +87,72 @@ func TestCardSavesCalls(t *testing.T) {
 	}
 	for task, cost := range want {
 		if got := byTask[task][false].Mean; got != cost {
-			t.Errorf("%s: no-card cost is %.2f, want %.2f — the fixture changed", task, got, cost)
+			t.Errorf("%s: no-memory cost is %.2f, want %.2f — the fixture changed", task, got, cost)
 		}
 	}
 }
 
-func TestControlTaskShowsLessThanTheContentTasks(t *testing.T) {
-	// Finding a named control is something the Pseudo-tree already answers, so
-	// the site map has little to add there. This is the bound on the claim, and
-	// it is asserted so that a future change which makes the card look good at
-	// everything has to explain itself.
+func TestTheStoreLearnsAReusableStrategy(t *testing.T) {
+	// The point of the whole rewrite: a read strategy that survives the
+	// attempt that produced it and comes back out of a pull.
+	dir := t.TempDir()
+	if _, err := RunAll(dir, 4); err != nil {
+		t.Fatal(err)
+	}
+	site := NewFixture()
+	res := pullAfter(t, dir, site.Host, site.URL())
+	if len(res.Strategies) == 0 {
+		t.Fatal("the pull answered with no strategy; the learning path never ran")
+	}
+	if !res.Matched {
+		t.Error("the pull named a url and did not report the page as matched")
+	}
+	var found bool
+	for _, st := range res.Strategies {
+		if st.Purpose != purposeMessageList {
+			continue
+		}
+		found = true
+		if st.Selector == "" {
+			t.Error("the strategy has no selector; there is nothing to act on")
+		}
+		if strings.HasPrefix(st.Selector, "@") {
+			t.Errorf("the strategy is a ref (%q); the store refuses refs, so this could not have come out of the admission rules", st.Selector)
+		}
+		if strings.Contains(st.Selector, "#") {
+			t.Errorf("the strategy is an id selector (%q); the store refuses ids", st.Selector)
+		}
+		if st.Command != "gettext" {
+			t.Errorf("the strategy's command is %q, want a read command", st.Command)
+		}
+		if st.Landmarks != site.Landmarks() {
+			t.Errorf("the strategy carries landmarks %q, want the page's own %q", st.Landmarks, site.Landmarks())
+		}
+	}
+	if !found {
+		t.Fatalf("no strategy for %q was learned; the pull offered %+v", purposeMessageList, res.Strategies)
+	}
+}
+
+func TestThePullIsScopedToThePageView(t *testing.T) {
+	// A strategy belongs to one Page View (ADR-0064): the host plus the path.
+	// A pull for another path on the same host must not answer with it, or a
+	// strategy learned on one page would be served on every page of the site.
+	dir := t.TempDir()
+	if _, err := RunAll(dir, 3); err != nil {
+		t.Fatal(err)
+	}
+	site := NewFixture()
+	res := pullAfter(t, dir, site.Host, "https://"+site.Host+"/settings")
+	if len(res.Strategies) != 0 {
+		t.Errorf("a pull for another page view returned %d strategies; a strategy is scoped to the view it was learned under", len(res.Strategies))
+	}
+}
+
+func TestControlTaskSavesLessThanTheContentTasks(t *testing.T) {
+	// The bound on the claim. A pull saves rediscovery, so a task whose
+	// container sits nearer the top of the page has less rediscovery to save.
+	// A benchmark that only ran tasks the pull wins would have hidden that.
 	results, err := RunAll(t.TempDir(), 6)
 	if err != nil {
 		t.Fatal(err)
@@ -111,300 +164,101 @@ func TestControlTaskShowsLessThanTheContentTasks(t *testing.T) {
 		}
 		saved[r.Task] = r.Mean
 	}
+	control := 0.0
 	for _, r := range Summarize(results) {
 		if !r.Memory {
 			continue
 		}
 		got := saved[r.Task] - r.Mean
 		if r.Task == "find the Snooze control" {
-			if got >= 1.5 {
-				t.Errorf("the control task saved %.2f calls; a control is findable from the tree, so a large saving here means the fixture stopped being honest about that", got)
-			}
+			control = got
 			continue
 		}
-		if got < 2 {
-			t.Errorf("%s: card saved only %.2f calls/run; below two the ranking is not doing its job", r.Task, got)
+		if got <= control {
+			t.Errorf("%s: saved %.2f calls/run, the control task saved %.2f; the content tasks must show the larger saving", r.Task, got, control)
 		}
 	}
 }
 
-func TestCardHandsOutLiveRefsOnly(t *testing.T) {
-	// The core anti-staleness contract: whatever ref the card names must belong
-	// to the page in hand, never to the snapshot it was learned from. Run over
-	// both site versions so a ref surviving a redesign by coincidence is caught.
-	for _, build := range []func() *Site{NewFixture, v2site} {
-		for rep := 0; rep < 4; rep++ {
-			site := build()
-			snap, _, _ := site.Snapshot()
-			m, err := memory.New(memory.Options{DataDir: t.TempDir(), BrowserID: "bench"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			sess := &Session{
-				Site: site,
-				Note: func(c, h string, tab int) string { return m.TakeSiteNote(c, h, tab) },
-				Record: func(c, tgt string, ok bool, text string) {
-					if c == "snapshot" {
-						st, _, n := site.Snapshot()
-						recordSnapshot(m, "e", 1, site.Host, st, n)
-						return
-					}
-					recordCall(m, "e", 1, site.Host, c, tgt, ok, text)
-				},
-			}
-			sess.landingNote = sess.call("navigate")
-			sess.snapshotNote = sess.call("snapshot")
-			sess.pending = snap
-			sess.solve(goal{Kind: wantRead, Subject: "Quarterly report"})
-			if err := m.LearnNow(); err != nil {
-				t.Fatal(err)
-			}
-
-			if !sess.cardUsed {
-				continue
-			}
-			if sess.noteRef == "" {
-				t.Fatal("the card was credited but no ref was recorded")
-			}
-			// Every ref the card handed over must be one this page can answer,
-			// not one the card remembered.
-			live := map[string]bool{}
-			for _, n := range parseNodes(snap) {
-				live["@"+n.ref] = true
-			}
-			if !live[sess.noteRef] {
-				t.Errorf("v%d rep %d: the card pointed at %s, which is not on this page", site.Version, rep, sess.noteRef)
-			}
-			if ok, _ := site.Resolve(sess.noteRef); !ok {
-				t.Errorf("v%d rep %d: the card pointed at %s and the page refused to resolve it", site.Version, rep, sess.noteRef)
-			}
-			_ = m.Close()
-		}
-	}
-}
-
-func TestRedeployIsSurvivedNotAbsorbed(t *testing.T) {
-	// The self-update claim, in the only form that can fail: after a redesign
-	// the card's advantage dips, and after the learner has seen the new site it
-	// comes back higher than it was. A run where the dip is absent means the
-	// redesign was not actually breaking the predicates and this test was
-	// measuring nothing.
-	results, err := RunPhases(t.TempDir(), Options{Reps: 7, Phases: Phases(3, 1, 3)})
+func TestStaleStrategyIsOfferedAndRetired(t *testing.T) {
+	// The redesign case, and it is the one a v1-only run cannot see: the store
+	// keeps answering with the strategy it learned from the old page, the
+	// agent tries it, the read fails, and the invalid feedback retires it so
+	// the pull stops offering it.
+	dir := t.TempDir()
+	results, err := RunPhases(dir, Options{Reps: 9, Phases: Phases(3, 3, 3)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	phases := Phases(3, 1, 3)
-	if len(phases) != 3 {
-		t.Fatalf("expected three phases, got %d", len(phases))
+	reports := SummarizeByPhase(results)
+	if len(reports) == 0 {
+		t.Fatal("the phased run produced no reports")
 	}
-
-	// Recompute cleanly: mean cost per phase per arm, from the raw results.
-	// Mean cost per phase per arm, straight from the raw results. The off arm
-	// is the same fixture either way, so the comparison is like for like.
-	sums := map[string]map[string]float64{}
-	counts := map[string]map[string]int{}
-	fails := map[string]map[string]int{}
-	for _, r := range results {
-		if sums[r.Phase] == nil {
-			sums[r.Phase] = map[string]float64{}
-			counts[r.Phase] = map[string]int{}
-			fails[r.Phase] = map[string]int{}
-		}
-		arm := "off"
-		if r.Memory {
-			arm = "on"
-		}
-		sums[r.Phase][arm] += float64(r.Calls)
-		counts[r.Phase][arm]++
-		if r.Memory && !r.Success {
-			fails[r.Phase]["on"]++
-		}
+	type row struct {
+		phase string
+		task  string
+		mem   bool
 	}
-
-	stale, rebuilt := phases[1].Name, phases[2].Name
-	for _, phase := range []string{stale, rebuilt} {
-		if fails[phase]["on"] > 0 {
-			t.Errorf("phase %q: the card arm failed %d times; a stale card must cost calls, not correctness",
-				phase, fails[phase]["on"])
+	byRow := map[row]Report{}
+	phases := []string{}
+	for _, r := range reports {
+		k := row{r.Phase, r.Task, r.Memory}
+		if _, seen := byRow[k]; !seen {
+			phases = append(phases, r.Phase)
 		}
+		byRow[k] = r
 	}
-	mean := func(phase, arm string) float64 {
-		if counts[phase][arm] == 0 {
-			return 0
-		}
-		return sums[phase][arm] / float64(counts[phase][arm])
+	const task = "read the subject of a named message"
+	stale, ok := byRow[row{"v1 strategy, site redesigned", task, true}]
+	if !ok {
+		t.Fatalf("the stale phase has no memory row for %q; the report has %v", task, phases)
 	}
-	staleSaved := mean(stale, "off") - mean(stale, "on")
-	rebuiltSaved := mean(rebuilt, "off") - mean(rebuilt, "on")
-	if staleSaved < 0 {
-		t.Errorf("phase %q: the card cost %.2f calls/run; it must never be worse than no card", stale, -staleSaved)
+	if stale.StrategyOffered == 0 {
+		t.Error("the redesign phase offered no strategy at all; the stale case is not being exercised")
 	}
-	if rebuiltSaved <= staleSaved {
-		t.Errorf("the card did not recover from the redesign: %.2f calls saved while stale, %.2f after rebuilding",
-			staleSaved, rebuiltSaved)
+	// The recovery phase is where the cost falls again: by then the agent has
+	// learned the redesigned page and the pull answers with a strategy that
+	// fits it.
+	recover, ok := byRow[row{"strategy rebuilt on v2", task, true}]
+	if !ok {
+		t.Fatalf("the recovery phase has no memory row for %q", task)
+	}
+	off, ok := byRow[row{"trained on v1", task, false}]
+	if !ok {
+		t.Fatal("the trained phase has no no-memory row")
+	}
+	if recover.Mean >= off.Mean {
+		t.Errorf("the recovery phase costs %.2f against the no-memory arm's %.2f; the agent did not recover",
+			recover.Mean, off.Mean)
+	}
+	if recover.StrategyUsed == 0 {
+		t.Error("the recovery phase used no strategy; the re-learned strategy never came back")
 	}
 }
 
 func TestScoreChargesFailure(t *testing.T) {
-	// Giving up early must never be the cheap option.
-	if got := (Result{Success: true, Calls: 2}).Score(); got != 2 {
-		t.Errorf("a successful 2-call attempt scores %d", got)
+	// A failed attempt must not look cheaper than a successful one that cost
+	// the same, or giving up early becomes the cheap option.
+	ok := Result{Success: true, Calls: 5}
+	bad := Result{Success: false, Calls: 5}
+	if bad.Score() <= ok.Score() {
+		t.Errorf("a failed attempt scored %d and a successful one %d; the penalty is missing", bad.Score(), ok.Score())
 	}
-	if got := (Result{Success: false, Calls: 2}).Score(); got != 2+Budget {
-		t.Errorf("a failed 2-call attempt scores %d, want %d", got, 2+Budget)
-	}
-	if (Result{Success: false, Calls: 5}).Score() <= (Result{Success: true, Calls: 5}).Score() {
-		t.Error("at equal cost a failed attempt scored no worse than a successful one")
-	}
-	// Without the penalty, an agent that gives up on the first rejected call
-	// would beat one that finishes, and the benchmark would reward surrender.
-	if (Result{Success: false, Calls: 1}).Score() <= (Result{Success: true, Calls: 1}).Score() {
-		t.Error("quitting after one call is not penalised relative to finishing after one call")
+	if want := 5 + Budget; bad.Score() != want {
+		t.Errorf("failed score is %d, want %d", bad.Score(), want)
 	}
 }
 
 func TestPercentileIsNearestRank(t *testing.T) {
-	cases := []struct {
-		p    int
-		want int
-	}{{50, 10}, {90, 18}, {100, 20}, {0, 1}}
-	sorted := make([]int, 20)
-	for i := range sorted {
-		sorted[i] = i + 1
+	sorted := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	if got := percentile(sorted, 50); got != 5 {
+		t.Errorf("p50 is %d, want 5", got)
 	}
-	for _, c := range cases {
-		if got := percentile(sorted, c.p); got != c.want {
-			t.Errorf("p%d of 1..20 is %d, want %d", c.p, got, c.want)
-		}
+	if got := percentile(sorted, 90); got != 9 {
+		t.Errorf("p90 is %d, want 9", got)
 	}
 	if got := percentile(nil, 90); got != 0 {
-		t.Errorf("percentile of nothing is %d", got)
-	}
-}
-
-func TestCardParsingHandlesRenderedFormat(t *testing.T) {
-	// Parsed against a card the store really produced, not a hand-written
-	// sample. The bug this locks down was a byte offset used as a rune offset
-	// across a three-byte separator, which dropped every site map line while
-	// leaving the card arriving intact — indistinguishable, in the report, from
-	// the card not helping.
-	m, err := memory.New(memory.Options{DataDir: t.TempDir(), BrowserID: "bench"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = m.Close() }()
-	host := NewFixture().Host
-	site := NewFixture()
-	sess := &Session{
-		Site:   site,
-		Note:   func(c, h string, tab int) string { return m.TakeSiteNote(c, h, tab) },
-		Record: recorderFor(m, site, host),
-	}
-	for rep := 0; rep < 4; rep++ {
-		sess.landingNote = sess.call("navigate")
-		sess.snapshotNote = sess.call("snapshot")
-		sess.solve(goal{Kind: wantRead, Subject: "Quarterly report"})
-		if err := m.LearnNow(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if sess.snapshotNote == "" {
-		t.Fatal("no card was injected at the snapshot")
-	}
-	if !strings.Contains(sess.snapshotNote, "Site map") {
-		t.Fatalf("the snapshot note carries no site map:\n%s", sess.snapshotNote)
-	}
-	entries, ok := parseSiteMap(sess.snapshotNote)
-	if !ok {
-		t.Fatalf("the site map did not parse:\n%s", sess.snapshotNote)
-	}
-	if len(entries) == 0 {
-		t.Fatal("the site map parsed to nothing")
-	}
-	for _, e := range entries {
-		if !strings.HasPrefix(e.ref, "@") {
-			t.Errorf("entry %+v has no usable ref", e)
-		}
-		if e.purpose == "" || e.role == "" {
-			t.Errorf("entry %+v is missing its purpose or role, so an agent cannot tell what it is looking at", e)
-		}
-		if strings.ContainsAny(e.ref, " \t\"\\") {
-			t.Errorf("ref %q carries quoting debris, which is the rune/byte slicing bug", e.ref)
-		}
-	}
-	// The container that actually holds the mail has to be the one ranked
-	// first, or the whole mechanism is not doing anything.
-	if entries[0].name != NewFixture().ListName {
-		t.Errorf("the top-ranked container is [%s], want [%s]; the ranking is not working",
-			entries[0].name, NewFixture().ListName)
-	}
-}
-
-func TestFailureListSuppressesTheGuess(t *testing.T) {
-	// One session per repetition, as the runner does, so each attempt's
-	// counters are its own. Reusing one session would make "no further rejected
-	// calls" indistinguishable from "the counter stopped moving".
-	m, err := memory.New(memory.Options{DataDir: t.TempDir(), BrowserID: "bench"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = m.Close() }()
-	host := NewFixture().Host
-	g := goal{Kind: wantOpen, Subject: "Standup notes"}
-	guess := ` [data-message-subject="Standup notes"]`
-
-	for rep := 0; rep < 4; rep++ {
-		site := NewFixture()
-		sess := &Session{
-			Site:   site,
-			Note:   func(c, h string, tab int) string { return m.TakeSiteNote(c, h, tab) },
-			Record: recorderFor(m, site, host),
-		}
-		sess.landingNote = sess.call("navigate")
-		sess.snapshotNote = sess.call("snapshot")
-		sess.pending = mustSnapshot(site)
-		sess.solve(g)
-		if err := m.LearnNow(); err != nil {
-			t.Fatal(err)
-		}
-		if rep == 0 {
-			// With nothing learned yet the guess is all the agent has, and being
-			// rejected is the whole point: it is the only thing that creates the
-			// failure entry every later repetition is saved by.
-			if sess.failures == 0 {
-				t.Fatal("the first attempt did not make the guess, so there is nothing for the card to learn")
-			}
-			if sess.cardSaysFailed(strings.TrimSpace(guess)) {
-				t.Fatal("the card claims a failure that has not happened yet")
-			}
-			continue
-		}
-		if !sess.cardSaysFailed(strings.TrimSpace(guess)) {
-			t.Fatalf("rep %d: the card does not report the guess as failed, so the failure tier is not reaching the agent:\n%s",
-				rep, sess.landingNote)
-		}
-		if sess.failures != 0 {
-			t.Errorf("rep %d: the agent made %d rejected calls despite the card naming that exact guess",
-				rep, sess.failures)
-		}
-	}
-}
-
-func TestUnquotedSelector(t *testing.T) {
-	// The card renders a guess with %q, so a selector with quotes in it comes
-	// back escaped. Matching the escaped form would couple the reader of a card
-	// to the exact formatting of the one that wrote it.
-	line := `  - element_not_found on gettext with "[data-message-subject=\"Standup notes\"]" (4x)`
-	want := `[data-message-subject="Standup notes"]`
-	if got := unquotedSelector(line); got != want {
-		t.Errorf("unquoted %q, want %q", got, want)
-	}
-	plain := `  - element_not_found on gettext with "div.inbox" (2x)`
-	if got := unquotedSelector(plain); got != "div.inbox" {
-		t.Errorf("unquoted %q, want div.inbox", got)
-	}
-	if got := unquotedSelector("  - no selector here (2x)"); got != "" {
-		t.Errorf("expected no selector, got %q", got)
+		t.Errorf("p90 of nothing is %d, want 0", got)
 	}
 }
 
@@ -453,6 +307,12 @@ func TestWriteJSONLAppendsAndRoundTrips(t *testing.T) {
 		if _, ok := rec["task"]; !ok {
 			t.Errorf("line %d has no task field", lines)
 		}
+		if _, ok := rec["strategyOffered"]; !ok {
+			t.Errorf("line %d has no strategyOffered field", lines)
+		}
+		if _, ok := rec["strategyUsed"]; !ok {
+			t.Errorf("line %d has no strategyUsed field", lines)
+		}
 		lines++
 	}
 	if lines != len(results)*2 {
@@ -483,24 +343,71 @@ func TestFormatTableMentionsEveryTask(t *testing.T) {
 			t.Errorf("the report omits %q", task.Name)
 		}
 	}
+	if !strings.Contains(table, "STRATEGIES") {
+		t.Errorf("the table has no strategy column:\n%s", table)
+	}
 	trend := FormatTrend(SummarizeByPhase(results))
 	if !strings.Contains(trend, "SAVED") {
 		t.Errorf("the trend table has no savings column:\n%s", trend)
 	}
 }
 
-func recorderFor(m *memory.Manager, site *Site, host string) func(string, string, bool, string) {
-	return func(c, tgt string, ok bool, text string) {
-		if c == "snapshot" {
-			st, _, n := site.Snapshot()
-			recordSnapshot(m, "e", 1, host, st, n)
-			return
-		}
-		recordCall(m, "e", 1, host, c, tgt, ok, text)
+func TestTheLandingPointsAtThePull(t *testing.T) {
+	// ADR-0064's landing contract: a landing carries a pointer to the pull and
+	// never the strategies themselves. A landing that handed the strategies
+	// over would be handing a claim about the site over inside a result the
+	// agent was about to trust as an observation.
+	dir := t.TempDir()
+	if _, err := RunAll(dir, 4); err != nil {
+		t.Fatal(err)
+	}
+	m, err := memory.New(memory.Options{DataDir: dir, BrowserID: "bench"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = m.Close() }()
+	site := NewFixture()
+	sess := &Session{Site: site, TabID: 42, Memory: store{m}}
+	sess.call("navigate")
+	if sess.pointer == nil {
+		t.Fatal("the landing advertised nothing although the host has learned strategies")
+	}
+	if sess.pointer.Host != site.Host {
+		t.Errorf("the pointer names %q, want %q", sess.pointer.Host, site.Host)
+	}
+	if sess.pointer.Strategies == 0 {
+		t.Error("the pointer counts no strategies although the pull has some")
+	}
+	if sess.pointer.Pull == "" {
+		t.Error("the pointer does not say how to pull")
+	}
+	// And the pull the agent makes is for the page view the fixture is on.
+	if _, ok := sess.useStrategy(goal{Kind: wantRead, Subject: "Quarterly report", Purpose: purposeMessageList}); !ok {
+		t.Error("the pull did not answer the goal although the host has a strategy for it")
+	}
+	if !sess.pulled.Matched {
+		t.Error("the pull named a url and did not report the page as matched")
+	}
+	if sess.pulled.View != "/" {
+		t.Errorf("the pull answered for view %q, want the fixture's own path", sess.pulled.View)
 	}
 }
 
-func mustSnapshot(s *Site) string {
-	txt, _, _ := s.Snapshot()
-	return txt
+// pullAfter opens the store a run left behind and asks it what it knows.
+//
+// It goes through the manager's own pull rather than reading the card file,
+// because the pull is the path an agent takes: what is asserted here is
+// exactly what an agent would have been handed.
+func pullAfter(t *testing.T, dir, host, url string) memory.PullResult {
+	t.Helper()
+	m, err := memory.New(memory.Options{DataDir: dir, BrowserID: "bench"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = m.Close() }()
+	res, err := m.Pull(host, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
 }

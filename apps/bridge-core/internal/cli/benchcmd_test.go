@@ -21,7 +21,7 @@ import (
 
 // The bench CLI has one job beyond producing numbers: it must not be able to
 // damage the store it is measuring. Its own store is a throwaway directory, so
-// a bug here writes to a temp dir rather than to the cards the daemon has
+// a bug here writes to a temp dir rather than to the strategies the daemon has
 // learned from real browsing. That property is asserted rather than assumed.
 
 func withBenchHome(t *testing.T) string {
@@ -39,19 +39,19 @@ func TestBenchRunIsSelfContained(t *testing.T) {
 		t.Fatalf("%v\n%s", err, stderr)
 	}
 	for _, want := range []string{
-		"card saves", "By phase", "trained on v1", "v1 card, site redesigned", "card rebuilt on v2",
+		"strategy saves", "By phase", "trained on v1", "v1 strategy, site redesigned", "strategy rebuilt on v2",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("the report does not mention %q:\n%s", want, stdout)
 		}
 	}
-	if strings.Contains(stdout, "card COSTS") {
-		t.Errorf("the card came out worse than no card somewhere, which the design says is impossible:\n%s", stdout)
+	if strings.Contains(stdout, "strategy COSTS") {
+		t.Errorf("the strategy came out worse than no strategy somewhere, which the design says is impossible:\n%s", stdout)
 	}
 
 	// The run must have written only its log under the data dir. If it had
-	// written a card, the fixture's host would be sitting in the real store and
-	// would be injected into a real agent's next visit to a made-up domain.
+	// written a strategy, the fixture's host would be sitting in the real store
+	// and would be handed to a real agent's next visit to a made-up domain.
 	entries, err := os.ReadDir(filepath.Join(home, "data"))
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestBenchRunAppendsAcrossInvocations(t *testing.T) {
 	}
 	// Same repetitions must give the same numbers, or a trend drawn across two
 	// invocations is comparing two different experiments.
-	if !strings.Contains(first, "card saves") || !strings.Contains(second, "card saves") {
+	if !strings.Contains(first, "strategy saves") || !strings.Contains(second, "strategy saves") {
 		t.Errorf("a single-phase run reported no saving:\n%s\n---\n%s", first, second)
 	}
 
@@ -131,11 +131,11 @@ func TestBenchRecordDerivesCountsFromTheTrace(t *testing.T) {
 	// the numbers that come back.
 	withBenchHome(t)
 	seedTrace(t, 5, 2)
-	seedCardShown(t, 2, 3)
+	seedStrategyOffered(t, 2)
 
 	stdout, _, err := runCLI(t, "memory", "bench", "record",
 		"--host", "news.example.com", "--task", "find the top story",
-		"--ok", "--card", "used", "--since", "1h", "--calls", "8", "--failures", "2")
+		"--ok", "--strategy", "used", "--since", "1h", "--calls", "8", "--failures", "2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,17 +169,20 @@ func TestBenchRecordDerivesCountsFromTheTrace(t *testing.T) {
 	if got := rec["calls"]; got != float64(8) {
 		t.Errorf("calls is %v, want 8", got)
 	}
-	if got := rec["cardsShown"]; got != float64(2) {
-		t.Errorf("cardsShown is %v, want 2; the number of cards offered has to come from the trace, not from the agent", got)
+	if got := rec["strategiesOffered"]; got != float64(2) {
+		t.Errorf("strategiesOffered is %v, want 2; the number of strategies offered has to come from the trace, not from the agent", got)
 	}
-	if got := rec["cardLines"]; got != float64(6) {
-		t.Errorf("cardLines is %v, want 6", got)
+	if rec["strategyOffered"] != true {
+		t.Errorf("strategyOffered is %v, want true", rec["strategyOffered"])
+	}
+	if _, ok := rec["cardLines"]; ok {
+		t.Error("the record still carries an entry count; no record does any more")
 	}
 	if got := rec["failures"]; got != float64(2) {
 		t.Errorf("failures is %v, want 2", got)
 	}
-	if rec["cardUsed"] != true {
-		t.Errorf("cardUsed is %v, want true", rec["cardUsed"])
+	if rec["strategyUsed"] != true {
+		t.Errorf("strategyUsed is %v, want true", rec["strategyUsed"])
 	}
 	if rec["crossCheck"] != true {
 		t.Errorf("crossCheck is %v, want true", rec["crossCheck"])
@@ -192,11 +195,11 @@ func TestBenchRecordFlagsADisagreement(t *testing.T) {
 	// recorded on the row and not just printed.
 	withBenchHome(t)
 	seedTrace(t, 5, 2)
-	seedCardShown(t, 1, 2)
+	seedStrategyOffered(t, 1)
 
 	stdout, _, err := runCLI(t, "memory", "bench", "record",
 		"--host", "news.example.com", "--task", "find the top story",
-		"--ok", "--card", "used", "--since", "1h", "--calls", "9")
+		"--ok", "--strategy", "used", "--since", "1h", "--calls", "9")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,9 +226,9 @@ func TestBenchRecordFlagsADisagreement(t *testing.T) {
 func TestBenchRecordRejectsNonsense(t *testing.T) {
 	withBenchHome(t)
 	cases := [][]string{
-		{"memory", "bench", "record", "--ok"},                           // no task
-		{"memory", "bench", "record", "--task", "t", "--card", "maybe"}, // bad card value
-		{"memory", "bench", "record", "--task", "t", "--since", "0s"},   // empty window
+		{"memory", "bench", "record", "--ok"},                               // no task
+		{"memory", "bench", "record", "--task", "t", "--strategy", "maybe"}, // bad strategy value
+		{"memory", "bench", "record", "--task", "t", "--since", "0s"},       // empty window
 	}
 	for _, args := range cases {
 		if _, _, err := runCLI(t, args...); err == nil {
@@ -250,10 +253,10 @@ func TestBenchReportSeparatesArms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stdout, "card offered") {
-		t.Errorf("the report does not say how often a card was offered, which is the number that distinguishes 'not helping' from 'not injected':\n%s", stdout)
+	if !strings.Contains(stdout, "strategy offered") {
+		t.Errorf("the report does not say how often a strategy was offered, which is the number that distinguishes 'not helping' from 'never offered':\n%s", stdout)
 	}
-	if !strings.Contains(stdout, "no card") || !strings.Contains(stdout, "card  ") {
+	if !strings.Contains(stdout, "no strategy") || !strings.Contains(stdout, "strategy  ") {
 		t.Errorf("the report does not separate the two arms:\n%s", stdout)
 	}
 }
@@ -282,13 +285,11 @@ func TestBenchJSONLRoundTrip(t *testing.T) {
 	}
 }
 
-// seedTrace writes okCalls successful and errCalls rejected calls for one host,
-// through the real Manager, so the record path reads the same stream the daemon
-// would have written.
-// seedCardShown plants injection records, which is what makes "was a card
+// seedStrategyOffered plants the records that now mean "a strategy was handed
+// over": a pull that returned a read strategy. It is what makes "was a strategy
 // offered" a derived fact rather than something the report has to take on
 // trust.
-func seedCardShown(t *testing.T, times, entries int) {
+func seedStrategyOffered(t *testing.T, times int) {
 	t.Helper()
 	env, err := EnvFromOSEnv()
 	if err != nil {
@@ -300,24 +301,27 @@ func seedCardShown(t *testing.T, times, entries int) {
 	}
 	defer func() { _ = m.Close() }()
 	// Written straight into the stream rather than through a Manager hook.
-	// KindCardShown is part of the stream's closed record set, so a consumer
-	// writing one is not reaching into a private — it is using the same
-	// contract the daemon writes it through.
+	// KindRecommendation is part of the stream's closed record set, so a
+	// consumer writing one is not reaching into a private — it is using the
+	// same contract the daemon writes it through. It carries the meaning
+	// KindCardShown used to carry: a read strategy reached an agent.
 	host := "news.example.com"
 	for i := 0; i < times; i++ {
 		if err := m.Stream().Append(memory.TraceRecord{
-			Kind:    memory.KindCardShown,
+			Kind:    memory.KindRecommendation,
 			AtMs:    time.Now().UnixMilli(),
 			Host:    host,
 			TabID:   1,
 			Browser: "bench",
-			Entries: entries,
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
 
+// seedTrace writes okCalls successful and errCalls rejected calls for one host,
+// through the real Manager, so the record path reads the same stream the daemon
+// would have written.
 func seedTrace(t *testing.T, okCalls, errCalls int) {
 	t.Helper()
 	env, err := EnvFromOSEnv()
@@ -350,8 +354,8 @@ func seedTrace(t *testing.T, okCalls, errCalls int) {
 	}
 }
 
-// The regression this test exists for: an agent was offered a card, ignored it,
-// and had every call rejected. That is the worst outcome the live half can
+// The regression this test exists for: an agent was offered a strategy, ignored
+// it, and had every call rejected. That is the worst outcome the live half can
 // record, and it used to record cost 0 — the best possible number — because
 // only accepted calls counted, and then be dropped from the trend entirely as a
 // mis-windowed run. The operator was told to widen --since, which is the wrong
@@ -359,11 +363,11 @@ func seedTrace(t *testing.T, okCalls, errCalls int) {
 func TestBenchRecordKeepsTheAllRejectedRun(t *testing.T) {
 	withBenchHome(t)
 	seedTrace(t, 0, 4)
-	seedCardShown(t, 1, 3)
+	seedStrategyOffered(t, 1)
 
 	stdout, _, err := runCLI(t, "memory", "bench", "record",
 		"--host", "news.example.com", "--task", "find the top story",
-		"--ok=false", "--card", "ignored", "--since", "1h")
+		"--ok=false", "--strategy", "ignored", "--since", "1h")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +486,7 @@ func TestBenchReportExcludesEmptyWindows(t *testing.T) {
 	}
 }
 
-func appendLive(t *testing.T, task string, cardUsed bool, calls int) {
+func appendLive(t *testing.T, task string, strategyUsed bool, calls int) {
 	t.Helper()
 	env, err := EnvFromOSEnv()
 	if err != nil {
@@ -490,32 +494,32 @@ func appendLive(t *testing.T, task string, cardUsed bool, calls int) {
 	}
 	rec := map[string]any{
 		"at": time.Now().UnixMilli(), "mode": "live", "task": task,
-		"ok": true, "memory": cardUsed, "cardSeen": cardUsed, "cardUsed": cardUsed,
+		"ok": true, "memory": strategyUsed, "strategyOffered": strategyUsed, "strategyUsed": strategyUsed,
 		"calls": calls, "failures": 0, "cost": calls, "crossCheck": calls > 0,
 	}
 	if calls == 0 {
-		rec["mismatches"] = []any{"you said the card was used but no card was injected in this window"}
+		rec["mismatches"] = []any{"you said no strategy was offered but the trace window contains a pull that handed one over"}
 	}
 	if err := appendJSONL(filepath.Join(env.DataDir(), benchLogName), rec); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// The arm a run belongs to comes from --card, and the "was a card offered"
-// column comes from the trace. When the flag is optional those two disagree in
-// the worst way: the run lands in the no-card arm while the same row reports a
-// card was handed over, and crossCheck says true.
+// The arm a run belongs to comes from --strategy, and the "was a strategy
+// offered" column comes from the trace. When the flag is optional those two
+// disagree in the worst way: the run lands in the no-strategy arm while the same
+// row reports a strategy was handed over, and crossCheck says true.
 func TestBenchRecordRefusesAnUnstatedArm(t *testing.T) {
 	withBenchHome(t)
 	seedTrace(t, 2, 0)
-	seedCardShown(t, 1, 2)
+	seedStrategyOffered(t, 1)
 
 	_, _, err := runCLI(t, "memory", "bench", "record",
 		"--host", "news.example.com", "--task", "find the top story", "--ok")
 	if err == nil {
-		t.Fatal("a run with no --card was accepted and filed under an arm nobody chose")
+		t.Fatal("a run with no --strategy was accepted and filed under an arm nobody chose")
 	}
-	if !strings.Contains(err.Error(), "--card is required") {
+	if !strings.Contains(err.Error(), "--strategy is required") {
 		t.Errorf("err = %v, want it to say what is missing", err)
 	}
 
@@ -539,7 +543,7 @@ func TestBenchRecordRefusesAWindowThatCaughtNothing(t *testing.T) {
 	// A host the trace never mentions.
 	stdout, _, err := runCLI(t, "memory", "bench", "record",
 		"--host", "wrong.example", "--task", "find the top story",
-		"--ok", "--card", "none", "--since", "1h")
+		"--ok", "--strategy", "none", "--since", "1h")
 	if err != nil {
 		t.Fatalf("a mistyped host is not a crash: %v", err)
 	}
@@ -560,7 +564,7 @@ func TestBenchRecordRefusesAWindowThatCaughtNothing(t *testing.T) {
 	// be refused is something that names no site at all.
 	stdout, _, err = runCLI(t, "memory", "bench", "record",
 		"--host", "https://news.example.com/", "--task", "find the top story",
-		"--ok", "--card", "none", "--since", "1h")
+		"--ok", "--strategy", "none", "--since", "1h")
 	if err != nil {
 		t.Fatalf("a URL host was refused: %v", err)
 	}
@@ -568,7 +572,7 @@ func TestBenchRecordRefusesAWindowThatCaughtNothing(t *testing.T) {
 		t.Errorf("a normalised URL host did not match the trace:\n%s", stdout)
 	}
 	if _, _, err := runCLI(t, "memory", "bench", "record",
-		"--host", "not a host", "--task", "t", "--ok", "--card", "none", "--since", "1h"); err == nil {
+		"--host", "not a host", "--task", "t", "--ok", "--strategy", "none", "--since", "1h"); err == nil {
 		t.Error("a string naming no site was accepted as a host")
 	}
 }

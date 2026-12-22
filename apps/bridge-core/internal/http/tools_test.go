@@ -256,8 +256,11 @@ func TestCommandTools(t *testing.T) {
 			args:        map[string]any{"tab_id": 1},
 			respond:     core.ResponsePayload{Status: "ok", Data: []byte(`{"documentId":"doc","snapshot":"snap","truncated":false,"nodes_total":5,"nodes_emitted":3,"tier":1}`)},
 			wantCommand: "snapshot",
-			wantParams:  map[string]any{"filter": "auto", "max_chars": float64(8000), "tabId": float64(1)},
-			wantText:    "document_id: doc\nsnap\n\n[3/5 nodes | tier=1]",
+			// The auto filter is gone (ADR-0064): the default is the
+			// interactive tree, which is what finding what can be acted on
+			// needs.
+			wantParams: map[string]any{"filter": "interactive", "max_chars": float64(8000), "tabId": float64(1)},
+			wantText:   "document_id: doc\nsnap\n\n[3/5 nodes | tier=1]",
 		},
 		{
 			name:        "snapshot full filter with max_chars and truncation",
@@ -751,6 +754,55 @@ func TestRemovedParametersAreRejectedNotIgnored(t *testing.T) {
 				t.Errorf("router saw %d commands, want 0", len(got))
 			}
 		})
+	}
+}
+
+// The auto filter is gone (ADR-0064). A snapshot returns observation, and
+// what can be acted on is the interactive tree; "full" is the whole
+// pseudo-tree. The schema is closed and the enum is where a client that
+// still passes filter="auto" is told so, rather than quietly handed an
+// interactive tree it did not ask for.
+func TestSnapshotFilterEnumHasNoAuto(t *testing.T) {
+	filter := toolInputSchemas["snapshot"].Properties["filter"]
+	if filter == nil {
+		t.Fatal("the snapshot schema has no filter property")
+	}
+	for _, want := range []string{"interactive", "full"} {
+		found := false
+		for _, v := range filter.Enum {
+			if v == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("the filter enum does not offer %q: %v", want, filter.Enum)
+		}
+	}
+	for _, v := range filter.Enum {
+		if v == "auto" {
+			t.Errorf("the auto filter is gone (ADR-0064) but the schema still offers it: %v", filter.Enum)
+		}
+	}
+}
+
+// A client that still passes filter="auto" has to be told, not served: the
+// schema is closed, so the call is refused before any command is built.
+func TestSnapshotRejectsTheRemovedAutoFilter(t *testing.T) {
+	router := &fakeRouter{script: func(capturedCommand) (core.ResponsePayload, bool) {
+		t.Errorf("router was reached for a filter the schema rejects")
+		return core.ResponsePayload{Status: "ok"}, true
+	}}
+	session := newTestClient(t, newTestServer(router, []core.BrowserConnection{onlineBrowser("b-1")}))
+
+	result := callTool(t, session, "snapshot", map[string]any{"tab_id": 1, "filter": "auto"})
+	if !result.IsError {
+		t.Fatalf("the removed auto filter was accepted: %s", resultText(t, result))
+	}
+	if text := resultText(t, result); !strings.Contains(text, "auto") {
+		t.Errorf("the error does not name the offending value: %s", text)
+	}
+	if got := router.captured(); len(got) != 0 {
+		t.Errorf("router saw %d commands, want 0", len(got))
 	}
 }
 

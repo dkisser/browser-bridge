@@ -105,7 +105,6 @@ type Router struct {
 
 // pendingCall is the part of a command a response needs to be understood.
 type pendingCall struct {
-	probe        bool
 	continuation bool
 	routeTTL     time.Duration
 	read         *CommandPayload
@@ -351,19 +350,13 @@ func (r *Router) HandleBrowserResponse(envelope Envelope) {
 			payload = transformed
 		}
 	} else if r.mem != nil {
-		var fallbackDoc string
-		payload, fallbackDoc = r.withKnowledge(envelope.Payload, call)
-		if fallbackDoc != "" {
-			// One logical read, one trace pair. Re-enter the regular dispatch
-			// path (including policy checks), forcing a tree to prevent loops.
-			cmd := *call.read
-			cmd.Params["filter"] = "interactive"
-			cmd.Params["documentId"] = fallbackDoc
-			envelope.Type = TypeCommand
-			envelope.Payload, _ = json.Marshal(cmd)
-			r.HandleInboundCommand(envelope, target, WithRouteDeadline(call.routeTTL), func(o *inboundOptions) { o.continuation = true })
-			return
-		}
+		// withKnowledge returns the payload to send. It has to land in
+		// the local copy as well: the envelope is what gets recorded, and
+		// the local copy is what gets encoded and sent back. Assigning
+		// only to the envelope silently dropped the learning info from
+		// every read result — the operation id, the eligibility and the
+		// landing's memory pointer all went missing at once.
+		payload = r.withKnowledge(envelope.Payload, call)
 		envelope.Payload = payload
 		r.recordResult(envelope, call)
 	}

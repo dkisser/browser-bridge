@@ -136,18 +136,7 @@ func (s *MCPServer) executeBatch(ctx context.Context, req *mcp.CallToolRequest, 
 		}
 	}
 
-	// The site card is injected after a landing and verified by a snapshot.
-	// In a batch the last member is the one that ended on the page the
-	// agent is now looking at, so the note rides with it — and the same
-	// rule decides: a batch ending in neither has nothing to say about
-	// the site.
-	if s.memory != nil && len(data.Results) > 0 {
-		last := data.Results[len(data.Results)-1]
-		if last.TabID > 0 {
-			result.SiteNote = s.memory.TakeSiteNote(last.Command, s.router.HostForTab(last.TabID), last.TabID)
-		}
-	}
-	return toolText(appendSiteNote(core.FormatBatchResults(data), result)), nil, nil
+	return toolText(appendLearning(core.FormatBatchResults(data), result)), nil, nil
 }
 
 // batchCleanupArgs is what batch_cleanup takes.

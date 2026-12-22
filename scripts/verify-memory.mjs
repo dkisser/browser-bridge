@@ -1,8 +1,19 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
-// Run from the repository root with Node 24 after bun run build:extension.
-// The isolated Chrome page runs the built content script. The test replaces
-// extension transport, not the CLI, control plane, DOM engine or learner.
+// Run from the repository root with Node 24 and a Go toolchain:
+//   node scripts/verify-memory.mjs
+//
+// It checks the memory behaviour ADR-0064 describes: a snapshot returns
+// observation and nothing else, memory reaches an agent only by pull, and a
+// read strategy can be executed directly — by recall id or by its stored
+// structural selector — without observing the page first.
+//
+// No browser is involved. This script plays the part of the extension over
+// the browser WebSocket: it answers each command with a synthetic page and
+// the observation the control plane needs, and it enforces the same recall
+// recheck the real extension does (same host, same path, same landmark
+// mask). Everything else — the CLI, the control plane, the store, the
+// learning path — is the real thing.
 
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
@@ -13,44 +24,126 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
-const dir = mkdtempSync(`${tmpdir()}/bb-test-`);
+const dir = mkdtempSync(`${tmpdir()}/bb-verify-`);
 const bin = `${dir}/bridge`;
-const ports = [];
-for (let i = 0; i < 4; i++) {
+
+// Three free ports: the inbound WebSocket the CLI talks to, the browser
+// WebSocket this script connects to as the extension, and the MCP port.
+const listeners = [];
+for (let i = 0; i < 3; i++) {
   const listener = createServer();
   await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
-  ports.push(listener);
+  listeners.push(listener);
 }
-const [inbound, browser, mcp, page] = ports.map(
-  (listener) => listener.address().port,
-);
-for (const listener of ports) listener.close();
+const [inbound, browser, mcp] = listeners.map((l) => l.address().port);
+for (const l of listeners) l.close();
+
 const env = {
   ...process.env,
   BB_HOME: dir,
   BRIDGE_WS_PORT: String(inbound),
   BRIDGE_LOCAL_PORT: String(browser),
   BRIDGE_MCP_PORT: String(mcp),
-  BRIDGE_MEMORY_API_KEY: '',
 };
-const host = `http://127.0.0.1:${browser}`;
-let daemon, chrome, socket, server;
+
+// The one page this script serves. The host is the loopback address the
+// page server runs on, so it is also the host the strategies are filed
+// under.
+const page = {
+  host: '127.0.0.1',
+  path: '/inbox',
+  landmarks: 'list,row',
+  document: 'doc-1',
+  view: 'view-1',
+};
+const pageURL = () => `http://127.0.0.1:${browser}${page.path}`;
+const ROW_TEXT = 'Sender 1\nSubject 1\n12:30\nStar';
+const ROW_HTML =
+  '<tr class="zA"><td>Sender 1</td><td data-thread-id="private-1">Subject 1</td></tr>';
+const TREE = '[e1] link "Inbox"\n[e2] button "Star"';
+const SELECTOR = 'tr:has([data-thread-id])';
+
+// A pull with no strategies reports them as a null list, not an empty one.
+const strategiesOf = (pull) => pull.strategies ?? [];
+
+// Every command the control plane dispatched, so the script can assert on
+// what the browser was actually asked to do.
+const dispatched = [];
+
+// fakeBrowser is the extension's half of the contract. The recall recheck
+// below is the one the real extension performs before it reads anything
+// (ADR-0055): same host, same path, same landmark mask. A strategy that
+// does not apply costs a refusal, and the refusal is never widened into a
+// whole-page read.
+function fakeBrowser(command, params) {
+  dispatched.push({ command, params });
+  if (params._recall === true) {
+    if (
+      !['snapshot', 'gettext', 'gethtml'].includes(command) ||
+      params.expected !== undefined ||
+      params._scope_host !== page.host ||
+      params._scope_path !== page.path ||
+      params._landmarks !== page.landmarks
+    ) {
+      return {
+        status: 'error',
+        error:
+          'Recalled strategy does not apply to this page. Observe the page again.',
+      };
+    }
+  }
+  const data = {
+    _memory: {
+      document: page.document,
+      view: page.view,
+      landmarks: page.landmarks,
+      url: pageURL(),
+      matched: true,
+    },
+  };
+  if (command === 'gettext') data.text = ROW_TEXT;
+  else if (command === 'gethtml') data.html = ROW_HTML;
+  else if (command === 'navigate') data.url = pageURL();
+  else if (command === 'snapshot') {
+    data.snapshot = TREE;
+    data.mode = 'tree';
+    data.title = 'Inbox';
+    data.url = pageURL();
+    data.documentId = page.document;
+    data.truncated = false;
+    data.nodes_total = 2;
+    data.nodes_emitted = 2;
+    data.tier = 1;
+  }
+  return { status: 'ok', data };
+}
+
+let daemon, socket;
 try {
-  await exec('go', [
-    '-C',
-    'apps/bridge-core',
-    'build',
-    '-o',
-    bin,
-    './cmd/bridge',
-  ]);
+  try {
+    await exec('go', [
+      '-C',
+      'apps/bridge-core',
+      'build',
+      '-o',
+      bin,
+      './cmd/bridge',
+    ]);
+  } catch (e) {
+    console.error('could not build the control plane:', e.message);
+    console.error(
+      'a Go toolchain is required: go -C apps/bridge-core build ./cmd/bridge',
+    );
+    process.exit(1);
+  }
   daemon = spawn(bin, ['serve'], {
     env,
     stdio: ['ignore', 'ignore', 'inherit'],
   });
+
   async function api(route, data) {
     const res = await fetch(
-      `${host}/api/${route}`,
+      `http://127.0.0.1:${browser}/api/${route}`,
       data
         ? {
             method: 'POST',
@@ -61,88 +154,45 @@ try {
     );
     return (await res.json()).data;
   }
-  for (let i = 0; i < 100; i++) {
-    if (daemon.exitCode !== null) throw Error('daemon exited');
+
+  let up = false;
+  for (let i = 0; i < 200; i++) {
+    if (daemon.exitCode !== null) {
+      console.error('the control plane exited before it came up');
+      process.exit(1);
+    }
     try {
       await api('status');
+      up = true;
       break;
     } catch {
       await sleep(50);
     }
   }
+  if (!up) {
+    console.error('the control plane did not answer on its port in time');
+    process.exit(1);
+  }
+
   const { code } = await api('pair/start', {});
   const { token } = await api('pair/confirm', { code });
   const { browserId } = await api('status');
+
+  // The extension side of the bridge: this script, not a browser.
   socket = new WebSocket(`ws://127.0.0.1:${browser}`, token);
-  const queue = [];
-  const requests = [];
-  let generation = 0;
-  let reloadBeforeTree = false;
-  server = createServer(async (req, res) => {
-    if (req.url === '/command') {
-      res.setHeader('cache-control', 'no-store');
-      res.end(JSON.stringify(queue.shift() ?? null));
-    } else if (req.url === '/done') {
-      let b = '';
-      for await (const x of req) b += x;
-      const { id, payload } = JSON.parse(b);
-      socket.send(JSON.stringify({ id, browserId, type: 'response', payload }));
-      res.end('ok');
-    } else if (req.url === '/content.js') {
-      res.setHeader('content-type', 'text/javascript');
-      res.end(readFileSync('apps/extension/dist/content.js'));
-    } else {
-      if (req.url !== '/') {
-        res.end();
-        return;
-      }
-      generation++;
-      res.setHeader('content-type', 'text/html; charset=utf-8');
-      res.end(
-        '<html><body><table>' +
-          Array.from(
-            { length: 30 },
-            (_, i) =>
-              '<tr class="zA" role="row"><td>Sender ' +
-              (i + generation) +
-              '</td><td data-thread-id="private-' +
-              i +
-              '">Subject ' +
-              (i + generation) +
-              '</td><td>12:30</td><td><button>Star</button></td></tr>',
-          ).join('') +
-          '</table>' +
-          `
-<script>
-window.chrome.runtime={onMessage:{addListener(fn){window.handle=fn}}}
-</script><script src="/content.js"></script><script>
-async function run(){
-const e=await (await fetch('/command')).json()
-if(e){
- if(e.action==='fresh'){location.reload();return}
- if(e.action==='change'){location.hash='sent'}
- else {
- const payload=await new Promise(resolve=>handle({type:'command',payload:e.payload},{},resolve))
- await fetch('/done',{method:'POST',body:JSON.stringify({id:e.id,payload})})
- }}
-setTimeout(run,12)
-}
-run()
-</script></body></html>`,
-      );
-    }
-  });
-  await new Promise((resolve) => server.listen(page, '127.0.0.1', resolve));
   socket.onmessage = (e) => {
     const msg = JSON.parse(e.data);
-    if (msg.type === 'command') {
-      requests.push(msg.payload.params);
-      if (reloadBeforeTree && msg.payload.params.filter === 'interactive') {
-        reloadBeforeTree = false;
-        queue.push({ action: 'fresh' });
-      }
-      queue.push(msg);
-    }
+    if (msg.type !== 'command') return;
+    const { command, params } = msg.payload ?? {};
+    const result = fakeBrowser(command, params ?? {});
+    socket.send(
+      JSON.stringify({
+        id: msg.id,
+        browserId,
+        type: 'response',
+        payload: result,
+      }),
+    );
   };
   if (socket.readyState !== 1)
     await new Promise((resolve) => (socket.onopen = resolve));
@@ -154,21 +204,7 @@ run()
       payload: { event: 'register', browserId },
     }),
   );
-  chrome = spawn(
-    process.env.CHROME_BIN ||
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    [
-      '--headless',
-      '--disable-background-networking',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-gpu',
-      `--user-data-dir=${dir}/Chrome`,
-      `http://127.0.0.1:${page}/#inbox`,
-    ],
-    { stdio: 'ignore' },
-  );
-  let chars = 0;
+
   const cli = async (args, fail = false, human = false) => {
     let result;
     try {
@@ -190,294 +226,236 @@ run()
       if (!fail) throw e;
       result = e;
     }
-    chars += Array.from(result.stdout).length;
     if (human) return result.stdout;
     const r = JSON.parse(result.stdout);
     assert.equal(r.status === 'error', fail);
     return r;
   };
-  const full = () =>
-    cli(['snapshot', '--filter', 'full', '--max-chars', '80000']);
-  const sel = 'tr:has([data-thread-id])';
-  const empty = await cli(['snapshot']);
-  assert.ok(empty.snapshot && !empty.recommendations);
-  assert.equal(requests.length, 2);
-  assert.ok(requests[0]._context);
-  assert.equal(requests[1].documentId, empty.documentId);
-  assert.equal(requests[1].filter, 'interactive');
-  console.log(
-    'PASS empty store: one CLI call, probe then document-bound interactive tree',
-  );
-  chars = 0;
-  const a = await full();
-  const baseline = chars;
-  const b = await cli(['snapshot', '--filter', 'full', '--selector', sel]);
+
+  // The service-side pull. It is the one that mints recall ids, because a
+  // recall id is a lease in the running daemon. The CLI cannot do it — it
+  // reads the store in its own process — so this asks the control plane
+  // directly, over the same WebSocket the CLI uses.
+  const pull = (host, url) =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${inbound}`);
+      const id = crypto.randomUUID();
+      const timer = setTimeout(() => {
+        ws.close();
+        reject(new Error('the pull timed out'));
+      }, 10000);
+      ws.onopen = () =>
+        ws.send(
+          JSON.stringify({
+            id,
+            type: 'command',
+            browserId,
+            timestamp: Date.now(),
+            timeoutMs: 10000,
+            payload: {
+              command: 'memory:search',
+              tabId: 1,
+              params: { host, url },
+            },
+          }),
+        );
+      ws.onmessage = (e) => {
+        const msg = JSON.parse(e.data);
+        if (msg.id !== id) return;
+        clearTimeout(timer);
+        ws.close();
+        const payload = msg.payload ?? {};
+        if (payload.status === 'error') {
+          reject(new Error(payload.message || payload.error || 'pull failed'));
+          return;
+        }
+        resolve(
+          typeof payload.data === 'string'
+            ? JSON.parse(payload.data)
+            : payload.data,
+        );
+      };
+      ws.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('could not reach the control plane'));
+      };
+    });
+
+  // 1. A snapshot returns observation and nothing else.
+  const shot = await cli(['snapshot']);
+  assert.ok(shot.snapshot && shot.documentId && shot.url);
+  const carried = [
+    'recommendations',
+    'siteNote',
+    'map',
+    'failures',
+    'procedures',
+    '_memory',
+  ].filter((key) => key in shot);
   assert.ok(
-    a.operationId &&
-      b.operationId &&
-      a.documentId === b.documentId &&
-      b.learningOpportunity,
+    carried.length === 0,
+    `a snapshot must carry observation and nothing else, but it still carries: ${carried.join(', ')}`,
   );
-  assert.ok(!JSON.stringify(b).includes('_memory'));
+  const snapshotCall = dispatched.at(-1);
+  assert.ok(snapshotCall.params.filter !== 'auto');
   console.log(
-    'PASS Chrome synthetic inbox / 30 rows / full chars',
-    a.snapshot.length,
-    'scoped chars',
-    b.snapshot.length,
-    'prompt',
-    b.learningOpportunity,
+    'PASS snapshot: observation only, no site knowledge, no auto filter',
   );
-  const fb = (id, ...rest) =>
-    cli(['memory', 'feedback', id, 'success', ...rest]);
-  const c = await fb(b.operationId, '--purpose', 'Read first conversation');
-  assert.equal(c.status, 'candidate');
-  console.log('PASS CLI discovery ->', c.status);
-  console.log(
-    'CLI stdout chars / full baseline',
-    baseline,
-    'discovery including full, scoped and feedback',
-    chars,
-  );
-  chars = 0;
-  queue.push({ action: 'fresh' });
-  for (let attempt = 0; attempt < 100 && generation < 2; attempt++)
-    await sleep(30);
-  assert.equal(generation, 2);
-  const next = await cli(['snapshot']);
-  assert.notEqual(next.documentId, a.documentId);
-  assert.ok(next.snapshot && next.recommendations[0].status === 'candidate');
-  const r = next.recommendations[0].recallId;
-  assert.ok(r);
-  const read = await cli(['snapshot', '--recall-id', r]);
-  for (const field of ['Sender 2', 'Subject 2', '12:30', 'Star']) {
-    assert.ok(read.snapshot.includes(field), field);
-  }
-  assert.ok(!read.snapshot.includes('Subject 3'));
-  const f = await fb(read.operationId);
-  assert.equal(f.status, 'verified');
-  console.log(
-    'PASS new document with reordered inbox / sender + subject + time + star match /',
-    f.status,
-  );
-  console.log(
-    'CLI stdout chars / repeat including interactive, scoped recall and feedback',
-    chars,
-  );
-  for (const args of [['snapshot'], ['snapshot', '--filter', 'auto']]) {
-    const before = requests.length;
-    const context = await cli(args);
-    assert.equal(requests.length, before + 1);
-    assert.equal(context.mode, 'context');
-    assert.ok(
-      !('snapshot' in context) &&
-        !('_memory' in context) &&
-        context.documentId === next.documentId,
-    );
-    assert.equal(context.recommendations[0].status, 'verified');
-    assert.ok(context.recommendations[0].recallId);
-    console.log(
-      'PASS verified auto: one extension request, interactive vs context JSON chars',
-      JSON.stringify(next).length,
-      JSON.stringify(context).length,
+
+  // 2. A scoped read is eligible, and the report creates a candidate.
+  const read = await cli(['gettext', SELECTOR]);
+  assert.equal(read.text, ROW_TEXT);
+  if (!read.operationId) {
+    throw new Error(
+      'the read result carries no operation_id, so the learning plumbing is not ' +
+        'reaching the client — every step after this one depends on it',
     );
   }
-  const forced = await cli(['snapshot', '--filter', 'interactive']);
-  assert.equal(forced.snapshot, next.snapshot);
-  assert.ok((await full()).snapshot.includes('Subject 2'));
-  assert.ok((await cli(['snapshot', '--selector', sel])).snapshot);
-  console.log('PASS forced interactive, full and scoped reads return trees');
-  const search = await cli(['memory', 'search', '127.0.0.1', 'first']);
-  const duplicate = await cli([
-    'snapshot',
-    '--recall-id',
-    search.recommendations[0].recallId,
+  assert.equal(read.learningEligibility, 'candidate');
+  assert.equal(read.learningReason, 'structural_css');
+  const fb = await cli([
+    'memory',
+    'feedback',
+    read.operationId,
+    'success',
+    '--purpose',
+    'Read the first row',
   ]);
-  assert.equal((await fb(duplicate.operationId)).counted, false);
-  console.log('PASS second recall ID in same document: no duplicate credit');
-  for (const cmd of ['gettext', 'gethtml']) {
-    const data = await cli([cmd, sel]);
-    assert.ok(data.operationId);
-    await fb(data.operationId, '--purpose', `Read first ${cmd}`);
-    const hits = await cli(['memory', 'search', '127.0.0.1', cmd]);
-    const second = await cli([
-      cmd,
-      '--recall-id',
-      hits.recommendations[0].recallId,
-    ]);
-    assert.equal(second[cmd.slice(3)], data[cmd.slice(3)]);
-    console.log('PASS', cmd, 'replayed content matches');
+  assert.equal(fb.status, 'candidate');
+  assert.equal(fb.counted, true);
+  console.log(
+    'PASS scoped read -> operation id -> explicit success -> candidate',
+  );
+
+  // 3. The pull: strategies for a host, narrowed to one page view, with
+  //    the conditions labelled unverified.
+  const shown = await cli(['memory', 'show', page.host, pageURL()]);
+  assert.equal(shown.pull.matched, true);
+  assert.equal(shown.pull.view, page.path);
+  assert.equal(strategiesOf(shown.pull).length, 1);
+  const strategy = strategiesOf(shown.pull)[0];
+  assert.equal(strategy.purpose, 'Read the first row');
+  assert.equal(strategy.command, 'gettext');
+  assert.equal(strategy.selector, SELECTOR);
+  assert.equal(strategy.status, 'candidate');
+  assert.equal(strategy.conditionsVerified, false);
+  assert.equal(strategy.landmarks, page.landmarks);
+  assert.equal(strategy.recallId, undefined);
+  const rendered = await cli(
+    ['memory', 'show', page.host, pageURL()],
+    false,
+    true,
+  );
+  assert.match(rendered, /learned read strategies/);
+  assert.match(rendered, /conditions are unverified/);
+  assert.match(rendered, /conditions \(unverified\)/);
+  assert.match(rendered, /Read the first row/);
+  assert.ok(!rendered.includes('recall_id'));
+  console.log(
+    'PASS pull: one page view, conditions unverified, no recall id on the CLI',
+  );
+
+  // 4. A pull without a url returns every strategy, labelled as matched to
+  //    no page; a pull for a page nothing is scoped to says so.
+  const all = await cli(['memory', 'show', page.host]);
+  assert.equal(all.pull.matched, false);
+  assert.equal(strategiesOf(all.pull).length, 1);
+  const elsewhere = await cli([
+    'memory',
+    'show',
+    page.host,
+    `http://127.0.0.1:${browser}/sent`,
+  ]);
+  assert.equal(strategiesOf(elsewhere.pull).length, 0);
+  assert.match(elsewhere.pull.note, /no strategy is scoped to this page/);
+  console.log('PASS pull without a url: every strategy, matched to no page');
+
+  // 5. The service-side pull mints a recall id for the same page view.
+  const live = await pull(page.host, pageURL());
+  assert.equal(live.matched, true);
+  assert.equal(strategiesOf(live).length, 1);
+  const recallId = strategiesOf(live)[0].recallId;
+  assert.ok(recallId);
+  assert.equal(live.strategies[0].conditionsVerified, false);
+  console.log(
+    'PASS service pull: a recall id for the page view, conditions unverified',
+  );
+
+  // 6. The strategy executes directly, without observing first, and the
+  //    recheck rides along with it.
+  const executed = await cli(['gettext', '--recall-id', recallId]);
+  assert.equal(executed.text, ROW_TEXT);
+  assert.equal(executed.learningEligibility, 'recall_only');
+  const call = dispatched.at(-1);
+  assert.equal(call.params._recall, true);
+  assert.equal(call.params.selector, SELECTOR);
+  assert.equal(call.params._scope_host, page.host);
+  assert.equal(call.params._scope_path, page.path);
+  assert.equal(call.params._landmarks, page.landmarks);
+  console.log(
+    'PASS recall execution: scoped read, host/path/landmark recheck attached',
+  );
+
+  // 7. The adoption is reported and the strategy becomes verified.
+  const adopted = await cli([
+    'memory',
+    'feedback',
+    executed.operationId,
+    'success',
+  ]);
+  assert.equal(adopted.status, 'verified');
+  assert.equal(adopted.counted, true);
+  const after = await cli(['memory', 'show', page.host, pageURL()]);
+  assert.equal(strategiesOf(after.pull)[0].status, 'verified');
+  console.log('PASS adoption: an explicit success over a recall verifies it');
+
+  // 8. A strategy that does not match is refused, never widened.
+  const saved = page.landmarks;
+  page.landmarks = 'list';
+  const refused = await cli(['gettext', '--recall-id', recallId], true);
+  assert.ok(!refused.text);
+  assert.match(refused.message, /does not apply to this page/);
+  const refusedCall = dispatched.at(-1);
+  assert.equal(refusedCall.params.selector, SELECTOR);
+  assert.ok(!('snapshot' in refusedCall.params));
+  page.landmarks = saved;
+  console.log(
+    'PASS mismatch: the read is refused and stays scoped to its selector',
+  );
+
+  // 9. A landing carries the pointer, and only the pointer.
+  const landing = await cli(['navigate', pageURL()], false, true);
+  assert.match(landing, /learned read strategies/);
+  assert.match(landing, /pull them with/);
+  assert.ok(!landing.includes('Read the first row'));
+  console.log('PASS landing: one pointer line, never the knowledge itself');
+
+  // 10. The store holds no page text.
+  const card = readFileSync(`${dir}/data/cards/${page.host}.json`, 'utf8');
+  for (const secret of ['Subject 1', 'private-1', 'Sender 1']) {
+    assert.ok(!card.includes(secret), `the store leaked ${secret}`);
   }
-  assert.match(await cli(['snapshot'], false, true), /operationId: op_/);
-  const denied = await cli(['snapshot', '--recall-id', 'r_unknown'], true);
-  assert.ok(!denied.snapshot && denied.message.includes('stale recall'));
-  const mismatch = await cli(['gettext', '--recall-id', r], true);
-  assert.ok(!mismatch.text);
-  console.log('PASS unknown ID and wrong command rejected before dispatch');
-  queue.push({ action: 'change' });
-  const stale = await cli(['snapshot', '--recall-id', r], true);
-  assert.match(stale.message, /Stale recall view/);
-  assert.ok(stale.operationId && !stale.snapshot);
-  console.log(
-    'PASS same-document inbox -> sent: rejected; failure includes operationId',
-  );
-  const changed = await cli(['snapshot']);
-  assert.ok(changed.snapshot && !changed.recommendations);
-  console.log('PASS same host, different route: auto returns a tree');
-  reloadBeforeTree = true;
-  const moved = await cli(['snapshot'], true);
-  assert.match(moved.message, /stale documentId/);
-  assert.ok(!moved.snapshot && generation === 3);
-  console.log(
-    'PASS navigation between probe and fallback: stale document rejected',
-  );
+  console.log('PASS store: no page text, no row id, no subject on disk');
 
-  // Admission rules, explicit eligibility and feedback error taxonomy
-  // (ADR-0062, ADR-0063) on the same synthetic inbox task. Only safe reason
-  // codes are aggregated — never selectors, purposes or page text.
-  const metrics = {
-    tasks: 0,
-    correct: 0,
-    submissions: 0,
-    candidates: 0,
-    rejections: {},
-  };
-  const checkTask = (ok) => {
-    metrics.tasks++;
-    if (ok) metrics.correct++;
-  };
-  const submit = async (id, expectError, ...rest) => {
-    metrics.submissions++;
-    const r = await cli(
-      ['memory', 'feedback', id, 'success', ...rest],
-      expectError,
-    );
-    if (r.status === 'candidate') metrics.candidates++;
-    if (r.status === 'error') {
-      const key = r.reason ? `${r.error}/${r.reason}` : r.error;
-      metrics.rejections[key] = (metrics.rejections[key] || 0) + 1;
-    }
-    return r;
-  };
-
-  const fullRead = await cli(['snapshot', '--filter', 'full']);
-  checkTask(
-    fullRead.learningEligibility === 'none' &&
-      fullRead.learningReason === 'whole_page',
-  );
-  assert.equal(
-    (await submit(fullRead.operationId, true, '--purpose', 'Read first row'))
-      .error,
-    'read_not_learnable',
-  );
-
-  // Same row, two selectors: class and standard ARIA role, with no prompt.
-  const byClass = await cli(['gethtml', 'tr.zA']);
-  const byRole = await cli(['gethtml', 'tr[role="row"]']);
-  checkTask(
-    byClass.html === byRole.html &&
-      /Subject \d+/.test(byRole.html) &&
-      byRole.html.includes('Star'),
-  );
-  assert.equal(byClass.learningEligibility, 'candidate');
-  assert.equal(byRole.learningEligibility, 'candidate');
-  assert.equal(byRole.learningOpportunity, undefined);
-
-  // Non-allowlisted attribute value is refused with a distinct reason.
-  const byValue = await cli(['gethtml', 'td[data-thread-id="private-0"]']);
-  checkTask(
-    byValue.learningEligibility === 'none' &&
-      byValue.learningReason === 'attribute_value',
-  );
-  assert.equal(
-    (await submit(byValue.operationId, true, '--purpose', 'Read first row'))
-      .reason,
-    'attribute_value',
-  );
-
-  // Unknown operation is distinct from eligibility and purpose errors.
-  assert.equal(
-    (await submit('op_expired', true, '--purpose', 'Read first row')).error,
-    'unknown_operation',
-  );
-
-  // Missing/invalid purpose -> retry the SAME operationId with punctuation + digits.
-  assert.equal(
-    (await submit(byRole.operationId, true)).error,
-    'purpose_required',
-  );
-  assert.equal(
-    (
-      await submit(
-        byRole.operationId,
-        true,
-        '--purpose',
-        'Read alice@example.com',
-      )
-    ).reason,
-    'disallowed_characters',
-  );
-  assert.equal(
-    (await submit(byRole.operationId, true, '--purpose', 'Read thread 18f2a9c'))
-      .reason,
-    'identifier_like',
-  );
-  assert.equal(
-    (
-      await submit(
-        byRole.operationId,
-        false,
-        '--purpose',
-        "Read the first email's subject.",
-      )
-    ).status,
-    'candidate',
-  );
-  assert.equal(
-    (await submit(byClass.operationId, false, '--purpose', '读取前 3 封邮件。'))
-      .status,
-    'candidate',
-  );
-
-  assert.ok(metrics.tasks >= 3 && metrics.correct === metrics.tasks);
-  console.log(
-    'PASS eligibility, role/purpose admission, distinct error codes and same-ID retry',
-  );
-  console.log(
-    'Synthetic retest metrics:',
-    JSON.stringify({
-      taskCorrectness: `${metrics.correct}/${metrics.tasks}`,
-      submissionAttempts: metrics.submissions,
-      candidateCreationSuccessRate: `${metrics.candidates}/${metrics.submissions}`,
-      rejectionReasons: metrics.rejections,
-    }),
-  );
-
-  const card = readFileSync(`${dir}/data/cards/127.0.0.1.json`, 'utf8');
-  assert.ok(
-    !['Sender 2', 'Subject 2', 'private-', next.documentId, '#inbox'].some(
-      (v) => card.includes(v),
-    ),
-  );
-  const offline = await cli(['memory', 'show', '127.0.0.1'], false, true);
-  assert.ok(offline.includes('Read first conversation'));
-  const trace = readFileSync(`${dir}/data/stream.jsonl`, 'utf8');
-  for (const event of [
-    'knowledge_shown',
-    'knowledge_adopted',
-    'knowledge_feedback',
-  ])
-    assert.ok(trace.includes(event));
-  console.log(
-    'PASS offline card and recommendation, adoption and validation traces',
-  );
-  console.log(
-    'PASS persisted card excludes fixture content, raw thread IDs, route and document IDs',
-  );
+  // 11. The host is listed, and forgetting it works.
+  const listed = await cli(['memory', 'list']);
+  assert.ok(listed.some((row) => row.host === page.host));
+  assert.equal(listed[0].strategies, 1);
+  const removed = await cli(['memory', 'rm', page.host]);
+  assert.equal(removed.removed, true);
+  const gone = await cli(['memory', 'show', page.host]);
+  assert.equal(strategiesOf(gone.pull).length, 0);
+  assert.match(gone.pull.note, /no strategies have been learned/);
+  console.log('PASS list and rm: the host is listed, then forgotten');
+} catch (err) {
+  // One line, no stack: this script is a check, and its output is read by a
+  // human deciding what to fix next.
+  const message = String(err?.message ?? err).split('\n')[0];
+  console.error('FAIL', message);
+  process.exitCode = 1;
 } finally {
   socket?.close();
-  server?.close();
-  server?.closeAllConnections();
-  for (const child of [chrome, daemon]) child?.kill();
-  await sleep(600);
+  daemon?.kill();
+  await sleep(300);
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 }

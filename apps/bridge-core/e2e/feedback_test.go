@@ -17,7 +17,6 @@ import (
 // distinct error codes + hints in StructuredContent, retry with the same
 // operation_id after a purpose failure, and explicit read eligibility.
 func TestFeedbackErrorContractMCP(t *testing.T) {
-	t.Setenv("BRIDGE_MEMORY_API_KEY", "")
 	startApp(t, nil)
 	fx := pairAndConnect(t)
 	ctx := t.Context()

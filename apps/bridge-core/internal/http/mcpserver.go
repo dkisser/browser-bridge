@@ -37,11 +37,6 @@ type CommandRouter interface {
 	// on context cancel / timeout so a flaky extension does not pin the
 	// channelSender in inboundByID after the call has already returned.
 	RemoveRoute(id string)
-	// HostForTab reports the site a tab is known to be on, or "" if no landing
-	// has named one. The control plane owns that answer; the MCP layer asks for
-	// it when taking a site card, so the learning store is never the second
-	// place in the process that tracks browser state.
-	HostForTab(tabID int) string
 }
 
 // BrowserLister is the slice of core.Registry the tools call.
@@ -74,11 +69,11 @@ type MemoryReader interface {
 	// GuidePath is where that guide lives, so the answer can carry the pointer
 	// the landing paths announce (ADR-0034).
 	GuidePath(host string) string
-	// LastPageDigest returns the newest page recorded for a host and when it
-	// was seen, so a pull can resolve a card's site map offline. A nil digest
-	// means there is nothing to resolve against, which is reported rather than
-	// papered over (ADR-0026).
-	LastPageDigest(host string) (*memory.PageDigest, int64, error)
+	// Pull is the pull (ADR-0064): the host's read strategies for one Page
+	// View, each with the recall id that executes it. The url is the one the
+	// agent observed — the url a snapshot reports — and without it the pull
+	// returns every strategy for the host, labelled as matched to no page.
+	Pull(host, url string) (memory.PullResult, error)
 }
 
 type MCPOptions struct {
@@ -89,16 +84,15 @@ type MCPOptions struct {
 	DefaultTimeout time.Duration
 	Version        string
 	Logger         *log.Logger
-	// Memory is the optional self-learning collaborator (ADRs 0018-0019). The
-	// MCP server does not record anything itself — the router does that, so
-	// CLI traffic is covered too — but it is the adapter that renders the text
-	// an agent reads, so it is the adapter that appends the card.
-	Memory core.MemoryHook
 	// Memories is the store's read half, which memory_show and memory_list
-	// call (ADR-0039). Separate from Memory on purpose: the hook is what the
-	// router hands every command, and the reader is only ever asked for a
-	// card. Both are nil when self-learning is disabled, and the tools say so
-	// rather than failing.
+	// call (ADR-0039). It is the only way the MCP layer reaches the store:
+	// the MCP server does not record anything itself — the router does that,
+	// so CLI traffic is covered too — and ADR-0064 took away the one thing
+	// it used to be asked for, which was appending a card to a result. It
+	// pulls now, or it says nothing.
+	//
+	// It is nil when self-learning is disabled, and the tools say so rather
+	// than failing.
 	Memories MemoryReader
 	// DataDir is the persistent-data directory ($BB_HOME/data). The batch
 	// tools need it: a batch result too large to return is written there,
@@ -120,7 +114,6 @@ type MCPServer struct {
 	defaultTimeout time.Duration
 	version        string
 	logger         *log.Logger
-	memory         core.MemoryHook
 	memories       MemoryReader
 	// dataDir is the persistent-data directory, where the batch result
 	// files live. It is the same directory the router writes them to.
@@ -148,7 +141,6 @@ func NewMCP(opts MCPOptions) *MCPServer {
 		defaultTimeout: opts.DefaultTimeout,
 		version:        semverVersion(opts.Version),
 		logger:         opts.Logger,
-		memory:         opts.Memory,
 		memories:       opts.Memories,
 		dataDir:        opts.DataDir,
 	}

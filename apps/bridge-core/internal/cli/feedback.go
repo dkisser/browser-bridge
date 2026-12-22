@@ -19,13 +19,46 @@ func onlineMemoryCommands(g *globals) []*cobra.Command {
 		return dispatch(cmd, g, "memory:feedback", map[string]any{"operationId": args[0], "outcome": args[1], "purpose": purpose})
 	}}
 	feedback.Flags().StringVar(&purpose, "purpose", "", purposeGuidance)
-	search := &cobra.Command{Use: "search <host> [query]", Short: "Search site knowledge online. Specify --tab after observing it to get recall IDs.", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
-		params := map[string]any{"host": args[0]}
-		if len(args) > 1 {
-			params["query"] = args[1]
-		}
-		return dispatch(cmd, g, "memory:search", params)
-	}}
+	// The pull through the running service, which is the only half that
+	// can mint a recall id (ADR-0064): a recall id is a lease in the
+	// daemon's own process and this process is not it.
+	//
+	// The key is the same one memory_show takes — the host and the url
+	// the agent observed — and not a tab: a strategy is scoped to a Page
+	// View, not to a browser handle. The url is optional; without it
+	// every strategy for the host comes back, labelled as matched to no
+	// page.
+	search := &cobra.Command{
+		Use:   "search <host> [url] [query]",
+		Short: "Pull the host's learned read strategies through the running service",
+		Long: "Pull the read strategies the control plane has learned for one host, through\n" +
+			"the running service.\n\n" +
+			"Unlike `bridge memory show`, which reads the store in this process, this\n" +
+			"command goes through the daemon and can therefore hand back a recall id — the\n" +
+			"lease that executes a strategy on the page it was learned from.\n\n" +
+			"The url is the one you observed, and it narrows the pull to the page view you\n" +
+			"are on. Without it every strategy for the host is returned, labelled as matched\n" +
+			"to no page. The conditions each strategy lists are UNVERIFIED.",
+		Args: cobra.RangeArgs(1, 3),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			params := map[string]any{"host": args[0]}
+			if len(args) > 1 {
+				// The url and the query are both optional, and one
+				// argument can be either. A url is recognisable — it
+				// has a scheme, or it starts with a slash — and a query
+				// is neither (ADR-0064).
+				if looksLikeURL(args[1]) {
+					params["url"] = args[1]
+					if len(args) > 2 {
+						params["query"] = args[2]
+					}
+				} else {
+					params["query"] = args[1]
+				}
+			}
+			return dispatch(cmd, g, "memory:search", params)
+		},
+	}
 	return []*cobra.Command{feedback, search}
 }
 
@@ -65,6 +98,16 @@ func showLearning(cmd *cobra.Command, info *core.LearningInfo) {
 		return
 	}
 	w := cmd.OutOrStdout()
+	if info.Memory != nil {
+		// The landing's memory pointer: this host has learned read strategies,
+		// and here is how to pull them. It never carries the strategies
+		// themselves (ADR-0064).
+		fmt.Fprintf(w, "memory: %s has %d learned read strategies — pull them with %s. The conditions they list are unverified until they match the page.\n",
+			info.Memory.Host, info.Memory.Strategies, info.Memory.Pull)
+		if info.Memory.Guide {
+			fmt.Fprintf(w, "memory: %s also has a human-written site guide; the pull returns it.\n", info.Memory.Host)
+		}
+	}
 	if info.OperationID != "" {
 		fmt.Fprintln(w, "operationId:", info.OperationID)
 	}
@@ -73,12 +116,5 @@ func showLearning(cmd *cobra.Command, info *core.LearningInfo) {
 	}
 	if info.Opportunity != "" {
 		fmt.Fprintln(w, "learningOpportunity:", info.Opportunity)
-	}
-	for _, r := range info.Recommendations {
-		fmt.Fprintf(w, "[%s] %s (%s)", r.Status, r.Purpose, r.Selector)
-		if r.ID != "" {
-			fmt.Fprintf(w, "  %s --recall-id %s", r.Command, r.ID)
-		}
-		fmt.Fprintln(w)
 	}
 }

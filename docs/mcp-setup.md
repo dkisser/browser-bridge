@@ -2,7 +2,7 @@
 
 Browser Bridge exposes an MCP server over Streamable HTTP so agents can control browsers directly.
 
-**This is one of two equivalent interfaces.** Agents that can run a shell and load the browser-bridge skill (Claude Code, Kimi Code, and similar) are better served by the `bridge` CLI, the primary documented path; this MCP server exists for clients without that ability (Claude Desktop, Cursor). MCP callers do get one extra: learned site cards are injected into `navigate`/`snapshot` results automatically, where CLI callers pull them with `bridge memory show <host>` (ADR-0027).
+**This is one of two equivalent interfaces.** Agents that can run a shell and load the browser-bridge skill (Claude Code, Kimi Code, and similar) are better served by the `bridge` CLI, the primary documented path; this MCP server exists for clients without that ability (Claude Desktop, Cursor). Both interfaces reach the same learned memory, and both reach it by pulling it: `memory_show` here, `bridge memory show <host> [url]` on the CLI (ADR-0064).
 
 ## Start the server
 
@@ -78,21 +78,21 @@ tab-scoped tool below requires `tab_id: number` — use the ids reported by
 | `hover` | Hover over an element | `selector: string`, `tab_id: number`, `timeout_ms?: number` |
 | `get_text` | Get the text content of an element | `selector: string`, `tab_id: number`, `timeout_ms?: number` |
 | `get_html` | Get the raw inner HTML of an element | `selector: string`, `tab_id: number`, `timeout_ms?: number` |
-| `snapshot` | Default auto returns verified recommendations with page context or an interactive tree. Force interactive for refs and full for text runs | `selector?: string`, `filter?: auto\|interactive\|full`, `max_chars?: number`, `tab_id: number`, `timeout_ms?: number` |
+| `snapshot` | A compact, budgeted view of the page: the interactive tree by default, the text runs and structure with `filter="full"`. Returns observation only | `selector?: string`, `filter?: interactive\|full`, `max_chars?: number`, `tab_id: number`, `timeout_ms?: number` |
 | `screenshot` | Capture a PNG screenshot of a tab (returns image content) | `tab_id: number`, `timeout_ms?: number` |
 | `pageinfo` | Get title, URL, and active status of a specific tab | `tab_id: number`, `timeout_ms?: number` |
 | `wait_element` | Wait for an element to appear | `selector: string`, `tab_id: number`, `timeout_ms?: number` |
 | `wait_navigation` | Wait for page navigation to complete | `tab_id: number`, `timeout_ms?: number` |
-| `memory_list` | List every host with a learned site card (read-only; does not touch the browser) | — |
+| `memory_list` | List every host with a learned read strategy (read-only; does not touch the browser) | — |
 | `memory_feedback` | Report an observed outcome | `operation_id`, `outcome` (`success\|invalid\|not_applicable\|unknown`), optional generic `purpose` |
-| `memory_search` | Find site strategies | `host`, optional `tab_id` and `query` |
-| `memory_show` | Show what was learned about one host: the site card resolved against the last page recorded, then any human-written site guide | `host: string`, `raw?: boolean` |
+| `memory_search` | Pull the host's read strategies, narrowed by a query; the only one that returns a `recall_id` | `host: string`, `url?: string`, `query?: string` |
+| `memory_show` | Pull the read strategies learned for one host, then any human-written site guide. The `url` narrows the pull to one page view | `host: string`, `url?: string`, `raw?: boolean` |
 | `batch` | Run several commands in one round trip, in order, under one budget | `commands: array` (each `command: string`, `tab_id?: number`, `params?: object`), `timeout_ms?: number` |
 | `batch_cleanup` | List or delete the batch result files on disk (read-only unless asked to delete; does not touch the browser) | `batch_id?: string`, `all?: boolean` |
 
-Every browser-control tool above accepts an optional `timeout_ms` argument. The memory tools run in the control plane. Use `memory_search` with a host and an observed tab to request live read strategies. A recommendation without a Recall ID is advice only.
+Every browser-control tool above accepts an optional `timeout_ms` argument. The memory tools run in the control plane and take neither `tab_id` nor `timeout_ms`: they read the store, not the browser. `memory_search` needs the running service and is the only one of them that hands back a `recall_id`. A strategy without one is a hypothesis, not an instruction.
 
-For a single `snapshot`, `get_text` or `get_html`, pass `recall_id` in place of the selector and filter. Preserve the tab ID. Every single read also reports `learning_eligibility` (`candidate`, `recall_only` or `none`) with a safe `learning_reason`; `candidate` can be saved as a new strategy, while `recall_only` only reports feedback on an existing recall. Admitted selectors are compound structural CSS: classes, and equality tests against the standard WAI-ARIA `role` values such as `tr[role="row"]`; the attribute-presence form (`[id]`, `[data-thread-id]`) and other attribute values are rejected.
+For a single `snapshot`, `get_text` or `get_html`, pass `recall_id` in place of the selector and filter. Preserve the tab ID. A recalled read does not need a prior observation: the extension checks the strategy's host, path and landmark mask against the page in hand and refuses the read on a mismatch, rather than widening it to the whole page. Every single read also reports `learning_eligibility` (`candidate`, `recall_only` or `none`) with a safe `learning_reason`; `candidate` can be saved as a new strategy, while `recall_only` only reports feedback on an existing recall. Admitted selectors are compound structural CSS: classes, and equality tests against the standard WAI-ARIA `role` values such as `tr[role="row"]`; the attribute-presence form (`[id]`, `[data-thread-id]`) and other attribute values are rejected.
 
 Feedback uses the returned `operation_id` and an outcome of `success`, `invalid`, `not_applicable` or `unknown`. A new strategy requires a generic `purpose` of 1–64 characters (letters including Chinese, digits, spaces and ordinary sentence punctuation; no page text, names, accounts, URLs, IDs or markup). Failures carry a stable error code (`unknown_operation`, `read_not_learnable`, `purpose_required`, `invalid_purpose`) plus `reason` and `hint` in `StructuredContent`; a purpose error can be retried with the same `operation_id`. Keep private values out of feedback. A failed read alone cannot establish invalidity.
 
@@ -104,17 +104,21 @@ commands fit in one batch.
 
 `memory_list` answers with `{"hosts": [...], "unreadable": [...], "truncated"?:
 {"dropped": N}}` — an object rather than a bare array, because it has to be able
-to name the card files that exist and do not parse without making its own output
+to name the store files that exist and do not parse without making its own output
 unparseable. `unreadable` is always present and empty when there is nothing to
 report; `truncated` is absent unless the listing hit its 50-row cap.
 
 `memory_show` is the pull path — call it when you land on a known host, and
 always before writing or rehearsing a routine, where no landing has happened yet
-and so nothing has been injected. The refs it prints were resolved offline
-against a *recorded* page, not the page in the browser now; the entry count it
-prints describes the card and notes that the rendering is token-capped, so the
-lines shown may be fewer than the count. A `no card for <host>` answer is normal.
+and so nothing has pointed at anything. The `url` is the one you observed — the
+url a snapshot reports — and it narrows the pull to one page view (host plus
+path, query and fragment dropped); without it every strategy for the host comes
+back, labelled as matched to no page. The conditions each strategy lists are
+**unverified**: a pull reads the store and checks nothing against a page, so a
+strategy is a hypothesis until it matches. A `no strategies for <host>` answer
+is normal.
 
-The CLI equivalents are `bridge memory list` and `bridge memory show <host>
---resolve` — the flag is not optional, because without it the CLI renders the
-card with no resolver and drops the site map entirely.
+The CLI equivalents are `bridge memory list`, `bridge memory show <host>
+[url]` and `bridge memory search <host> [url] [query]`. The CLI reads the store
+files directly, so `bridge memory show` works with the service stopped; the
+search and the feedback calls need the running service.

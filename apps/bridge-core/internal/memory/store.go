@@ -263,20 +263,6 @@ func (s *Store) update(host string, edit func(*SiteCard, bool) bool) (*SiteCard,
 	return card, nil
 }
 
-// A compression request can outlive its source revision or even the card.
-func (s *Store) cacheCompression(source *SiteCard, text string) error {
-	s.editMu.Lock()
-	defer s.editMu.Unlock()
-	card, err := s.Read(source.Host)
-	if err != nil || card == nil || card.Revision != source.Revision || card.CreatedAtMs != source.CreatedAtMs {
-		return err
-	}
-	card.Compressed = truncate(text, 2000)
-	card.CompressedAtMs = nowMs()
-	card.CompressedRev = card.Revision
-	return s.put(card)
-}
-
 func (s *Store) put(card *SiteCard) error {
 	if card == nil || card.Host == "" {
 		return fmt.Errorf("memory: put card: missing host")
@@ -380,14 +366,6 @@ func (s *Store) Hosts() []string {
 	}
 	sort.Strings(cached)
 	return cached
-}
-
-// Staleness returns the card_stale observations for a host, newest first. They
-// are kept out of Revisions because they are not changes: a card_stale record
-// says a revision stopped matching the page, and numbering it as a new
-// revision is what made the history show two contents under one number.
-func (s *Stream) Staleness(host string, limit int) ([]CardRevision, error) {
-	return s.revisionsOfKinds(host, limit, KindCardStale)
 }
 
 // Revisions returns the card_revision records for a host, newest first, read

@@ -163,7 +163,7 @@ var toolInputSchemas = domSchemas(map[string]*jsonschema.Schema{
 		[]string{"tab_id"},
 		map[string]*jsonschema.Schema{
 			"selector":   selectorProperty,
-			"filter":     {Type: "string", Enum: []any{"auto", "interactive", "full"}},
+			"filter":     {Type: "string", Enum: []any{"interactive", "full"}},
 			"max_chars":  {Type: "integer", Minimum: float64Ptr(100), Maximum: float64Ptr(100000)},
 			"tab_id":     tabIDProperty,
 			"timeout_ms": timeoutMSProperty,
@@ -187,10 +187,11 @@ var toolInputSchemas = domSchemas(map[string]*jsonschema.Schema{
 	// pass through the extension's policy gate (ADR-0006).
 	"memory_list": objectSchema(nil, nil, map[string]*jsonschema.Schema{}),
 	"memory_show": objectSchema(
-		[]string{"host", "raw"},
+		[]string{"host", "url", "raw"},
 		[]string{"host"},
 		map[string]*jsonschema.Schema{
 			"host": {Type: "string", MinLength: intPtr(1)},
+			"url":  {Type: "string", Description: "The url you observed — the url a snapshot reports. It narrows the pull to one page view; omit it for every strategy the host has."},
 			"raw":  {Type: "boolean"},
 		},
 	),
@@ -263,7 +264,11 @@ func domSchemas(tools map[string]*jsonschema.Schema) map[string]*jsonschema.Sche
 			Description: "Generic purpose for a new strategy (1-64 letters including Chinese, digits, spaces and ordinary punctuation; no page text, names, accounts, URLs, IDs or markup)",
 		},
 	})
-	tools["memory_search"] = objectSchema([]string{"host", "query", "tab_id"}, []string{"host"}, map[string]*jsonschema.Schema{"host": {Type: "string"}, "query": {Type: "string"}, "tab_id": tabIDProperty})
+	tools["memory_search"] = objectSchema([]string{"host", "url", "query"}, []string{"host"}, map[string]*jsonschema.Schema{
+		"host":  {Type: "string"},
+		"url":   {Type: "string", Description: "The url you observed — the url a snapshot reports."},
+		"query": {Type: "string"},
+	})
 	for _, name := range []string{"snapshot", "get_html", "get_text"} {
 		s := tools[name]
 		s.Required = []string{"tab_id"}
