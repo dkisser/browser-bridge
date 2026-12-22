@@ -1,0 +1,503 @@
+$ bun run lint && bun run check:license && bun run type-check && bun run test
+$ biome check . && ! gofmt -l apps/bridge-core | grep . && go -C apps/bridge-core vet ./... && cd apps/bridge-core && golangci-lint run
+Checked 124 files in 45ms. No fixes applied.
+0 issues.
+$ bun scripts/check-license-headers.ts
+license headers: 197/197 files carry the notice.
+$ tsc --noEmit
+$ bun test && go -C apps/bridge-core test -race -count=1 -tags bench ./...
+bun test v1.3.14 (0d9b296a)
+
+scripts/service-status.test.ts:
+(pass) runningStatusLine > reports the running service [0.18ms]
+(pass) runningStatusLine > does not read "not running now" as running [0.02ms]
+(pass) runningStatusLine > reports a stopped and disabled service as not running [0.01ms]
+(pass) runningStatusLine > trusts a non-zero exit even when the text says running
+(pass) runningStatusLine > handles empty output
+(pass) stoppedStatus > is true for a stopped service whose launchd agent is enabled [0.01ms]
+(pass) stoppedStatus > is true for a non-zero exit
+(pass) stoppedStatus > is false only for a genuinely running service
+(pass) every caller of service status > goes through runningStatusLine, not its own grep [0.33ms]
+
+install/tests/release-workflow.test.ts:
+(pass) build-extension-zip.sh > produces zip with expected internal structure and matching sha256 [34.51ms]
+
+apps/extension/tests/snapshot-refs.test.ts:
+(pass) DOM commands bind the original document, element and observed semantics [3.87ms]
+
+apps/extension/tests/ui-policy-actions.test.ts:
+(pass) handleDenialAction — stable key resolution > approves the denial the user actually clicked, not the one that ends up at the same index [0.49ms]
+(pass) handleDenialAction — stable key resolution > dismisses the targeted denial without shifting siblings [0.08ms]
+(pass) handleDenialAction — stable key resolution > is a no-op when the key no longer exists (already dismissed elsewhere) [0.07ms]
+(pass) handleDenialAction — stable key resolution > approve-always is a no-op when the denial carries no origin [0.05ms]
+(pass) handleDenialAction — stable key resolution > allow-once installs a singleUse grant scoped to the denial origin [0.04ms]
+(pass) handleDenialAction — interaction with policy state > dismissing a denial updates the badge path without throwing [0.04ms]
+(pass) handleDenialAction — interaction with policy state > deny-origin records into deniedOrigins under the same stable key [0.04ms]
+(pass) handleDenialAction — origin map hygiene > approve-always on an origin removes any prior deniedOrigins entry [0.07ms]
+(pass) handleDenialAction — origin map hygiene > approve-session on an origin removes any prior deniedOrigins entry [0.04ms]
+(pass) handleDenialAction — origin map hygiene > deny-origin on an origin removes any prior origins entry [0.04ms]
+(pass) handleDenialAction — origin map hygiene > leaves other origins untouched when clearing the conflict on one [0.05ms]
+(pass) dismissed stance (ADR-0040) > records the stance keyed on origin, command and the mode it was given in [0.04ms]
+(pass) dismissed stance (ADR-0040) > keeps the stance scoped to the command that was closed [0.03ms]
+(pass) dismissed stance (ADR-0040) > records nothing for a denial that is not about an origin [0.03ms]
+(pass) dismissed stance (ADR-0040) > drops the stance when the human grants the origin [0.05ms]
+(pass) dismissed stance (ADR-0040) > drops the stance when the human denies the origin outright [0.06ms]
+(pass) dismissed stance (ADR-0040) > is idempotent across repeated dismissals of the same request [0.08ms]
+(pass) dismissed stance (ADR-0040) > does not touch other origins stances [0.06ms]
+(pass) dismissed stance (ADR-0040) > works on a profile stored before stances existed [0.04ms]
+(pass) dismissed stance — regressions for the ways it first shipped wrong > keeps a second dismissal from retiring the first [0.05ms]
+(pass) dismissed stance — regressions for the ways it first shipped wrong > records the mode the request was raised under, not the mode at click time [0.04ms]
+(pass) dismissed stance — regressions for the ways it first shipped wrong > keeps one card when a dismissed request is retried [0.03ms]
+(pass) allow-once is not an answer about the origin (ADR-0040) > leaves a dismissal standing when the human allows one action instead [0.06ms]
+
+apps/extension/tests/content-bridge.test.ts:
+(pass) ensureContentScript > happy path > injects and waits when no listener is present [0.25ms]
+(pass) ensureContentScript > happy path > skips injection when a listener is already responding [0.03ms]
+(pass) ensureContentScript > happy path > does not throw for about:blank when injection is still possible [0.02ms]
+(pass) ensureContentScript > error reporting > throws tab_not_found when the tab is gone [0.08ms]
+(pass) ensureContentScript > error reporting > throws restricted_page for chrome:// URLs without injecting [0.03ms]
+(pass) ensureContentScript > error reporting > throws restricted_page for chrome-extension:// URLs without injecting [0.03ms]
+(pass) ensureContentScript > error reporting > throws restricted_page for every other Chrome internal / browser-specific scheme [0.07ms]
+(pass) ensureContentScript > error reporting > throws restricted_page when the tab has no URL yet [0.03ms]
+(pass) ensureContentScript > error reporting > throws injection_failed when executeScript rejects [0.04ms]
+(pass) ensureContentScript > error reporting > throws no_listener when injection succeeds but the listener never responds [2002.81ms]
+(pass) dispatchToContentScript > returns the content script data on success [0.65ms]
+(pass) dispatchToContentScript > wraps the mid-command "Receiving end does not exist" as no_listener when the tab is still alive [0.36ms]
+(pass) dispatchToContentScript > classifies the same mid-command error as tab_not_found when the tab was closed [0.25ms]
+(pass) dispatchToContentScript > does not resend when the message port closes after delivery [0.39ms]
+(pass) dispatchToContentScript > propagates content script status:error responses as Error [0.24ms]
+
+apps/extension/tests/ws-status-message.test.ts:
+(pass) readWsStatusChange > reads both directions [0.08ms]
+(pass) readWsStatusChange > rejects the offscreen-to-worker message the panel never sees [0.03ms]
+(pass) readWsStatusChange > ignores other runtime traffic [0.07ms]
+(pass) readWsStatusChange > refuses a payload that does not carry a real boolean [0.03ms]
+(pass) readWsStatusChange > survives non-object payloads [0.02ms]
+
+apps/extension/tests/takeover-hero-pairing.test.tsx:
+(pass) TakeoverHero — pair row visibility > shows the pair form while unpaired, since that blocks everything [7.02ms]
+(pass) TakeoverHero — pair row visibility > hides the pair form once paired and leaves only the re-pair toggle [0.83ms]
+(pass) TakeoverHero — pair row visibility > never offers re-pairing while unpaired — there is nothing to re-pair [0.43ms]
+
+apps/extension/tests/policy-single-writer.test.ts:
+(pass) the guard recognises the writes it exists to catch > flags a UI module writing the policy key straight into storage [0.06ms]
+(pass) the guard recognises the writes it exists to catch > flags a UI module calling a policy-state mutator directly
+(pass) the guard recognises the writes it exists to catch > flags a UI module removing the policy key by name
+(pass) the guard recognises the writes it exists to catch > flags a UI module clearing local storage outright
+(pass) the guard recognises the writes it exists to catch > flags the same bypass against sync storage
+(pass) the guard recognises the writes it exists to catch > flags a single-use grant consumed outside the worker queue
+(pass) the guard recognises the writes it exists to catch > passes an unrelated storage key
+(pass) the guard recognises the writes it exists to catch > passes naming the PolicyState type without writing it
+(pass) the guard recognises the writes it exists to catch > passes reading policy state
+(pass) only the service worker writes policy state > no other module calls a policy-state write function [0.02ms]
+(pass) only the service worker writes policy state > the UI talks to the service worker through policy_op [0.05ms]
+(pass) only the service worker writes policy state > the service worker handles policy_op inside its own queue [0.33ms]
+(pass) only the service worker writes policy state > the service worker handles every operation the UI can name [0.30ms]
+
+apps/extension/tests/ui-approval-card-dismiss.test.tsx:
+(pass) approval card close affordance (ADR-0040) > offers the close on an origin request [0.60ms]
+(pass) approval card close affordance (ADR-0040) > names it for a screen reader, not only with a glyph [0.12ms]
+(pass) approval card close affordance (ADR-0040) > does not add one where a Dismiss button already exists [0.16ms]
+(pass) approval card close affordance (ADR-0040) > does not add one to cards the human cannot answer [0.06ms]
+(pass) approval card close affordance (ADR-0040) > keeps the existing three answers untouched [0.10ms]
+(pass) the close never traps the human (ADR-0040) > still offers every answer on the card a retry produces [0.10ms]
+(pass) the close never traps the human (ADR-0040) > offers no close on a request that carries no origin to record [0.09ms]
+(pass) a dismissed card is still closable (ADR-0040) > offers the close on the card a retry produces [0.09ms]
+(pass) a dismissed card is still closable (ADR-0040) > still offers every answer on it [0.10ms]
+
+apps/extension/tests/offscreen-connect.test.ts:
+(pass) the offscreen socket survives a service worker wake > keeps the socket when the token has not changed [0.21ms]
+(pass) the offscreen socket survives a service worker wake > replaces the socket when the token rotates [0.04ms]
+(pass) the offscreen socket survives a service worker wake > replaces a socket that is no longer open [0.02ms]
+(pass) the offscreen socket survives a service worker wake > is imported from one place only [3.05ms]
+(pass) the offscreen socket survives a service worker wake > drops the socket when the worker reports no token [0.06ms]
+
+apps/extension/tests/settings-state.test.ts:
+(pass) formatHardConfig > returns the canonical six entries [0.06ms]
+(pass) formatHardConfig > every entry has a non-empty label and value [0.02ms]
+(pass) formatHardConfig > local proxy URL binds to 127.0.0.1 and the LOCAL_WS_PORT [0.02ms]
+(pass) formatHardConfig > LaunchAgent plist path ends with .plist and lives under ~/Library/LaunchAgents [0.03ms]
+(pass) formatHardConfig > log directory lives under ~/.browser-bridge [0.02ms]
+(pass) formatHardConfig > CLI binary lives under ~/.browser-bridge/bin [0.01ms]
+(pass) formatHardConfig > every entry is read-only — entries have no editable or onChange fields [0.02ms]
+(pass) the displayed proxy URL is the one the extension dials > settings and bridge-api agree on the base [0.02ms]
+(pass) the displayed proxy URL is the one the extension dials > the address is the host the server binds [0.01ms]
+
+apps/extension/tests/approval-navigation.test.ts:
+(pass) notification click routing > starts listening when permission is granted in a running worker [0.30ms]
+(pass) notification click routing > opens the last normal window and selects Approvals only there [0.28ms]
+(pass) notification click routing > falls back to the mounted panel in the target window when opening fails [0.15ms]
+(pass) notification click routing > leaves a later manual open alone when no panel receives the fallback [0.08ms]
+(pass) notification click routing > leaves the windows alone when Chrome cannot find the target [0.03ms]
+(pass) notification click routing > delivers a click before mount exactly once and discards stale navigation [0.13ms]
+(pass) notification click routing > focuses Chrome without queuing a future jump on Chrome 114–115 [0.04ms]
+
+apps/extension/tests/offscreen-endpoint.test.ts:
+(pass) the offscreen WebSocket dials the bound host > is built from the shared host and port [0.01ms]
+(pass) the offscreen WebSocket dials the bound host > does not reintroduce the localhost literal
+(pass) the offscreen WebSocket dials the bound host > no extension source builds an address from a localhost literal [1.97ms]
+
+apps/extension/tests/ui-glass-switch.test.tsx:
+(pass) GlassSwitch — structural render > renders a checkbox input plus the label text [0.23ms]
+(pass) GlassSwitch — structural render > reflects the checked prop on the input [0.15ms]
+(pass) GlassSwitch — structural render > renders an unavailable switch with a disabled input [0.06ms]
+(pass) GlassSwitch — structural render > passes aria-label from the explicit prop or falls back to label [0.09ms]
+(pass) GlassSwitch — structural render > only emits the engaged track class when checked + engaged [0.10ms]
+
+apps/extension/tests/permission-mode.test.ts:
+(pass) Permission mode defaults (ADR-0038) > a fresh install — nothing persisted at all — resolves to strict [0.08ms]
+(pass) Permission mode defaults (ADR-0038) > an upgrade — policy state present, no mode — resolves to standard [0.02ms]
+(pass) Permission mode defaults (ADR-0038) > a stored mode wins over both defaults [0.02ms]
+(pass) Permission mode defaults (ADR-0038) > an unrecognized stored value is not trusted [0.01ms]
+(pass) Permission mode defaults (ADR-0038) > the resolved mode is pinned once, and stays put afterwards [0.13ms]
+(pass) Permission mode defaults (ADR-0038) > pinning does not overwrite a mode the user already chose [0.03ms]
+(pass) Permission mode defaults (ADR-0038) > an upgraded profile is pinned to standard, not strict [0.03ms]
+(pass) Permission mode at the policy gate > strict gates a content read; standard does not; relaxed does not [0.15ms]
+(pass) Permission mode at the policy gate > standard still gates a write; only relaxed lets it through [0.03ms]
+(pass) Permission mode at the policy gate > a denied origin is refused in every mode [0.03ms]
+(pass) set_permission_mode operation > writes the chosen mode [0.02ms]
+(pass) set_permission_mode operation > is a no-op when the mode is already selected
+
+apps/extension/tests/takeover-switch.test.ts:
+(pass) the panel routes the switch through takeover-sync > never sets the display directly — only through the machine [0.03ms]
+(pass) the panel routes the switch through takeover-sync > opens the window through click() and closes it through settle() [0.03ms]
+(pass) the panel routes the switch through takeover-sync > applies a storage arrival through observe(), not by hand [0.01ms]
+
+apps/extension/tests/pair-drawer.test.ts:
+(pass) pair drawer visibility > shows the drawer whenever the browser is not paired
+(pass) pair drawer visibility > hides the drawer when paired and closed, shows it when re-pairing
+(pass) pairDrawerReducer > toggles open and closed [0.06ms]
+(pass) pairDrawerReducer > closes on a successful re-pair [0.01ms]
+(pass) pairDrawerReducer > leaves the first pairing visible until paired flips [0.01ms]
+(pass) pairDrawerReducer > does not mutate the state it is given [0.01ms]
+
+apps/extension/tests/background-gate.test.ts:
+(pass) background policy gate orchestration > notifies for committed approval requests and stays quiet on retries [3.65ms]
+(pass) background policy gate orchestration > consumes a singleUse origin grant exactly once across concurrent commands [0.94ms]
+(pass) background policy gate orchestration > authorizes exactly one of two concurrent type commands with a single sensitive-field grant [0.21ms]
+(pass) background policy gate orchestration > surfaces an execution-time sensitive-field recheck as an approval_required denial [0.24ms]
+(pass) background policy gate orchestration > does not treat an Error-prefixed error as a recheck [0.09ms]
+(pass) takeover covers the whole dispatch path > rejects tab:list (read-only bypass) [0.06ms]
+(pass) takeover covers the whole dispatch path > rejects pageinfo (read-only bypass) [0.01ms]
+(pass) takeover covers the whole dispatch path > rejects tab:new without a url (blank-tab bypass) [0.01ms]
+(pass) takeover covers the whole dispatch path > rejects tab:new with a url [0.01ms]
+(pass) takeover covers the whole dispatch path > rejects navigate [0.01ms]
+(pass) takeover covers the whole dispatch path > rejects click [0.01ms]
+(pass) takeover covers the whole dispatch path > rejects type [0.02ms]
+(pass) takeover covers the whole dispatch path > rejects screenshot [0.02ms]
+(pass) takeover covers the whole dispatch path > rejects tab:close [0.01ms]
+(pass) takeover covers the whole dispatch path > opens no tab and dispatches nothing while takeover is active [0.20ms]
+(pass) takeover covers the whole dispatch path > leaves the pre-approved grants unconsumed while takeover is active [0.07ms]
+(pass) takeover covers the whole dispatch path > allows a url-less tab:new when the human has not taken over [0.32ms]
+(pass) takeover is re-checked at the execution point > withdraws a command when the human takes over after the gate allowed it [0.10ms]
+(pass) takeover is re-checked at the execution point > withdraws a command when the human takes over during content-script injection [0.10ms]
+(pass) takeover is re-checked at the execution point > re-checks every command that shares the DOM dispatch path [0.34ms]
+(pass) takeover is re-checked at the execution point > still injects and dispatches when nobody takes over mid-flight [0.05ms]
+(pass) takeover is re-checked at the execution point > leaves the command alone when the human does not take over [0.04ms]
+(pass) takeover is re-checked at the execution point > leaves no approval card and no badge count for a takeover refusal [0.06ms]
+(pass) takeover is re-checked at the execution point > still records an ordinary refusal, so the new rule is not a blanket one [0.11ms]
+(pass) navigate waits for completion without losing the event > completes when the page already reached complete before listening [0.30ms]
+(pass) navigate waits for completion without losing the event > completes on the completion event and removes its listener [1.22ms]
+(pass) navigate waits for completion without losing the event > fails with a navigation timeout instead of hanging forever [21.66ms]
+(pass) navigate waits for completion without losing the event > ignores completion events for other tabs [21.03ms]
+(pass) navigate waits for completion without losing the event > does not accept the page it is leaving as already complete [26.61ms]
+(pass) navigate waits for completion without losing the event > accepts the re-check once the tab has actually moved to the target [0.16ms]
+(pass) navigate waits for completion without losing the event > still waits when the tab is on the target url but has not loaded [25.75ms]
+(pass) navigate waits for completion without losing the event > does not resolve on a non-completion update for the same tab [31.98ms]
+(pass) navigate waits for completion without losing the event > honors a caller timeout beyond the 30s default [62.66ms]
+(pass) history landings answer with the URL that resulted > reports where goBack landed [1.71ms]
+(pass) history landings answer with the URL that resulted > reports where goForward landed [1.32ms]
+(pass) history landings answer with the URL that resulted > reports the same URL for a refresh, without waiting for the page [0.27ms]
+(pass) history landings answer with the URL that resulted > hears the navigation start even though the call is still in flight [902.36ms]
+(pass) history landings answer with the URL that resulted > does not stall when the history move has no entry to go to [301.97ms]
+(pass) policy_op through the real service-worker listener > answers a successful operation [2.42ms]
+browser-bridge: badge refresh failed after policy op 461 |         }
+462 |         badgeTextUpdates += 1;
+463 |         lastBadgeText = { text: details.text };
+464 |       },
+465 |       setBadgeBackgroundColor: async () => {
+466 |         if (badgeShouldFail) throw new Error('Extension context invalidated.');
+                                             ^
+error: Extension context invalidated.
+      at setBadgeBackgroundColor (~/workspace/github/browser-bridge/apps/extension/tests/background-gate.test.ts:466:40)
+      at updateBadge (~/workspace/github/browser-bridge/apps/extension/src/policy-state.ts:384:25)
+
+(pass) policy_op through the real service-worker listener > answers even when the badge refresh fails [1.02ms]
+(pass) policy_op through the real service-worker listener > answers with an error when the operation itself fails [0.30ms]
+(pass) policy_op through the real service-worker listener > serializes concurrent operations from two UI contexts [0.28ms]
+(pass) policy_op through the real service-worker listener > answers with an error when the storage write itself fails [0.21ms]
+(pass) policy_op through the real service-worker listener > keeps serving operations after one fails [0.15ms]
+(pass) a withdrawn command has still spent its grant > burns a one-shot sensitive-field grant without reaching the page [0.62ms]
+(pass) a withdrawn command has still spent its grant > leaves the grant alone when the re-check does not fire [0.42ms]
+(pass) assertTakeoverUnchanged on its own > throws human_assist_active when takeover is on [0.21ms]
+(pass) assertTakeoverUnchanged on its own > resolves when takeover is off [0.07ms]
+(pass) assertTakeoverUnchanged on its own > carries the origin so the denial names what was refused [0.10ms]
+(pass) assertTakeoverUnchanged on its own > consumes nothing [0.11ms]
+(pass) the worker rejects privileged messages from a non-extension sender > refuses policy_op from a content script, which carries our own id and is still not a page [0.18ms]
+(pass) the worker rejects privileged messages from a non-extension sender > refuses policy_op from another extension [0.02ms]
+(pass) the worker rejects privileged messages from a non-extension sender > refuses policy_op from no sender at all
+(pass) the worker rejects privileged messages from a non-extension sender > refuses policy_op from a bare origin that merely starts with our id
+(pass) the worker rejects privileged messages from a non-extension sender > refuses policy_op from a hostile page whose URL merely embeds our origin
+(pass) the worker rejects privileged messages from a non-extension sender > refuses policy_op from a mismatched id carrying our own origin in the url
+(pass) the worker rejects privileged messages from a non-extension sender > refuses policy_op from a sender with no url
+(pass) the worker rejects privileged messages from a non-extension sender > refuses a grant-minting policy_op from a spoofed sender [0.07ms]
+(pass) the worker rejects privileged messages from a non-extension sender > refuses ws_command from a spoofed sender [24.88ms]
+(pass) the worker rejects privileged messages from a non-extension sender > still admits the side panel and the settings page, and the write lands [0.94ms]
+(pass) the worker rejects privileged messages from a non-extension sender > still admits the offscreen document on the message it actually sends [0.97ms]
+(pass) the worker rejects privileged messages from a non-extension sender > leaves the other message types alone [0.29ms]
+(pass) the worker rejects privileged messages from a non-extension sender > leaves ws_status alone, which returns no reply at all [26.17ms]
+(pass) the worker rejects privileged messages from a non-extension sender > relays the socket state to the pages, so the row is not poll-bound [51.43ms]
+(pass) the worker rejects privileged messages from a non-extension sender > relays under a name the worker does not itself handle [51.08ms]
+(pass) the worker rejects privileged messages from a non-extension sender > relays a disconnect too, not just the connect [51.24ms]
+(pass) the gate reads a dismissed stance (ADR-0040) > answers as ignored when the command and the mode both match [0.98ms]
+(pass) the gate reads a dismissed stance (ADR-0040) > asks again in a stricter mode than the one the stance was given in [0.22ms]
+(pass) the gate reads a dismissed stance (ADR-0040) > asks again for a command the stance does not cover [0.11ms]
+(pass) the gate reads a dismissed stance (ADR-0040) > still raises the card, so the human can change their mind [0.18ms]
+(pass) the gate reads a dismissed stance (ADR-0040) > lets a denial outrank the stance [0.20ms]
+(pass) the service worker module > is imported from one place only [9.94ms]
+
+apps/extension/tests/ui-segmented-nav.test.tsx:
+(pass) SegmentedNav — structural render > renders one button per tab with role="tab" and ARIA wiring [2.08ms]
+(pass) SegmentedNav — structural render > marks only the active tab with aria-selected="true" and tabIndex=0 [0.54ms]
+(pass) SegmentedNav — structural render > renders a badge count next to the tab label when badge > 0 [0.19ms]
+(pass) SegmentedNav — structural render > omits the badge when undefined or 0 [0.23ms]
+
+apps/extension/tests/dev-watch.test.ts:
+(pass) apps/extension/scripts/dev-watch.sh (bash 3.2 portability) > runs under bash 3.2 without `wait -n: invalid option` [228.00ms]
+(pass) apps/extension/scripts/dev-watch.sh (bash 3.2 portability) > exits promptly (well under the poll interval) [19.99ms]
+(pass) apps/extension/scripts/dev-watch.sh (bash 3.2 portability) > the script exists on disk (sanity check for the test setup) [1.11ms]
+
+apps/extension/tests/ui-permission-mode.test.tsx:
+(pass) PermissionModeControl — structural render > offers exactly the three modes, in ascending order [1.63ms]
+(pass) PermissionModeControl — structural render > uses native radio inputs, so the group is one tab stop with real arrow keys [0.38ms]
+(pass) PermissionModeControl — structural render > checks only the selected mode [0.33ms]
+(pass) PermissionModeControl — structural render > states what the selected mode changes, so the boundary stays visible [0.62ms]
+(pass) PermissionModeControl — structural render > never claims the agent stays within the approved origins [0.68ms]
+(pass) PermissionModeControl — structural render > renders nothing as selected while the policy read is in flight [0.25ms]
+
+apps/extension/tests/policy-ops-client.test.ts:
+(pass) requestPolicyOp > sends the operation and returns the state the worker applied [0.17ms]
+(pass) requestPolicyOp > throws the worker error message [0.11ms]
+(pass) requestPolicyOp > throws when the worker never answers [0.14ms]
+(pass) requestPolicyOp > propagates a rejected sendMessage [0.07ms]
+(pass) requestPolicyOp > rejects a response that is neither ok nor error [0.08ms]
+
+apps/extension/tests/side-panel-state.test.ts:
+(pass) selectDefaultView > returns origins when there are no denials and no paused downloads [0.03ms]
+(pass) selectDefaultView > returns approvals when there is a recent denial [0.03ms]
+(pass) selectDefaultView > returns downloads when there is a paused download and no denials [0.02ms]
+(pass) selectDefaultView > returns approvals when both denials and downloads are present [0.09ms]
+
+apps/extension/tests/policy-state.test.ts:
+(pass) policy-state serialization > a singleUse grant is consumed exactly once under concurrent decisions [0.48ms]
+(pass) policy-state serialization > updatePolicyState applies concurrent read-modify-writes without lost updates [0.17ms]
+(pass) policy-state serialization > decideWithState does not consume anything when the decision is a denial [0.14ms]
+(pass) takeover refusals are not approval requests > does not record a human_assist_active denial [0.06ms]
+(pass) takeover refusals are not approval requests > records every other denial unchanged [0.19ms]
+(pass) takeover refusals are not approval requests > clears takeover refusals that were recorded before the rule existed [0.13ms]
+(pass) takeover refusals are not approval requests > leaves the list alone while takeover is being engaged [0.09ms]
+
+apps/extension/tests/ui-denial-key.test.ts:
+(pass) denialKey > encodes reason|origin|command in a stable string [0.06ms]
+(pass) denialKey > treats a missing origin as an empty string [0.02ms]
+(pass) denialKey > returns the same key for two denials that differ only in identity [0.02ms]
+(pass) denialKey > distinguishes denials with different commands [0.02ms]
+(pass) denialKey > distinguishes denials with different reasons [0.02ms]
+
+apps/extension/tests/ui-format.test.ts:
+(pass) toErrorMessage > extracts message from an Error instance [0.03ms]
+(pass) toErrorMessage > extracts message from an Error subclass [0.05ms]
+(pass) toErrorMessage > falls back to String() for non-Error values [0.03ms]
+(pass) toErrorMessage > handles objects via String() coercion [0.02ms]
+
+apps/extension/tests/batch-command.test.ts:
+(pass) batch command > runs the commands in the order they were given [1.33ms]
+(pass) batch command > answers with one result per command, carrying that command's own result [0.18ms]
+(pass) batch command > keeps one command's failure from touching the others [0.31ms]
+(pass) batch command > marks the commands it never started as not_started and keeps the results aligned [0.12ms]
+(pass) batch command > reports the command that was still running when the budget ran out as a timeout error [151.42ms]
+(pass) batch command > tells the agent when a timed-out command may already have taken effect [452.72ms]
+(pass) batch command > refuses tab:new, tab:close and a nested batch without running them [0.87ms]
+(pass) batch command > switches to the tab the member named, not to whichever one was active [0.44ms]
+(pass) batch command > lets a member that names the tab in params win over the member tabId [0.32ms]
+(pass) batch command > gives each state only the fields it is allowed to carry [150.20ms]
+(pass) batch command > clamps a declared timeout into what is left of the budget [1.32ms]
+(pass) batch command > never clamps a declared timeout to zero [0.63ms]
+(pass) batch command > ensures the content script once per tab for a cold tab [0.45ms]
+
+apps/extension/tests/takeover-sync.test.ts:
+(pass) the switch does not move on a click > a click alone leaves the display where the engine put it [0.27ms]
+(pass) the switch does not move on a click > a write that lands moves it to what was asked for [0.08ms]
+(pass) the switch does not move on a click > a write that fails leaves it, and still releases the window [0.02ms]
+(pass) an observation that arrives during our own write > is consumed when the reply is lost, so the switch still moves [0.03ms]
+(pass) an observation that arrives during our own write > wins over our own request when a second surface wrote after us [0.02ms]
+(pass) an observation that arrives during our own write > is not applied the moment it arrives, only when the write settles [0.03ms]
+(pass) an observation that arrives during our own write > parks an observation that disagrees with the display in either direction [0.03ms]
+(pass) ordering against our own settle > an observation arriving after the settle does not rewind the display [0.02ms]
+(pass) ordering against our own settle > an external write after ours is still followed [0.03ms]
+(pass) a superseded click > does not release the newer write’s window [0.02ms]
+(pass) a superseded click > does not move the display on its own [0.02ms]
+(pass) a superseded click > leaves the last click in charge of the value [0.03ms]
+(pass) the seed value > an initial observation of the engine’s value moves the display [0.02ms]
+
+apps/extension/tests/approval-reminders.test.ts:
+(pass) which approvals earn desktop reminders > counts site and one-time requests, omitting silent and Dismiss-only cards [0.19ms]
+(pass) which approvals earn desktop reminders > does not replay old cards, retries, reordering or a dismissed origin [0.15ms]
+(pass) which approvals earn desktop reminders > detects a new request even when it displaces another at the queue limit [0.15ms]
+(pass) one desktop notification, independent of the badge > needs permission and never replays an existing queue on opt-in [0.34ms]
+(pass) one desktop notification, independent of the badge > merges arrivals, decreases the displayed total and clears at zero [0.55ms]
+(pass) one desktop notification, independent of the badge > only a distinct new request can revive a swiped or expired banner [0.18ms]
+(pass) one desktop notification, independent of the badge > recovers after a notification error and orders a racing clear after create [0.46ms]
+
+packages/shared/tests/messages.test.ts:
+(pass) selectorNotFoundMessage > names the selector and both lookup attempts [0.15ms]
+(pass) selectorNotFoundMessage > points at virtualized lists and snapshot as the next step [0.05ms]
+(pass) selectorNotFoundMessage > tells the caller how to recover: snapshot, ref, and tab check [0.03ms]
+(pass) textContainerCandidatesHint > lists candidates as a numbered block with a re-run prompt [0.15ms]
+(pass) textContainerCandidatesHint > returns empty string when there is nothing to suggest [0.05ms]
+(pass) selectorMatchedButEmptyMessage > states the element matched but has no text [0.05ms]
+(pass) selectorMatchedButEmptyMessage > differs from the not-found message so callers can tell them apart [0.03ms]
+
+packages/shared/tests/index.test.ts:
+(pass) shared > constants > exports WEBSOCKET_PORT [0.03ms]
+(pass) shared > constants > exports LOCAL_WS_PORT [0.01ms]
+(pass) shared > NoopAuthProvider > validates any token [0.24ms]
+(pass) shared > NoopAuthProvider > returns id "noop" [0.02ms]
+(pass) shared > NoopAuthProvider > refreshToken returns the same token [0.10ms]
+(pass) shared > ApiKeyAuthProvider > validates correct API key [0.18ms]
+(pass) shared > ApiKeyAuthProvider > rejects invalid API key [0.06ms]
+(pass) shared > ApiKeyAuthProvider > returns id "api-key" [0.02ms]
+(pass) shared > ApiKeyAuthProvider > refreshToken returns the same token [0.07ms]
+(pass) shared > ApiKeyAuthProvider > validateHeader accepts valid Bearer token [0.10ms]
+(pass) shared > ApiKeyAuthProvider > validateHeader rejects invalid Bearer token [0.06ms]
+(pass) shared > ApiKeyAuthProvider > validateHeader rejects malformed header [0.04ms]
+(pass) shared > ApiKeyAuthProvider > validateHeader rejects empty string [0.04ms]
+(pass) shared > ApiKeyAuthProvider > accepts string array of keys [0.10ms]
+(pass) shared > isLocalhost > recognizes localhost [0.04ms]
+(pass) shared > isLocalhost > recognizes 127.0.0.1 [0.02ms]
+(pass) shared > isLocalhost > recognizes [::1] [0.01ms]
+(pass) shared > isLocalhost > recognizes ::1 without brackets [0.01ms]
+(pass) shared > isLocalhost > rejects remote host [0.02ms]
+(pass) shared > isLocalhost > rejects IP that is not loopback [0.04ms]
+
+packages/shared/tests/commands.test.ts:
+(pass) command manifest > classifies every CommandType exactly once [0.10ms]
+(pass) command manifest > assigns every command exactly one safety level [0.11ms]
+(pass) command manifest > keeps the execution and batch facts the extension relies on [0.06ms]
+
+packages/shared/tests/types.test.ts:
+(pass) CommandPayload > requires tabId [0.04ms]
+(pass) CommandPayload > accepts a valid tabId [0.03ms]
+
+packages/shared/tests/snapshot.test.ts:
+(pass) renderSnapshotTree > starts with the metadata line [0.13ms]
+(pass) renderSnapshotTree > formats heading with level and name [0.11ms]
+(pass) renderSnapshotTree > formats link href as attr and img line with alt name and ref [0.22ms]
+(pass) renderSnapshotTree > indents two spaces per level [0.09ms]
+(pass) renderSnapshotTree > truncates attr values at 60 chars with an ellipsis [0.07ms]
+(pass) renderSnapshotTree > normalizes whitespace in names [0.03ms]
+(pass) renderSnapshotTree > never emits empty non-interactive containers [0.03ms]
+(pass) renderSnapshotTree > counts all tree nodes in nodes_total and lines in nodes_emitted [0.08ms]
+(pass) renderSnapshotTree > falls back to tier 1 and truncates text runs to 40 chars [0.06ms]
+(pass) renderSnapshotTree > falls back to tier 2, marking suppressed text with a placeholder [0.09ms]
+(pass) renderSnapshotTree > hard-truncates with the marker when tier 2 still exceeds the budget [0.08ms]
+(pass) renderSnapshotTree > keeps the metadata line outside the budget [0.04ms]
+(pass) renderSnapshotTree > handles an empty page (bare generic root) [0.03ms]
+(pass) renderSnapshotTree > defaults the budget by filter: 3000 for full, 8000 for interactive [0.12ms]
+(pass) renderSnapshotTree > interactive filter (the default) > surfaces nested interactive children at re-based depth [0.07ms]
+(pass) renderSnapshotTree > interactive filter (the default) > keeps named generics but drops images [0.06ms]
+(pass) renderSnapshotTree > interactive filter (the default) > drops text runs without emitting tier-2 placeholders [0.04ms]
+(pass) renderSnapshotTree > full filter: wrapper generic collapsing > collapses chains of single-child nameless generics [0.04ms]
+(pass) renderSnapshotTree > full filter: wrapper generic collapsing > keeps ref-bearing generics addressable [0.05ms]
+(pass) renderSnapshotTree > full filter: wrapper generic collapsing > keeps named generics and multi-child generics as structure [0.05ms]
+(pass) renderSnapshotTree > full filter: wrapper generic collapsing > does not collapse wrappers in the interactive filter [0.03ms]
+
+packages/shared/src/policy.test.ts:
+(pass) originOf > returns origin for http and https URLs [0.07ms]
+(pass) originOf > returns null for protected or non-http(s) schemes [0.10ms]
+(pass) originOf > returns null for unparseable URLs [0.06ms]
+(pass) takeover > rejects every command while takeover is active [0.15ms]
+(pass) takeover > rejects a blank tab:new while takeover is active [0.04ms]
+(pass) blank tab:new > allows a url-less tab:new outside takeover [0.03ms]
+(pass) blank tab:new > still hard-denies a named non-http(s) target [0.03ms]
+(pass) blank tab:new > still requires an origin approval when a url is supplied [0.03ms]
+(pass) blank tab:new > still denies a url target that is on the blocklist [0.04ms]
+(pass) protected context and blocklist > hard-denies page commands in protected (null origin) contexts [0.09ms]
+(pass) protected context and blocklist > hard-denies page commands on blocklist hits, even if origin approved [0.03ms]
+(pass) protected context and blocklist > blocklist denial has no grant path [0.06ms]
+(pass) protected context and blocklist > does not deny tab-management commands on protected tabs [0.02ms]
+(pass) read-only commands > allows tab:list and pageinfo anywhere [0.02ms]
+(pass) origin gate > allows gated commands on approved origins [0.05ms]
+(pass) origin gate > denies page-content reads (snapshot, gettext, gethtml) on unapproved origins [0.06ms]
+(pass) origin gate > denies with origin_not_approved on unknown origins [0.04ms]
+(pass) origin gate > denies navigation to unapproved origins [0.02ms]
+(pass) origin gate > denies with origin_denied on denied origins [0.02ms]
+(pass) origin gate > origin grant bypasses origin_not_approved and is consumed [0.05ms]
+(pass) origin gate > origin grant does not override an explicit denial [0.02ms]
+(pass) origin gate > expired grants are ignored [0.03ms]
+(pass) origin gate > grants scoped to another origin do not apply [0.02ms]
+(pass) type: submit and sensitive fields > allows plain typing on approved origins without preflight flags [0.02ms]
+(pass) type: submit and sensitive fields > requires a submit grant for submit=true [0.03ms]
+(pass) type: submit and sensitive fields > requires a sensitive-field grant for password fields [0.02ms]
+(pass) type: submit and sensitive fields > an origin grant does not short-circuit the sensitive-field check [0.04ms]
+(pass) type: submit and sensitive fields > consumes the origin grant together with submit/sensitive grants [0.05ms]
+(pass) type: submit and sensitive fields > consumes both grants when submit and sensitive apply together [0.04ms]
+(pass) screenshot > allows when the target tab is the visible approved tab [0.02ms]
+(pass) screenshot > denies out-of-scope screenshots with the screenshot capability [0.03ms]
+(pass) screenshot > screenshot grant allows a one-time bypass and is consumed [0.03ms]
+(pass) tab:close > allows closing agent-opened tabs [0.02ms]
+(pass) tab:close > denies closing user tabs with the tab-close capability [0.03ms]
+(pass) tab:close > tab-close grant allows a one-time bypass [0.03ms]
+(pass) unrestricted commands > allows goBack/goForward/refresh/wait:navigation/tab:switch on normal origins [0.03ms]
+(pass) fail-closed policy > denies commands it does not recognize instead of allowing them [0.02ms]
+(pass) fail-closed policy > denies unknown commands even on approved origins with grants [0.02ms]
+(pass) blocklistHit > matches hostnames and subdomains [0.06ms]
+(pass) blocklistHit > matches extra entries, including full origins [0.03ms]
+(pass) blocklistHit > ignores null origins (protected denial is a separate rule) [0.01ms]
+(pass) humanDenialMessage > produces non-empty text for every reason [0.05ms]
+(pass) humanDenialMessage > tells the agent a human must approve the origin in the side panel [0.03ms]
+(pass) dismissed stance > answers a dismissed request as ignored, not as unapproved [0.09ms]
+(pass) dismissed stance > never outranks a denial [0.03ms]
+(pass) dismissed stance > says nothing in a mode that does not gate this command [0.07ms]
+(pass) dismissed stance > leaves commands outside the origin gate alone [0.05ms]
+(pass) dismissed stance > tells the agent to stop rather than to go get it approved [0.07ms]
+(pass) isOriginRequestReason > covers exactly the reasons a human can grant or refuse an origin [0.02ms]
+(pass) isOriginRequestReason > excludes every reason that is not a request about the origin [0.02ms]
+(pass) isOriginRequestReason > is exhaustive, so a new reason cannot be silently left out [0.03ms]
+(pass) takeover denials carry the real mode > does not report strict for a profile in another mode [0.05ms]
+(pass) takeover denials carry the real mode > resolves an omitted mode the same way the gate does [0.02ms]
+
+packages/shared/src/policy-permission-mode.test.ts:
+(pass) permission mode: safety levels > never gates observer commands on an unapproved origin, in any mode [0.16ms]
+(pass) permission mode: safety levels > gates read commands only in strict [0.11ms]
+(pass) permission mode: safety levels > gates a url-carrying tab:new only in strict [0.03ms]
+(pass) permission mode: safety levels > gates write commands in strict and standard, not in relaxed [0.06ms]
+(pass) permission mode: safety levels > lets an origin grant stand in the modes that gate it [0.09ms]
+(pass) permission mode: safety levels > treats an omitted permissionMode as strict [0.08ms]
+(pass) permission mode: safety levels > allows on approved origins in every mode, at every level [0.11ms]
+(pass) permission mode: hard rails > denies read, write and wait:element on a denied origin in every mode [0.08ms]
+(pass) permission mode: hard rails > denies an origin grant cannot override the denied-origin rail [0.03ms]
+(pass) permission mode: hard rails > denies protected and blocklist origins in every mode [0.10ms]
+(pass) permission mode: hard rails > keeps Takeover denying every command in every mode [0.06ms]
+(pass) permission mode: hard rails > allows a blank tab:new in every mode outside takeover [0.03ms]
+(pass) permission mode: hard rails > fails closed on unknown commands in every mode [0.03ms]
+(pass) permission mode: sensitive bindings > requires a submit grant in every mode [0.03ms]
+(pass) permission mode: sensitive bindings > requires a sensitive-field grant in every mode, origin grant or not [0.03ms]
+(pass) permission mode: sensitive bindings > does not ask for an origin in relaxed, but still asks for submit [0.02ms]
+(pass) permission mode: sensitive bindings > keeps the screenshot and tab:close bindings in every mode [0.06ms]
+(pass) permission mode: wait:element > never asks for origin approval, in any mode or with no mode at all [0.03ms]
+(pass) permission mode: wait:element > still denies a denied origin in every mode [0.03ms]
+
+ 397 pass
+ 0 fail
+ 1551 expect() calls
+Ran 397 tests across 36 files. [4.83s]
+?   	browser-bridge/cmd/bridge	[no test files]
+ok  	browser-bridge/e2e	2.262s
+ok  	browser-bridge/internal/app	1.528s
+ok  	browser-bridge/internal/cli	5.078s
+ok  	browser-bridge/internal/core	4.703s
+ok  	browser-bridge/internal/http	3.794s
+ok  	browser-bridge/internal/memory	7.839s
+ok  	browser-bridge/internal/memory/bench	2.684s
+ok  	browser-bridge/internal/ws	1.976s

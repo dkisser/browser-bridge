@@ -80,11 +80,30 @@ test('DOM commands bind the original document, element and observed semantics', 
     if (reply.status === 'error') throw new Error(reply.error);
     documentId ??= reply.data.documentId;
     expect(reply.data.documentId).toBe(documentId);
+    if ('mode' in reply.data) throw new Error('Expected a tree');
     return reply.data.snapshot.match(/@e\d+/g) ?? [];
   }
   try {
     Object.assign(globalThis, globals);
     await import('../src/content');
+    const check = body.checkVisibility;
+    body.checkVisibility = () => {
+      throw new Error('probe walked the DOM');
+    };
+    const probe = await send('snapshot', undefined, {
+      _observe: true,
+      _context: true,
+    });
+    body.checkVisibility = check;
+    expect(probe.status).toBe('ok');
+    if (probe.status === 'ok') {
+      expect(probe.data).toMatchObject({
+        mode: 'context',
+        title: 'buttons',
+        url: location.href,
+      });
+      expect(probe.data).not.toHaveProperty('snapshot');
+    }
     expect(
       (await send('snapshot', undefined, { documentId: null })).status,
     ).toBe('ok');

@@ -105,8 +105,12 @@ type Router struct {
 
 // pendingCall is the part of a command a response needs to be understood.
 type pendingCall struct {
-	command string
-	tabID   int
+	probe        bool
+	continuation bool
+	routeTTL     time.Duration
+	read         *CommandPayload
+	command      string
+	tabID        int
 	// batch holds the members when the command is a batch. They are read
 	// out of the request so the response path can pair each result with
 	// the command that produced it, and so the trace records a pair per
@@ -156,6 +160,7 @@ func (r *Router) BrowserID() string {
 type InboundOption func(*inboundOptions)
 
 type inboundOptions struct {
+	continuation bool
 	// routeTTL overrides the backstop for this command only. 0 means
 	// "use the router's default". A value smaller than the default is
 	// raised to it (see armRouteTTL): the backstop exists to protect
@@ -212,6 +217,11 @@ func (r *Router) HandleInboundCommand(envelope Envelope, sender TextSender, opts
 	}
 
 	call := pendingCallFrom(envelope)
+	call.continuation = o.continuation
+	call.routeTTL = o.routeTTL
+	if r.prepareKnowledge(&envelope, &call, sender) {
+		return
+	}
 	r.mu.Lock()
 	r.inboundByID[envelope.ID] = sender
 	r.pending[envelope.ID] = call
@@ -243,7 +253,7 @@ func (r *Router) HandleInboundCommand(envelope Envelope, sender TextSender, opts
 	// Recorded before any dispatch decision, so a command rejected by the
 	// router is still on the record: "the agent asked a browser that was
 	// offline" is a fact worth having (ADR-0018).
-	if r.mem != nil {
+	if r.mem != nil && !o.continuation {
 		if call.command == BatchCommandName {
 			r.recordBatchCommands(envelope.ID, call.batch)
 		} else {
@@ -341,6 +351,20 @@ func (r *Router) HandleBrowserResponse(envelope Envelope) {
 			payload = transformed
 		}
 	} else if r.mem != nil {
+		var fallbackDoc string
+		payload, fallbackDoc = r.withKnowledge(envelope.Payload, call)
+		if fallbackDoc != "" {
+			// One logical read, one trace pair. Re-enter the regular dispatch
+			// path (including policy checks), forcing a tree to prevent loops.
+			cmd := *call.read
+			cmd.Params["filter"] = "interactive"
+			cmd.Params["documentId"] = fallbackDoc
+			envelope.Type = TypeCommand
+			envelope.Payload, _ = json.Marshal(cmd)
+			r.HandleInboundCommand(envelope, target, WithRouteDeadline(call.routeTTL), func(o *inboundOptions) { o.continuation = true })
+			return
+		}
+		envelope.Payload = payload
 		r.recordResult(envelope, call)
 	}
 

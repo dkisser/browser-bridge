@@ -1,0 +1,30 @@
+7 repetitions x 4 tasks x 2 arms, across 3 phase(s)
+
+TASK                               MEM  RUNS   OK   COST  MEDIAN  P90 REJECT CARD USED
+read the subject of a named message off     7    7   6.00       6    6   0.00      0/0
+read the subject of a named message on      7    7   3.86       3    6   0.00      5/6
+                                     -> card saves 2.14 calls/run
+
+mark a named message as read       off     7    7   7.00       7    7   0.00      0/0
+mark a named message as read       on      7    7   4.86       4    7   0.00      5/6
+                                     -> card saves 2.14 calls/run
+
+open a message and read its body   off     7    7   9.00       9    9   1.00      0/0
+open a message and read its body   on      7    7   6.00       5    9   0.14      5/6
+                                     -> card saves 3.00 calls/run
+
+find the Snooze control            off     7    7   5.00       5    5   0.00      0/0
+find the Snooze control            on      7    7   4.29       4    5   0.00      5/6
+                                     -> card saves 0.71 calls/run
+
+
+By phase — the shape that matters is whether the saving dips when
+the site is redesigned and comes back after the learner has seen the new one:
+
+TASK                               PHASE                          OFF      ON    SAVED   ON OK
+read the subject of a named message trained on v1                 6.00    4.00     2.00     3/3
+read the subject of a named message v1 card, site redesigned      6.00    4.50     1.50     2/2
+read the subject of a named message card rebuilt on v2            6.00    3.00     3.00     2/2
+mark a named message as read       trained on v1                 7.00    5.00     2.00     3/3
+mark a named message as read       v1 card, site redesigned      7.00    5.50     1.50     2/2
+mark a named message as read       card rebuilt on v2            7.00    4.00     3.00     2/2

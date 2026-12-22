@@ -1,0 +1,8 @@
+PASS Chrome synthetic inbox / 30 rows / full chars 4707 scoped chars 154 prompt Did this smaller read still answer the question?
+PASS CLI discovery -> candidate
+PASS new document with reordered inbox / sender + subject + time + star match / verified
+PASS second recall ID in same document: no duplicate credit
+PASS gettext replayed content matches
+PASS gethtml replayed content matches
+PASS same-document inbox -> sent: rejected; failure includes operationId
+PASS persisted card excludes fixture content, raw thread IDs, route and document IDs

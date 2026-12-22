@@ -10,6 +10,7 @@
 package cli
 
 import (
+	"browser-bridge/internal/core"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -54,6 +55,7 @@ var ErrReported = errors.New("error already reported")
 // globals carries the persistent flags, mirroring GlobalOptions in
 // apps/cli/src/index.ts.
 type globals struct {
+	learning             *core.LearningInfo
 	documentID, expected string
 	server               string
 	browser              string
@@ -237,20 +239,40 @@ func printData(cmd *cobra.Command, g *globals, data json.RawMessage) error {
 // {status,error,message} object to stdout; human mode prints "Error: msg"
 // to stderr. The returned ErrReported makes the process exit 1.
 func fail(cmd *cobra.Command, g *globals, errorKind, message string) error {
+	return failDetail(cmd, g, errorKind, message, "", "")
+}
+
+// failError preserves a commandError's stable code, safe reason and next step.
+func failError(cmd *cobra.Command, g *globals, err error) error {
+	var ce *commandError
+	if errors.As(err, &ce) {
+		code := ce.Code
+		if code == "" {
+			code = "command_failed"
+		}
+		return failDetail(cmd, g, code, ce.Message, ce.Reason, ce.Hint)
+	}
+	return fail(cmd, g, "command_failed", err.Error())
+}
+
+func failDetail(cmd *cobra.Command, g *globals, errorKind, message, reason, hint string) error {
 	if g.json {
-		// Marshal cannot fail on three strings.
-		raw, _ := json.Marshal(errorObject{Status: "error", Error: errorKind, Message: message})
-		fmt.Fprintln(cmd.OutOrStdout(), string(raw))
+		// Marshal cannot fail on strings.
+		raw, _ := json.Marshal(errorObject{Status: "error", Error: errorKind, Message: message, Reason: reason, Hint: hint})
+		fmt.Fprintln(cmd.OutOrStdout(), string(withLearning(raw, g.learning)))
 	} else {
+		showLearning(cmd, g.learning)
 		fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s\n", message)
 	}
 	return ErrReported
 }
 
 // errorObject keeps the {status, error, message} key order of the TS
-// outputError JSON.
+// outputError JSON, followed by optional memory error detail (ADR-0062).
 type errorObject struct {
 	Status  string `json:"status"`
 	Error   string `json:"error"`
 	Message string `json:"message"`
+	Reason  string `json:"reason,omitempty"`
+	Hint    string `json:"hint,omitempty"`
 }

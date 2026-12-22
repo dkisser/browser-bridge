@@ -1,0 +1,20 @@
+go -C apps/bridge-core test -race ./internal/memory -run TestKnowledge -v -count=1
+=== RUN   TestKnowledgeSurvivesLegacyLearningAndRestart
+--- PASS: TestKnowledgeSurvivesLegacyLearningAndRestart (0.01s)
+=== RUN   TestKnowledgeParamsExcludeTransientIDs
+--- PASS: TestKnowledgeParamsExcludeTransientIDs (0.00s)
+=== RUN   TestKnowledgeLifecycle
+    knowledge_test.go:93: discovery -> candidate
+    knowledge_test.go:118: d2: success -> verified counted=true
+    knowledge_test.go:118: d2: success -> verified counted=false
+    knowledge_test.go:121: d3: unknown ->  counted=false
+    knowledge_test.go:121: d4: not_applicable ->  counted=false
+    knowledge_test.go:124: d5: invalid -> suspect counted=true
+    knowledge_test.go:127: d6: success -> verified counted=true
+    knowledge_test.go:127: d7: invalid -> suspect counted=true
+    knowledge_test.go:127: d8: invalid -> retired counted=true
+--- PASS: TestKnowledgeLifecycle (0.01s)
+=== RUN   TestKnowledgeRejectsUnsafeOrStaleEvidence
+--- PASS: TestKnowledgeRejectsUnsafeOrStaleEvidence (0.00s)
+PASS
+ok  	browser-bridge/internal/memory	1.444s

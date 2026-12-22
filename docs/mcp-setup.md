@@ -78,20 +78,23 @@ tab-scoped tool below requires `tab_id: number` — use the ids reported by
 | `hover` | Hover over an element | `selector: string`, `tab_id: number`, `timeout_ms?: number` |
 | `get_text` | Get the text content of an element | `selector: string`, `tab_id: number`, `timeout_ms?: number` |
 | `get_html` | Get the raw inner HTML of an element | `selector: string`, `tab_id: number`, `timeout_ms?: number` |
-| `snapshot` | Take a compact, budgeted snapshot of the page's interactive elements and headings, with stable `@eN` refs usable as `selector` elsewhere | `selector?: string`, `filter?: interactive\|full`, `max_chars?: number`, `tab_id: number`, `timeout_ms?: number` |
+| `snapshot` | Default auto returns verified recommendations with page context or an interactive tree. Force interactive for refs and full for text runs | `selector?: string`, `filter?: auto\|interactive\|full`, `max_chars?: number`, `tab_id: number`, `timeout_ms?: number` |
 | `screenshot` | Capture a PNG screenshot of a tab (returns image content) | `tab_id: number`, `timeout_ms?: number` |
 | `pageinfo` | Get title, URL, and active status of a specific tab | `tab_id: number`, `timeout_ms?: number` |
 | `wait_element` | Wait for an element to appear | `selector: string`, `tab_id: number`, `timeout_ms?: number` |
 | `wait_navigation` | Wait for page navigation to complete | `tab_id: number`, `timeout_ms?: number` |
 | `memory_list` | List every host with a learned site card (read-only; does not touch the browser) | — |
+| `memory_feedback` | Report an observed outcome | `operation_id`, `outcome` (`success\|invalid\|not_applicable\|unknown`), optional generic `purpose` |
+| `memory_search` | Find site strategies | `host`, optional `tab_id` and `query` |
 | `memory_show` | Show what was learned about one host: the site card resolved against the last page recorded, then any human-written site guide | `host: string`, `raw?: boolean` |
 | `batch` | Run several commands in one round trip, in order, under one budget | `commands: array` (each `command: string`, `tab_id?: number`, `params?: object`), `timeout_ms?: number` |
 | `batch_cleanup` | List or delete the batch result files on disk (read-only unless asked to delete; does not touch the browser) | `batch_id?: string`, `all?: boolean` |
 
-Every browser-control tool above accepts an optional `timeout_ms` argument. The
-`memory_*` and `batch_cleanup` tools below take neither `tab_id` nor
-`timeout_ms`: they read the store rather than the browser, so they never reach
-the extension's policy gate.
+Every browser-control tool above accepts an optional `timeout_ms` argument. The memory tools run in the control plane. Use `memory_search` with a host and an observed tab to request live read strategies. A recommendation without a Recall ID is advice only.
+
+For a single `snapshot`, `get_text` or `get_html`, pass `recall_id` in place of the selector and filter. Preserve the tab ID. Every single read also reports `learning_eligibility` (`candidate`, `recall_only` or `none`) with a safe `learning_reason`; `candidate` can be saved as a new strategy, while `recall_only` only reports feedback on an existing recall. Admitted selectors are compound structural CSS, including attribute-presence tests and standard WAI-ARIA `role` values such as `tr[role="row"]`; other attribute values are rejected.
+
+Feedback uses the returned `operation_id` and an outcome of `success`, `invalid`, `not_applicable` or `unknown`. A new strategy requires a generic `purpose` of 1–64 characters (letters including Chinese, digits, spaces and ordinary sentence punctuation; no page text, names, accounts, URLs, IDs or markup). Failures carry a stable error code (`unknown_operation`, `read_not_learnable`, `purpose_required`, `invalid_purpose`) plus `reason` and `hint` in `StructuredContent`; a purpose error can be retried with the same `operation_id`. Keep private values out of feedback. A failed read alone cannot establish invalidity.
 
 `batch` is the exception to the timeout rule: its `timeout_ms` is the budget for
 the whole batch, not for one command, and it defaults to 30 seconds rather than

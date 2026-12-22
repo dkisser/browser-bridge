@@ -24,9 +24,10 @@ import (
 // review-and-rollback story in ADR-0019 a UI project instead of `cat` and `git
 // diff`.
 type Store struct {
-	mu    sync.RWMutex
-	dir   string
-	cards map[string]*SiteCard
+	editMu sync.Mutex // serializes read-modify-write across the learner and feedback
+	mu     sync.RWMutex
+	dir    string
+	cards  map[string]*SiteCard
 	// stamps records the file identity each cached card was read from, so a
 	// change made by another process is noticed on the next read.
 	stamps map[string]fileStamp
@@ -233,6 +234,50 @@ func (s *Store) load(host string) (*SiteCard, error) {
 // revision number; the store does not invent one, because the revision is the
 // thing the stream's card_revision record has to agree with.
 func (s *Store) Put(card *SiteCard) error {
+	s.editMu.Lock()
+	defer s.editMu.Unlock()
+	return s.put(card)
+}
+
+// update returns the committed version or nil when the edit declined.
+// The callback changes only its private copy. Keep remote work outside the lock.
+func (s *Store) update(host string, edit func(*SiteCard, bool) bool) (*SiteCard, error) {
+	s.editMu.Lock()
+	defer s.editMu.Unlock()
+	card, err := s.Read(host)
+	if err != nil {
+		return nil, err
+	}
+	created := card == nil
+	if created {
+		card = &SiteCard{Host: host, CreatedAtMs: nowMs()}
+	}
+	if !edit(card, created) {
+		return nil, nil
+	}
+	card.Revision++
+	card.UpdatedAtMs = nowMs()
+	if err := s.put(card); err != nil {
+		return nil, err
+	}
+	return card, nil
+}
+
+// A compression request can outlive its source revision or even the card.
+func (s *Store) cacheCompression(source *SiteCard, text string) error {
+	s.editMu.Lock()
+	defer s.editMu.Unlock()
+	card, err := s.Read(source.Host)
+	if err != nil || card == nil || card.Revision != source.Revision || card.CreatedAtMs != source.CreatedAtMs {
+		return err
+	}
+	card.Compressed = truncate(text, 2000)
+	card.CompressedAtMs = nowMs()
+	card.CompressedRev = card.Revision
+	return s.put(card)
+}
+
+func (s *Store) put(card *SiteCard) error {
 	if card == nil || card.Host == "" {
 		return fmt.Errorf("memory: put card: missing host")
 	}
@@ -272,6 +317,8 @@ func (s *Store) Put(card *SiteCard) error {
 
 // Remove deletes a card. Used by `bridge memory rm` and by the rollback path.
 func (s *Store) Remove(host string) error {
+	s.editMu.Lock()
+	defer s.editMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.cards, host)

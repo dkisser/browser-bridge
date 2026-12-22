@@ -187,7 +187,7 @@ func TestCommandConstruction(t *testing.T) {
 		{name: "pageinfo", args: []string{"pageinfo"}, wantCmd: "pageinfo", wantParams: map[string]any{}},
 		{name: "snapshot bare", args: []string{"snapshot"}, wantCmd: "snapshot", wantParams: map[string]any{}, jsonMode: true},
 		{name: "snapshot full options", args: []string{"snapshot", "--selector", "#app", "--filter", "full", "--max-chars", "5000"}, wantCmd: "snapshot", wantParams: map[string]any{"selector": "#app", "filter": "full", "max_chars": float64(5000)}, jsonMode: true},
-		{name: "snapshot filter interactive is omitted", args: []string{"snapshot", "--filter", "interactive"}, wantCmd: "snapshot", wantParams: map[string]any{}, jsonMode: true},
+		{name: "snapshot force interactive", args: []string{"snapshot", "--filter", "interactive"}, wantCmd: "snapshot", wantParams: map[string]any{"filter": "interactive"}, jsonMode: true},
 		{name: "wait:element default timeout", args: []string{"wait:element", "#x"}, wantCmd: "wait:element", wantParams: map[string]any{"selector": "#x", "timeout": float64(10000)}},
 		{name: "wait:element local timeout", args: []string{"wait:element", "#x", "--timeout", "500"}, wantCmd: "wait:element", wantParams: map[string]any{"selector": "#x", "timeout": float64(500)}},
 		{name: "wait:navigation", args: []string{"wait:navigation"}, wantCmd: "wait:navigation", wantParams: map[string]any{"timeout": float64(10000)}},

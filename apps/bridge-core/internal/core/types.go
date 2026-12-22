@@ -46,12 +46,14 @@ type CommandPayload struct {
 // human-readable text; Denied is there for code that needs the origin,
 // capability or command rather than prose.
 type ResponsePayload struct {
-	Status  string          `json:"status"`
-	Data    json.RawMessage `json:"data,omitempty"`
-	Error   string          `json:"error,omitempty"`
-	Message string          `json:"message,omitempty"`
-	Reason  string          `json:"reason,omitempty"`
-	Denied  *Denial         `json:"denied,omitempty"`
+	Learning *LearningInfo      `json:"learning,omitempty"`
+	Status   string             `json:"status"`
+	Data     json.RawMessage    `json:"data,omitempty"`
+	Error    string             `json:"error,omitempty"`
+	Message  string             `json:"message,omitempty"`
+	Reason   string             `json:"reason,omitempty"`
+	Denied   *Denial            `json:"denied,omitempty"`
+	Memory   *MemoryErrorDetail `json:"memory,omitempty"`
 	// SiteNote is the learned site card the Memory hook wants appended to this
 	// result (ADR-0019). It is deliberately NOT on the wire (`json:"-"`): the
 	// card is presentation, and each adapter composes its own text, so putting

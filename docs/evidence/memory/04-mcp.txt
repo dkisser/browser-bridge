@@ -1,0 +1,8 @@
+go -C apps/bridge-core test -race ./e2e -run TestKnowledgeMCP -count=1 -v
+=== RUN   TestKnowledgeMCP
+    knowledge_test.go:77: feedback success -> candidate
+    knowledge_test.go:84: feedback success -> verified
+    knowledge_test.go:89: feedback unknown -> "counted":false
+--- PASS: TestKnowledgeMCP (0.06s)
+PASS
+ok  	browser-bridge/e2e	1.627s

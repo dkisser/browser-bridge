@@ -1,0 +1,12 @@
+PASS Chrome synthetic inbox / 30 rows / full chars 4707 scoped chars 154 prompt Did this smaller read still answer the question?
+PASS CLI discovery -> candidate
+CLI stdout chars / full baseline 5193 discovery including full, scoped and feedback 5749
+PASS new document with reordered inbox / sender + subject + time + star match / verified
+CLI stdout chars / repeat including interactive, scoped recall and feedback 1572
+PASS second recall ID in same document: no duplicate credit
+PASS gettext replayed content matches
+PASS gethtml replayed content matches
+PASS unknown ID and wrong command rejected before dispatch
+PASS same-document inbox -> sent: rejected; failure includes operationId
+PASS offline card and recommendation, adoption and validation traces
+PASS persisted card excludes fixture content, raw thread IDs, route and document IDs

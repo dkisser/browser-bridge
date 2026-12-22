@@ -132,6 +132,10 @@ func BatchRejection(commands []BatchCommand) string {
 		return fmt.Sprintf("batch has %d commands, limit is %d", len(commands), MaxBatchCommands)
 	}
 	for i, cmd := range commands {
+		var params map[string]json.RawMessage
+		if json.Unmarshal(cmd.Params, &params) == nil && (params["recallId"] != nil || params["recall_id"] != nil || params["_observe"] != nil || params["_view"] != nil) {
+			return fmt.Sprintf("batch command %d uses read metadata reserved for individual calls", i)
+		}
 		switch cmd.Command {
 		case "tab:new":
 			return fmt.Sprintf("batch command %d is tab:new, which is not allowed in a batch: "+

@@ -241,24 +241,32 @@ func newBenchRecordCommand() *cobra.Command {
 				fmt.Fprintf(outw, ", %d oversized read(s)", window.Soft)
 			}
 			fmt.Fprintln(outw, ".")
+			if window.Recommended+window.Adopted+window.Validated+window.Invalid > 0 {
+				fmt.Fprintf(outw, "Read strategies: %d recommended, %d attempts, %d executed successfully, %d confirmed, %d invalid.\n", window.Recommended, window.Adopted, window.Executed, window.Validated, window.Invalid)
+			}
 			if card != "none" {
 				fmt.Fprintf(outw, "Card was %s; the trace shows it was handed over %d time(s), %d entries in total.\n",
 					card, window.WithCard, window.CardLines)
 			}
 			rec := map[string]any{
-				"at":         time.Now().UnixMilli(),
-				"mode":       "live",
-				"task":       task,
-				"host":       host,
-				"ok":         ok,
-				"memory":     card == "used",
-				"cardSeen":   window.WithCard > 0,
-				"cardsShown": window.WithCard,
-				"cardLines":  window.CardLines,
-				"cardUsed":   card == "used",
-				"calls":      window.Calls,
-				"failures":   window.Failures,
-				"soft":       window.Soft,
+				"at":              time.Now().UnixMilli(),
+				"mode":            "live",
+				"task":            task,
+				"host":            host,
+				"ok":              ok,
+				"memory":          card == "used",
+				"cardSeen":        window.WithCard > 0,
+				"recommendations": window.Recommended,
+				"adoptions":       window.Adopted,
+				"executions":      window.Executed,
+				"validations":     window.Validated,
+				"invalid":         window.Invalid,
+				"cardsShown":      window.WithCard,
+				"cardLines":       window.CardLines,
+				"cardUsed":        card == "used",
+				"calls":           window.Calls,
+				"failures":        window.Failures,
+				"soft":            window.Soft,
 				// Same unit as the fixture half: every call, and the budget on
 				// top when the attempt failed. A live run whose every call was
 				// rejected used to record cost 0 — the cheapest possible run, and
@@ -319,6 +327,7 @@ func newBenchRecordCommand() *cobra.Command {
 
 // traceCounts is what the recorded trace says happened in a window.
 type traceCounts struct {
+	Recommended, Adopted, Executed, Validated, Invalid int
 	// Calls is every response in the window, not only the ones the browser
 	// accepted. bench.Score() already made this call — "scoring only rejections
 	// made a wasted call free" — and the live half has to agree with it, or the
@@ -394,6 +403,19 @@ func traceWindow(stream *memory.Stream, host string, since time.Duration) (trace
 				continue
 			}
 			switch r.Kind {
+			case memory.KindRecommendation:
+				out.Recommended++
+			case memory.KindAdoption:
+				out.Adopted++
+				if r.Outcome == memory.OutcomeOK {
+					out.Executed++
+				}
+			case memory.KindFeedback:
+				if r.Outcome == "success" {
+					out.Validated++
+				} else if r.Outcome == "invalid" {
+					out.Invalid++
+				}
 			case memory.KindCardShown:
 				out.WithCard++
 				out.CardLines += r.Entries

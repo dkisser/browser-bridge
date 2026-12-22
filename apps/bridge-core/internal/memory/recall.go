@@ -34,6 +34,7 @@ const DefaultInjectTokens = 400
 // it the snapshot that was fetched anyway and each entry reports the ref it
 // resolves to *now*, or nothing at all.
 type RenderOptions struct {
+	Offline   bool
 	MaxTokens int
 	BrowserID string
 	Resolver  func(Predicate) (string, bool)
@@ -108,6 +109,14 @@ func RenderCard(card *SiteCard, opts RenderOptions) string {
 
 	stale := 0
 	var lines []string
+	if opts.Offline && len(card.Knowledge) > 0 {
+		lines = append(lines, "Read strategies (offline, check on the live page):")
+		for _, k := range card.Knowledge {
+			if safeRead(k.Strategy) && validPurpose(k.Purpose) {
+				lines = append(lines, fmt.Sprintf("  - [%s] %s (%s %s)", k.Status, k.Purpose, k.Strategy.Command, k.Strategy.Params.Selector))
+			}
+		}
+	}
 
 	// Tier 1: the site map. Resolve every predicate against the live page so
 	// the agent gets a ref from *this* snapshot, never a stored one. The header
@@ -580,7 +589,7 @@ func RenderResolvedOffline(card *SiteCard, digest *PageDigest, atMs int64) Offli
 	}
 	if digest == nil {
 		return OfflineRender{
-			Text:    RenderCard(card, RenderOptions{MaxTokens: DefaultInjectTokens}),
+			Text:    RenderCard(card, RenderOptions{Offline: true, MaxTokens: DefaultInjectTokens}),
 			Total:   len(card.Map),
 			Missing: len(card.Map),
 		}
@@ -593,7 +602,7 @@ func RenderResolvedOffline(card *SiteCard, digest *PageDigest, atMs int64) Offli
 		Matched:  len(card.Map) - missing,
 		SeenAtMs: atMs,
 		PageURL:  digest.URL,
-		Text: RenderCard(card, RenderOptions{
+		Text: RenderCard(card, RenderOptions{Offline: true,
 			MaxTokens: DefaultInjectTokens,
 			Resolver:  func(p Predicate) (string, bool) { return digest.Resolve(p) },
 			// Deliberately never the empty default: that string means "the page

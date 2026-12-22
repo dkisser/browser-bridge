@@ -538,10 +538,13 @@
               "type": "string"
             }
           }
+        },
+        "recall_id": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
-        "selector",
         "tab_id"
       ],
       "additionalProperties": false,
@@ -592,10 +595,13 @@
               "type": "string"
             }
           }
+        },
+        "recall_id": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
-        "selector",
         "tab_id"
       ],
       "additionalProperties": false,
@@ -604,7 +610,7 @@
     "name": "get_html"
   },
   {
-    "description": "Take a compact, budgeted snapshot of the page: interactive elements (links, buttons, text boxes, checkboxes, combos) and headings, with stable @eN refs you can pass to other tools as selectors (e.g. \"@e12\"). Use this to see what you can ACT ON. Default filter is \"interactive\"; pass filter=\"full\" for the complete pseudo-tree including text runs, images and structural containers. To READ page content (article body, email subjects, feed items), use get_text instead — it returns plain text and is the right tool for reading. When output is truncated, text runs may be replaced by placeholders (full filter) or dropped (interactive filter); narrow with selector or raise max_chars. Requires a valid tab_id — call tab_list first to discover open tabs.",
+    "description": "Take a compact, budgeted snapshot of the page: interactive elements (links, buttons, text boxes, checkboxes, combos) and headings, with stable @eN refs you can pass to other tools as selectors (e.g. \"@e12\"). Use this to see what you can ACT ON. Start with default auto. Verified page matches return context and recall IDs without a tree. Otherwise auto returns interactive. Force interactive for refs or unrelated tasks; pass filter=\"full\" for the complete pseudo-tree including text runs, images and structural containers. To READ page content (article body, email subjects, feed items), use get_text instead — it returns plain text and is the right tool for reading. When output is truncated, text runs may be replaced by placeholders (full filter) or dropped (interactive filter); narrow with selector or raise max_chars. Requires a valid tab_id — call tab_list first to discover open tabs.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -615,6 +621,7 @@
         "filter": {
           "type": "string",
           "enum": [
+            "auto",
             "interactive",
             "full"
           ]
@@ -658,6 +665,10 @@
               "type": "string"
             }
           }
+        },
+        "recall_id": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -884,5 +895,61 @@
       "type": "object"
     },
     "name": "batch_cleanup"
+  },
+  {
+    "name": "memory_feedback",
+    "description": "Report success, invalid, not_applicable or unknown for a recent operation_id. Check learning_eligibility on the read result first: candidate means the read can be saved as a new strategy with outcome=success and a generic purpose (1-64 letters including Chinese, digits, spaces and ordinary punctuation such as . , ' ? — no page text, names, accounts, URLs, IDs or markup); recall_only means report the recalled strategy's outcome (it cannot create a new candidate); none means the read cannot create a candidate. On failure, read the structured error code (unknown_operation, read_not_learnable, purpose_required, invalid_purpose) and follow its hint — a purpose error can be retried with the same operation_id.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "description": "operation_id returned by a single snapshot, get_text or get_html call"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "success",
+            "invalid",
+            "not_applicable",
+            "unknown"
+          ]
+        },
+        "purpose": {
+          "type": "string",
+          "description": "Generic purpose for a new strategy (1-64 letters including Chinese, digits, spaces and ordinary punctuation; no page text, names, accounts, URLs, IDs or markup)"
+        }
+      },
+      "required": [
+        "operation_id",
+        "outcome"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "memory_search",
+    "description": "Search knowledge by host and optional query. Supply tab_id after observing a page to receive executable recommendations.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "tab_id": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "additionalProperties": false
+    }
   }
 ]

@@ -4,6 +4,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -75,12 +76,30 @@ func (s *MCPServer) dispatch(ctx context.Context, req *mcp.CallToolRequest, tool
 	if result.Status != "ok" {
 		// A failed call still got recorded by the router; there is no card to
 		// add to an error, and ADR-0003's recovery text already says what to do.
-		return core.ResponsePayload{}, toolError(toolName, commandErrorMessage(result, errFallback))
+		fail := toolError(toolName, appendSiteNote(commandErrorMessage(result, errFallback), result))
+		if result.Memory != nil {
+			fail.StructuredContent = map[string]any{
+				"status":  "error",
+				"error":   result.Error,
+				"message": result.Message,
+				"reason":  result.Memory.Reason,
+				"hint":    result.Memory.Hint,
+			}
+		}
+		return core.ResponsePayload{}, fail
 	}
 	// Ask for the card *after* the call succeeded, so the hook's view of where
 	// the tab is (recorded on the result) is already up to date. The note rides
 	// on the payload in-process; the executors below decide whether to render it.
 	if s.memory != nil {
+		if spec.name == "snapshot" && result.Learning != nil && len(result.Learning.Recommendations) > 0 {
+			var meta struct {
+				Mode string `json:"mode"`
+			}
+			if json.Unmarshal(result.Data, &meta) == nil && meta.Mode == "context" {
+				return result, nil
+			}
+		}
 		// The same tab the router keyed the result on. tab:new is addressed to
 		// no tab and lands on one, so asking with spec.tabID here would ask
 		// about tab 0 — a key nothing ever holds a host for — and the landing
@@ -97,6 +116,9 @@ func (s *MCPServer) dispatch(ctx context.Context, req *mcp.CallToolRequest, tool
 // "what this site looked like last time" from "what this call just said" — the
 // first may be out of date, the second cannot be.
 func appendSiteNote(text string, result core.ResponsePayload) string {
+	if note := learningText(result.Learning); note != "" {
+		text += "\n\n" + note
+	}
 	if result.SiteNote == "" {
 		return text
 	}
@@ -230,7 +252,7 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 			"elements (links, buttons, text boxes, checkboxes, combos) and " +
 			"headings, with stable @eN refs you can pass to other tools as " +
 			"selectors (e.g. \"@e12\"). Use this to see what you can ACT ON. " +
-			"Default filter is \"interactive\"; pass filter=\"full\" for the " +
+			"Start with default auto. Verified page matches return context and recall IDs without a tree. Otherwise auto returns interactive. Force interactive for refs or unrelated tasks; pass filter=\"full\" for the " +
 			"complete pseudo-tree including text runs, images and structural " +
 			"containers. To READ page content (article body, email subjects, " +
 			"feed items), use get_text instead — it returns plain text and is " +
@@ -285,6 +307,18 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 			"editable from here.",
 		InputSchema: toolInputSchemas["memory_show"],
 	}, s.executeMemoryShow)
+	mcp.AddTool(mcpServer, &mcp.Tool{
+		Name: "memory_feedback",
+		Description: "Report success, invalid, not_applicable or unknown for a recent operation_id. " +
+			"Check learning_eligibility on the read result first: candidate means the read can be saved as a new strategy " +
+			"with outcome=success and a generic purpose (1-64 letters including Chinese, digits, spaces and ordinary punctuation " +
+			"such as . , ' ? — no page text, names, accounts, URLs, IDs or markup); recall_only means report the recalled strategy's outcome " +
+			"(it cannot create a new candidate); none means the read cannot create a candidate. " +
+			"On failure, read the structured error code (unknown_operation, read_not_learnable, purpose_required, invalid_purpose) " +
+			"and follow its hint — a purpose error can be retried with the same operation_id.",
+		InputSchema: toolInputSchemas["memory_feedback"],
+	}, s.executeFeedback)
+	mcp.AddTool(mcpServer, &mcp.Tool{Name: "memory_search", Description: "Search knowledge by host and optional query. Supply tab_id after observing a page to receive executable recommendations.", InputSchema: toolInputSchemas["memory_search"]}, s.executeSearch)
 	// The batch tool runs several commands in one round trip. It is the one
 	// tool here that is about the shape of a task rather than about the
 	// browser: it exists to cut the number of agent turns, and its
@@ -342,6 +376,7 @@ func (a DOMArgs) guard() core.DOMGuard {
 }
 
 type selectorTabArgs struct {
+	RecallID string `json:"recall_id,omitempty"`
 	DOMArgs
 	Selector  string `json:"selector"`
 	TabID     int    `json:"tab_id"`

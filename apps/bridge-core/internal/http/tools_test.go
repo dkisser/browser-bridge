@@ -256,7 +256,7 @@ func TestCommandTools(t *testing.T) {
 			args:        map[string]any{"tab_id": 1},
 			respond:     core.ResponsePayload{Status: "ok", Data: []byte(`{"documentId":"doc","snapshot":"snap","truncated":false,"nodes_total":5,"nodes_emitted":3,"tier":1}`)},
 			wantCommand: "snapshot",
-			wantParams:  map[string]any{"filter": "interactive", "max_chars": float64(8000), "tabId": float64(1)},
+			wantParams:  map[string]any{"filter": "auto", "max_chars": float64(8000), "tabId": float64(1)},
 			wantText:    "document_id: doc\nsnap\n\n[3/5 nodes | tier=1]",
 		},
 		{

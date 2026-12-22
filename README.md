@@ -121,7 +121,7 @@ The tools enforce three mechanisms instead of leaving them to the model's judgme
 
 Use the **documentId** from the original snapshot for DOM actions and all Ref reads (CLI `--document-id`, MCP `document_id`, batch `params.documentId`). After navigation take a fresh snapshot. Upgrade the extension and client together.
 
-1. **Observe first.** `snapshot` returns a budgeted pseudo-tree of interactive elements and headings (typically 3–8K characters) with stable `@eN` refs, so every subsequent read has a target.
+1. **Observe first.** A single `snapshot` defaults to `auto`. A live match for verified knowledge returns `mode: context` with read recommendations. Otherwise it returns an interactive tree. Use `--filter interactive` for guaranteed refs or `--filter full` for text runs. Consumers expecting a `snapshot` string should request a tree explicitly.
 2. **Read the container, not the page.** Follow an `@eN` ref, or a candidate container from an error message, and `get_text` only the node that holds the signal. Rendered text also skips hidden subtrees, scripts, and styles.
 3. **Hard caps as guardrails.** Results over 100K characters are rejected before they can enter the context window; the rejection reports the exact size, so even a failed dump teaches the model to read narrower.
 

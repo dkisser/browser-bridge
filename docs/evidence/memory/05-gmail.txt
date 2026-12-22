@@ -1,0 +1,5 @@
+Existing Chrome profile, Gmail inbox, read only. No stored message text.
+documentId present: False operationId present: False
+full chars: 45981 scoped chars: 640 truncated: False False
+scoped rows: 1 text runs: 4
+exact first message row match ignoring indentation and Ref numbering: True

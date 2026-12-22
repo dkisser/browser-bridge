@@ -81,10 +81,13 @@ func (s *MCPServer) executeTabList(ctx context.Context, req *mcp.CallToolRequest
 
 // executeGettext is executeGettext in src/mcp/tools/get-text.ts.
 func (s *MCPServer) executeGettext(ctx context.Context, req *mcp.CallToolRequest, args selectorTabArgs) (*mcp.CallToolResult, any, error) {
+	if args.Selector == "" && args.RecallID == "" {
+		return toolError("read", "provide selector or recall_id"), nil, nil
+	}
 	result, fail := s.dispatch(ctx, req, "get_text", commandSpec{
 		name:   "gettext",
 		tabID:  args.TabID,
-		params: selectorTabParams{DOMGuard: args.guard(), Selector: args.Selector, TabID: args.TabID},
+		params: readParams(args),
 	}, args.TimeoutMS, "gettext failed")
 	if fail != nil {
 		return fail, nil, nil
@@ -97,24 +100,27 @@ func (s *MCPServer) executeGettext(ctx context.Context, req *mcp.CallToolRequest
 		text = *data.Text
 	}
 	if jsTrimSpace(text) == "" {
-		return toolText(selectorMatchedButEmptyMessage(args.Selector)), nil, nil
+		return toolText(appendSiteNote(selectorMatchedButEmptyMessage(args.Selector), result)), nil, nil
 	}
 	if n := core.UTF16Length(text); n > maxReadResultChars {
-		return toolError("get_text", fmt.Sprintf("get_text matched %d chars — almost certainly "+
+		return toolError("get_text", appendSiteNote(fmt.Sprintf("get_text matched %d chars — almost certainly "+
 			"whole-page text (nav, ads, sidebars included), not the "+
 			"content you want. Take a snapshot to find the content "+
-			"container, then narrow with a selector.", n)), nil, nil
+			"container, then narrow with a selector.", n), result)), nil, nil
 	}
-	return toolText(text), nil, nil
+	return toolText(appendSiteNote(text, result)), nil, nil
 }
 
 // executeGethtml is executeGethtml in src/mcp/tools/get-html.ts. Where the TS
 // crashes on a missing data field, a missing html reads as "" here.
 func (s *MCPServer) executeGethtml(ctx context.Context, req *mcp.CallToolRequest, args selectorTabArgs) (*mcp.CallToolResult, any, error) {
+	if args.Selector == "" && args.RecallID == "" {
+		return toolError("read", "provide selector or recall_id"), nil, nil
+	}
 	result, fail := s.dispatch(ctx, req, "get_html", commandSpec{
 		name:   "gethtml",
 		tabID:  args.TabID,
-		params: selectorTabParams{DOMGuard: args.guard(), Selector: args.Selector, TabID: args.TabID},
+		params: readParams(args),
 	}, args.TimeoutMS, "gethtml failed")
 	if fail != nil {
 		return fail, nil, nil
@@ -122,15 +128,16 @@ func (s *MCPServer) executeGethtml(ctx context.Context, req *mcp.CallToolRequest
 	var data gethtmlResult
 	_ = json.Unmarshal(result.Data, &data)
 	if n := core.UTF16Length(data.HTML); n > maxReadResultChars {
-		return toolError("get_html", fmt.Sprintf("get_html matched %d chars — almost certainly "+
+		return toolError("get_html", appendSiteNote(fmt.Sprintf("get_html matched %d chars — almost certainly "+
 			"whole-page chrome (nav, ads, sidebars), not the content you "+
 			"want. Take a snapshot to find the content container, then "+
-			"narrow with a selector.", n)), nil, nil
+			"narrow with a selector.", n), result)), nil, nil
 	}
-	return toolText(data.HTML), nil, nil
+	return toolText(appendSiteNote(data.HTML, result)), nil, nil
 }
 
 type snapshotArgs struct {
+	RecallID string `json:"recall_id,omitempty"`
 	DOMArgs
 	Selector  *string `json:"selector,omitempty"`
 	Filter    *string `json:"filter,omitempty"`
@@ -141,7 +148,7 @@ type snapshotArgs struct {
 
 // executeSnapshot is executeSnapshot in src/mcp/tools/snapshot.ts.
 func (s *MCPServer) executeSnapshot(ctx context.Context, req *mcp.CallToolRequest, args snapshotArgs) (*mcp.CallToolResult, any, error) {
-	filter := "interactive"
+	filter := "auto"
 	if args.Filter != nil {
 		filter = *args.Filter
 	}
@@ -149,22 +156,26 @@ func (s *MCPServer) executeSnapshot(ctx context.Context, req *mcp.CallToolReques
 	if args.MaxChars != nil {
 		maxChars = *args.MaxChars
 	}
-	result, fail := s.dispatch(ctx, req, "snapshot", commandSpec{
-		name:  "snapshot",
-		tabID: args.TabID,
-		params: snapshotParams{
-			DOMGuard: args.guard(),
-			Selector: args.Selector,
-			Filter:   filter,
-			MaxChars: maxChars,
-			TabID:    args.TabID,
-		},
-	}, args.TimeoutMS, "snapshot failed")
+	var params any = snapshotParams{DOMGuard: args.guard(), Selector: args.Selector, Filter: filter, MaxChars: maxChars, TabID: args.TabID}
+	if args.RecallID != "" {
+		if args.Selector != nil || args.Filter != nil || args.Expected != nil {
+			return toolError("snapshot", "cannot override recalled target"), nil, nil
+		}
+		recall := map[string]any{"recallId": args.RecallID, "documentId": args.DocumentID}
+		if args.MaxChars != nil {
+			recall["max_chars"] = *args.MaxChars
+		}
+		params = recall
+	}
+	result, fail := s.dispatch(ctx, req, "snapshot", commandSpec{name: "snapshot", tabID: args.TabID, params: params}, args.TimeoutMS, "snapshot failed")
 	if fail != nil {
 		return fail, nil, nil
 	}
 	var data snapshotResult
 	_ = json.Unmarshal(result.Data, &data)
+	if data.Mode == "context" {
+		return toolText(fmt.Sprintf("mode: context\ndocument_id: %s\nPage: %s | %s\nUse a relevant recall_id or request filter=interactive for refs.\n%s", data.DocumentID, data.Title, data.URL, learningText(result.Learning))), nil, nil
+	}
 	truncated := ""
 	if data.Truncated {
 		truncated = " | truncated"

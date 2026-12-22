@@ -1,0 +1,7 @@
+go -C apps/bridge-core test -race ./internal/http -run TestToolsListMatchesTheContract|TestDocsListEveryToolTheFixturePins -v -count=1
+=== RUN   TestToolsListMatchesTheContract
+--- PASS: TestToolsListMatchesTheContract (0.06s)
+=== RUN   TestDocsListEveryToolTheFixturePins
+--- PASS: TestDocsListEveryToolTheFixturePins (0.00s)
+PASS
+ok  	browser-bridge/internal/http	1.579s
