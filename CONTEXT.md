@@ -6,6 +6,9 @@ Browser Bridge lets LLM agents drive a user-controlled browser: reading pages, a
 
 ### Page representation
 
+**Auto snapshot**:
+A single unscoped snapshot first checks the live page against verified read strategies. A match returns page context and executable recommendations without generating a tree or replacing refs. Otherwise it returns an interactive tree with any applicable suggestions (ADR-0061).
+
 **Snapshot**:
 The compact representation of a web page's action surface — an indented pseudo-tree plus per-element refs, produced on demand rather than shipped raw. Biased toward interactive elements and structure; when the budget tightens, body text is trimmed before interactive elements are. Agents read it to find what they can act on; reading what a page says is the Page text job.
 _Avoid_: fetch, page fetch, scrape, accessibility snapshot
@@ -27,7 +30,7 @@ The observable meaning of a control, including its role, name, destination and t
 _Avoid_: business identity
 
 **Ref**:
-A short handle (`@e12`) assigned to an element when it appears in a Snapshot; every element-addressing command accepts it in place of a selector. Within one document, a Ref stays with the same DOM element while its target semantics remain unchanged. It resolves only while that element belongs to the document and was indexed by the latest successful Snapshot, including a scoped one. Take a new Snapshot after navigation and send its Document ID on every Ref access (ADR-0050).
+A short handle (`@e12`) assigned to an element when it appears in a Snapshot; every element-addressing command accepts it in place of a selector. Within one document, a Ref stays with the same DOM element while its target semantics remain unchanged. It resolves only while that element belongs to the document and was indexed by the latest successful tree snapshot, including a scoped one. Take a new Snapshot after navigation and send its Document ID on every Ref access (ADR-0050).
 _Avoid_: locator, xpath, element id
 
 ### System shape
@@ -101,6 +104,10 @@ The durable record of what the agent did in the browser and when — the account
 _Avoid_: audit log, activity log
 
 ### Learned knowledge
+
+See the [learning glossary](GLOSSARY.md) for the distinction between Trace, Experience, Site Knowledge, and Routine.
+
+Every single `snapshot`, `gettext` or `gethtml` reports a service-computed `learningEligibility` (`candidate`, `recall_only` or `none`) with a page-free reason code, using the same classifier that validates `memory_feedback` (ADR-0062). Feedback failures return distinct codes (`unknown_operation`, `read_not_learnable`, `purpose_required`, `invalid_purpose`) with a next-step hint; fixing a purpose can retry the same Operation ID. Candidate selectors admit compound structural CSS including standard WAI-ARIA `role` values, and purposes admit 1–64 runes of letters, digits, spaces and ordinary sentence punctuation while rejecting accounts, URLs, IDs and markup (ADR-0063).
 
 **Trace**:
 The append-only record of what the agent actually did in the browser, captured at the Control plane and reduced to structure: the commands issued, their outcome, and a structural digest of the page — never page text, never what the user typed. The raw material a Memory is derived from, and preserved after derivation. An Operational log answers "why is it misbehaving"; a Trace answers "what did the agent do, and did it work". The Audit trail is a view over a Trace, not a separate record.

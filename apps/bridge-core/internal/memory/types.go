@@ -35,7 +35,10 @@ const (
 	// tell those apart reports "the card did not help" for what is really "the
 	// card was never offered". It is also the only part of the live benchmark
 	// the agent cannot report honestly about itself.
-	KindCardShown = "card_shown"
+	KindCardShown      = "card_shown"
+	KindRecommendation = "knowledge_shown"
+	KindAdoption       = "knowledge_adopted"
+	KindFeedback       = "knowledge_feedback"
 	// KindCardStale records that a card was *observed* not to match the page
 	// it was verified against. It is deliberately not a KindCardRevision: the
 	// card did not change, so there is no new revision to number, and the
@@ -98,21 +101,22 @@ const SoftFailureThreshold = 60_000
 // there is no cross-process contract here (unlike the envelope, which ADR-0012
 // froze), so they are spelled out rather than abbreviated.
 type TraceRecord struct {
-	Kind     string         `json:"kind"`
-	AtMs     int64          `json:"at"`
-	Envelope string         `json:"env,omitempty"`
-	Command  string         `json:"cmd,omitempty"`
-	TabID    int            `json:"tab,omitempty"`
-	Browser  string         `json:"browser,omitempty"`
-	Host     string         `json:"host,omitempty"`
-	Args     map[string]any `json:"args,omitempty"`
-	Outcome  string         `json:"out,omitempty"`
-	ErrCode  string         `json:"err,omitempty"`
-	ErrMsg   string         `json:"msg,omitempty"`
-	ResultSz int            `json:"sz,omitempty"`
-	Page     *PageDigest    `json:"page,omitempty"`
-	Revision *CardRevision  `json:"rev,omitempty"`
-	Run      *LearnRun      `json:"run,omitempty"`
+	KnowledgeID string         `json:"knowledgeId,omitempty"`
+	Kind        string         `json:"kind"`
+	AtMs        int64          `json:"at"`
+	Envelope    string         `json:"env,omitempty"`
+	Command     string         `json:"cmd,omitempty"`
+	TabID       int            `json:"tab,omitempty"`
+	Browser     string         `json:"browser,omitempty"`
+	Host        string         `json:"host,omitempty"`
+	Args        map[string]any `json:"args,omitempty"`
+	Outcome     string         `json:"out,omitempty"`
+	ErrCode     string         `json:"err,omitempty"`
+	ErrMsg      string         `json:"msg,omitempty"`
+	ResultSz    int            `json:"sz,omitempty"`
+	Page        *PageDigest    `json:"page,omitempty"`
+	Revision    *CardRevision  `json:"rev,omitempty"`
+	Run         *LearnRun      `json:"run,omitempty"`
 	// ContentSz is the size of a *read's content* in characters, set only for
 	// the commands whose whole purpose is returning text (`gettext`, `gethtml`).
 	// It is separate from ResultSz on purpose: ResultSz is the magnitude of the
@@ -228,8 +232,56 @@ type ProcedureEntry struct {
 // enough to be worth refusing.
 const ProcedureCorroboration = 2
 
+// KnowledgeEntry holds a reusable strategy (ADR-0057). Its version changes
+// with the strategy, independently of card revisions and feedback counts.
+type KnowledgeEntry struct {
+	ID      string          `json:"id"`
+	Version int             `json:"version"`
+	Purpose string          `json:"purpose"`
+	Status  KnowledgeStatus `json:"status"`
+	// The site is already identified by SiteCard.Host.
+	Applicability KnowledgeScope    `json:"applicability"`
+	Strategy      ReadStrategy      `json:"strategy"`
+	Evidence      KnowledgeEvidence `json:"evidence"`
+}
+
+type KnowledgeStatus string
+
+const (
+	KnowledgeCandidate KnowledgeStatus = "candidate"
+	KnowledgeVerified  KnowledgeStatus = "verified"
+	KnowledgeSuspect   KnowledgeStatus = "suspect"
+	KnowledgeRetired   KnowledgeStatus = "retired"
+)
+
+type KnowledgeScope struct {
+	Landmarks string `json:"landmarks,omitempty"`
+	Page      string `json:"page,omitempty"`
+}
+
+type ReadStrategy struct {
+	Command string     `json:"command"`
+	Params  ReadParams `json:"params"`
+}
+
+// Explicit fields prevent copying arbitrary wire arguments into long-lived cards.
+type ReadParams struct {
+	Selector string `json:"selector"`
+	Filter   string `json:"filter,omitempty"`
+	MaxChars int    `json:"max_chars,omitempty"`
+}
+
+type KnowledgeEvidence struct {
+	Validations         []string `json:"validations,omitempty"`
+	ConsecutiveFailures int      `json:"consecutiveFailures,omitempty"`
+	Successes           int      `json:"successes"`
+	Failures            int      `json:"failures"`
+	LastVerifiedAtMs    int64    `json:"lastVerifiedAt,omitempty"`
+}
+
 // SiteCard is the Memory for one host (CONTEXT.md).
 type SiteCard struct {
+	Knowledge   []KnowledgeEntry `json:"knowledge,omitempty"`
 	Host        string           `json:"host"`
 	Revision    int              `json:"rev"`
 	UpdatedAtMs int64            `json:"updatedAt"`

@@ -1,0 +1,7 @@
+go -C apps/bridge-core test -race ./internal/memory -run TestKnowledge -v -count=1
+=== RUN   TestKnowledgeSurvivesLegacyLearningAndRestart
+--- PASS: TestKnowledgeSurvivesLegacyLearningAndRestart (0.01s)
+=== RUN   TestKnowledgeParamsExcludeTransientIDs
+--- PASS: TestKnowledgeParamsExcludeTransientIDs (0.00s)
+PASS
+ok  	browser-bridge/internal/memory	1.576s

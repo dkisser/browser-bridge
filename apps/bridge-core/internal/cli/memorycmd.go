@@ -28,7 +28,7 @@ func newMemoryCommand(g *globals) *cobra.Command {
 		Use:   "memory",
 		Short: "Inspect and manage the learned site cards (self-learning store)",
 		Long: "Inspect and manage what the control plane has learned about driving sites.\n\n" +
-			"Everything here reads or writes files under $BB_HOME/data and works with the\n" +
+			"Feedback and search require the running service. Other commands work with the\n" +
 			"service stopped. A card is a claim about a site that may be out of date, so\n" +
 			"reading one before trusting it is the intended use.",
 	}
@@ -40,6 +40,7 @@ func newMemoryCommand(g *globals) *cobra.Command {
 		newMemoryRemoveCommand(g),
 		newMemoryBenchCommand(),
 	)
+	cmd.AddCommand(onlineMemoryCommands(g)...)
 	return cmd
 }
 
@@ -74,6 +75,7 @@ func newMemoryListCommand(g *globals) *cobra.Command {
 					Host       string `json:"host"`
 					Revision   int    `json:"revision"`
 					UpdatedAt  string `json:"updatedAt"`
+					Knowledge  int    `json:"knowledge,omitempty"`
 					Map        int    `json:"map"`
 					Failures   int    `json:"failures"`
 					Procedures int    `json:"procedures"`
@@ -89,10 +91,10 @@ func newMemoryListCommand(g *globals) *cobra.Command {
 					// whose host field is stale would otherwise be listed under
 					// a name that `memory show` then denies.
 					rows = append(rows, row{
-						Host:       h,
-						Revision:   card.Revision,
-						UpdatedAt:  memory.FormatMs(card.UpdatedAtMs),
-						Map:        len(card.Map),
+						Host:      h,
+						Revision:  card.Revision,
+						UpdatedAt: memory.FormatMs(card.UpdatedAtMs),
+						Knowledge: len(card.Knowledge), Map: len(card.Map),
 						Failures:   len(card.Failures),
 						Procedures: len(card.Procedures),
 					})
@@ -176,7 +178,7 @@ func newMemoryShowCommand(g *globals) *cobra.Command {
 				printGuide(cmd, env.DataDir(), host)
 				return err
 			}
-			rendered := memory.RenderCard(card, memory.RenderOptions{MaxTokens: memory.DefaultInjectTokens})
+			rendered := memory.RenderCard(card, memory.RenderOptions{Offline: true, MaxTokens: memory.DefaultInjectTokens})
 			if rendered == "" {
 				fmt.Fprintf(cmd.ErrOrStderr(), "card for %s is empty\n", host)
 				printGuide(cmd, env.DataDir(), host)
@@ -230,7 +232,7 @@ func showCardJSON(cmd *cobra.Command, g *globals, dataDir, host string) error {
 			host, readErr, store.Path(host))
 	case card != nil:
 		out.Card = card
-		out.Rendered = memory.RenderCard(card, memory.RenderOptions{MaxTokens: memory.DefaultInjectTokens})
+		out.Rendered = memory.RenderCard(card, memory.RenderOptions{Offline: true, MaxTokens: memory.DefaultInjectTokens})
 	}
 
 	guide, gerr := memory.ReadGuide(dataDir, host)
@@ -290,7 +292,7 @@ func showResolved(cmd *cobra.Command, host string, card *memory.SiteCard) error 
 		// resolve against. The readable halves still print, so this is a warning
 		// rather than an error — but it is ErrReported, because a script that
 		// asked to resolve and got an unresolved map has not been answered.
-		fmt.Fprintln(out, memory.RenderCard(card, memory.RenderOptions{MaxTokens: memory.DefaultInjectTokens}))
+		fmt.Fprintln(out, memory.RenderCard(card, memory.RenderOptions{Offline: true, MaxTokens: memory.DefaultInjectTokens}))
 		fmt.Fprintf(cmd.ErrOrStderr(),
 			"No page recorded for %s yet, so the site map cannot be resolved. Visit the site and run a\nsnapshot, then try again — the digest is kept in the trace, so nothing else is needed.\n", host)
 		return ErrReported

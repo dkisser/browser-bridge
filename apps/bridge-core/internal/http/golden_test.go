@@ -42,8 +42,8 @@ func TestToolsListMatchesTheContract(t *testing.T) {
 	if uerr := json.Unmarshal(data, &fixture); uerr != nil {
 		t.Fatalf("parse fixture: %v", uerr)
 	}
-	if len(fixture) != 26 {
-		t.Fatalf("fixture has %d tools, want 26", len(fixture))
+	if len(fixture) != 28 {
+		t.Fatalf("fixture has %d tools, want 28", len(fixture))
 	}
 
 	srv := newTestServer(&fakeRouter{}, nil)

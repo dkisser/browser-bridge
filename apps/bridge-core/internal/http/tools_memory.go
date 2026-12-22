@@ -76,6 +76,7 @@ type memoryListRow struct {
 	Host       string `json:"host"`
 	Revision   int    `json:"revision"`
 	UpdatedAt  string `json:"updatedAt"`
+	Knowledge  int    `json:"knowledge,omitempty"`
 	Map        int    `json:"map"`
 	Failures   int    `json:"failures"`
 	Procedures int    `json:"procedures"`
@@ -112,10 +113,10 @@ func (s *MCPServer) executeMemoryList(_ context.Context, _ *mcp.CallToolRequest,
 			// a host that memory_show then reports as never learned, which is the
 			// list-and-show disagreement this tool exists to avoid. (The CLI reads
 			// card.Host and inherits the same defect; it is fixed there too.)
-			Host:       h,
-			Revision:   card.Revision,
-			UpdatedAt:  memory.FormatMs(card.UpdatedAtMs),
-			Map:        len(card.Map),
+			Host:      h,
+			Revision:  card.Revision,
+			UpdatedAt: memory.FormatMs(card.UpdatedAtMs),
+			Knowledge: len(card.Knowledge), Map: len(card.Map),
 			Failures:   len(card.Failures),
 			Procedures: len(card.Procedures),
 		})
@@ -240,7 +241,7 @@ func renderCardOffline(reader MemoryReader, host string, card *memory.SiteCard) 
 		fmt.Fprintf(&b, "The trace could not be read (%v), so the site map is not shown at all —\n"+
 			"the card below is its own unchecked claim. Try memory_show again; if it keeps\n"+
 			"failing, the trace is damaged and `bridge memory history <host>` will say so.\n\n%s\n",
-			err, memory.RenderCard(card, memory.RenderOptions{MaxTokens: memory.DefaultInjectTokens}))
+			err, memory.RenderCard(card, memory.RenderOptions{Offline: true, MaxTokens: memory.DefaultInjectTokens}))
 		return b.String()
 	}
 	if digest == nil {

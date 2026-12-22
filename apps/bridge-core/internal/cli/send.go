@@ -49,6 +49,7 @@ func bindDocument(g *globals, command string, params map[string]any) error {
 // sendCommand is apps/cli/src/commands/sendCommand.ts: dial, send one
 // command envelope, unwrap the response payload.
 func sendCommand(ctx context.Context, g *globals, command string, params map[string]any) (json.RawMessage, error) {
+	g.learning = nil
 	if g.browser == "" {
 		//nolint:staticcheck // ST1005: user-facing text mirrors the TS CLI.
 		return nil, errors.New("Required: --browser <id>")
@@ -86,11 +87,21 @@ func sendCommand(ctx context.Context, g *globals, command string, params map[str
 	if err := json.Unmarshal(env.Payload, &payload); err != nil {
 		return nil, fmt.Errorf("decode response payload %s: %w", env.Payload, err)
 	}
+	g.learning = payload.Learning
 	if payload.Status == "error" {
-		return nil, errors.New(responseError(payload, "Unknown error"))
+		ce := &commandError{Message: responseError(payload, "Unknown error")}
+		if payload.Memory != nil {
+			ce.Code = payload.Memory.Code
+			ce.Reason = payload.Memory.Reason
+			ce.Hint = payload.Memory.Hint
+		}
+		return nil, ce
 	}
 	if len(payload.Data) == 0 || string(payload.Data) == "null" {
 		return json.RawMessage(`{"status":"ok"}`), nil
+	}
+	if g.json {
+		return withLearning(payload.Data, payload.Learning), nil
 	}
 	return payload.Data, nil
 }
@@ -181,13 +192,27 @@ func responseError(payload core.ResponsePayload, fallback string) string {
 
 // dispatch runs one browser command and prints the result, the TS
 // dispatchCommand.
+// commandError carries the wire error code and optional memory error detail
+// from sendCommand to the CLI's JSON and human error renderers.
+type commandError struct {
+	Code    string
+	Message string
+	Reason  string
+	Hint    string
+}
+
+func (e *commandError) Error() string { return e.Message }
+
 func dispatch(cmd *cobra.Command, g *globals, command string, params map[string]any) error {
 	data, err := sendCommand(cmd.Context(), g, command, params)
 	if err != nil {
-		return fail(cmd, g, "command_failed", err.Error())
+		return failError(cmd, g, err)
 	}
 	if err := printData(cmd, g, data); err != nil {
 		return err
+	}
+	if !g.json {
+		showLearning(cmd, g.learning)
 	}
 	printGuideHint(cmd, g, command, params, data)
 	return nil
@@ -439,19 +464,33 @@ var browserCommands = []browserCommand{
 
 func registerBrowserCommands(root *cobra.Command, g *globals) {
 	for _, bc := range browserCommands {
-		root.AddCommand(&cobra.Command{
+		var recall string
+		c := &cobra.Command{
 			Use:     bc.use,
 			Aliases: bc.aliases,
 			Short:   bc.short,
 			Args:    bc.args,
 			RunE: func(cmd *cobra.Command, args []string) error {
+				if recall != "" {
+					return dispatch(cmd, g, bc.command, map[string]any{"recallId": recall})
+				}
 				params, err := bc.params(g, args)
 				if err != nil {
 					return fail(cmd, g, "command_failed", err.Error())
 				}
 				return dispatch(cmd, g, bc.command, params)
 			},
-		})
+		}
+		if core.IsReadCommand(bc.command) {
+			c.Flags().StringVar(&recall, "recall-id", "", "Use a recommended read instead of a selector")
+			c.Args = func(cmd *cobra.Command, args []string) error {
+				if recall != "" {
+					return cobra.NoArgs(cmd, args)
+				}
+				return bc.args(cmd, args)
+			}
+		}
+		root.AddCommand(c)
 	}
 }
 
@@ -464,26 +503,32 @@ type snapshotResult = core.SnapshotResult
 // newSnapshotCommand is the snapshot registration in the TS CLI, including
 // its bespoke human output (snapshot text + stats line).
 func newSnapshotCommand(g *globals) *cobra.Command {
-	var selector, filter string
+	var selector, filter, recall string
 	var maxChars int
 	cmd := &cobra.Command{
 		Use:   "snapshot",
-		Short: "Take a compact snapshot of the page (default: interactive elements + headings; use --filter full for the complete tree)",
+		Short: "Take a compact snapshot of the page (default: verified recommendations or interactive tree; use --filter interactive for refs)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			params := map[string]any{}
+			if recall != "" {
+				params["recallId"] = recall
+			}
 			if selector != "" {
 				params["selector"] = selector
 			}
-			if filter == "full" {
-				params["filter"] = "full"
+			if filter != "" {
+				if filter != "full" && filter != "interactive" && filter != "auto" {
+					return fail(cmd, g, "invalid_filter", "expected auto, interactive or full")
+				}
+				params["filter"] = filter
 			}
 			if cmd.Flags().Changed("max-chars") {
 				params["max_chars"] = maxChars
 			}
 			data, err := sendCommand(cmd.Context(), g, "snapshot", params)
 			if err != nil {
-				return fail(cmd, g, "command_failed", err.Error())
+				return failError(cmd, g, err)
 			}
 			if g.json {
 				return printData(cmd, g, data)
@@ -492,8 +537,13 @@ func newSnapshotCommand(g *globals) *cobra.Command {
 			if err := json.Unmarshal(data, &result); err != nil {
 				return fail(cmd, g, "command_failed", fmt.Sprintf("decode snapshot result: %v", err))
 			}
+			showLearning(cmd, g.learning)
 			if result.DocumentID != "" {
 				fmt.Fprintln(cmd.OutOrStdout(), "documentId:", result.DocumentID)
+			}
+			if result.Mode == "context" {
+				fmt.Fprintf(cmd.OutOrStdout(), "mode: context\nPage: %s | %s\nUse a relevant recall ID or request --filter interactive for refs.\n", result.Title, result.URL)
+				return nil
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), result.Snapshot)
 			fmt.Fprintf(cmd.OutOrStdout(), "[nodes: %d/%d | tier: %d | truncated: %t]\n",
@@ -501,8 +551,9 @@ func newSnapshotCommand(g *globals) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&recall, "recall-id", "", "Use a recommended snapshot strategy")
 	cmd.Flags().StringVar(&selector, "selector", "", "Limit snapshot to this selector (default: whole page)")
-	cmd.Flags().StringVar(&filter, "filter", "", "interactive (default) or full — full includes text runs, images and structural containers")
+	cmd.Flags().StringVar(&filter, "filter", "", "auto (default), interactive or full — full includes text runs, images and structural containers")
 	cmd.Flags().IntVar(&maxChars, "max-chars", 0, "Maximum snapshot size in characters (default: 8000 interactive, 3000 full)")
 	return cmd
 }

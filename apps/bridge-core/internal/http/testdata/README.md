@@ -55,3 +55,13 @@ deliberately serve". If you regenerate, re-apply this section.
 The DOM tool schemas now accept `expected` and `document_id`. Actions require
 a string. Observations allow omission or null unless addressing a Ref, which
 the content script checks. Batch members carry the wire key `params.documentId`.
+
+## Memory feedback contract (ADR-0062, ADR-0063)
+
+`memory_feedback` documents the server-computed `learning_eligibility` values
+(`candidate`, `recall_only`, `none`), constrains `outcome` to its four-valued
+enum, and states the purpose admission rules (1–64 runes of letters, digits,
+spaces and ordinary punctuation; no accounts, URLs, IDs or markup). Its error
+results carry a stable `error` code plus `StructuredContent` (`error`,
+`message`, `reason`, `hint`) so callers can fix a purpose and retry the same
+`operation_id`.

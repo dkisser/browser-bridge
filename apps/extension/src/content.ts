@@ -173,10 +173,34 @@ function textContainerCandidates(): string[] {
 // Keep identity private to this document. Only the latest successful walk
 // supplies targets, and detached nodes must not be kept alive by the index.
 // getRandomValues also works on non-secure HTTP pages.
-const documentId = Array.from(
-  crypto.getRandomValues(new Uint8Array(16)),
-  (byte) => byte.toString(16).padStart(2, '0'),
-).join('');
+const randomIdentity = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+const documentId = randomIdentity();
+let viewId = randomIdentity();
+let viewURL = '';
+// A SPA can replace the current view without replacing the document.
+// A small presence mask survives row reordering and changes in page text.
+// It deliberately contains no names, counts, element IDs or attribute values.
+function pageLandmarks() {
+  return [
+    'table,[role="grid"]',
+    '[role="dialog"],dialog[open]',
+    'article,[role="article"]',
+    '[role="list"],ul,ol',
+    'main,[role="main"]',
+  ]
+    .map((selector) => (document.querySelector(selector) ? '1' : '0'))
+    .join('');
+}
+function currentView() {
+  if (viewURL !== location.href) {
+    viewURL = location.href;
+    viewId = randomIdentity();
+  }
+  return viewId;
+}
 interface Binding {
   ref: string;
   signature: string;
@@ -580,13 +604,49 @@ function executeCommand(
 
   validateDocument(command, params);
   if (
+    params._view !== undefined &&
+    (!['snapshot', 'gettext', 'gethtml'].includes(command) ||
+      params.expected !== undefined ||
+      params.documentId !== documentId ||
+      params._view !== currentView() ||
+      params._landmarks !== pageLandmarks())
+  ) {
+    throw new Error('Stale recall view. Observe the page again.');
+  }
+  if (
     params.expected !== undefined &&
     (!params.selector || (command === 'scroll' && params.selector === 'page'))
   ) {
     throw new Error('Expected target semantics require an element selector.');
   }
-  const target = () =>
-    resolveSelector(params.selector as string, params.expected);
+  const target = () => {
+    if (params._view !== undefined) {
+      // Learned selectors are structural CSS. A miss must not fall back to text.
+      return querySelector(params.selector as string);
+    }
+    return resolveSelector(params.selector as string, params.expected);
+  };
+  const observation = (el: Element) => {
+    if (params._observe !== true) return {};
+    const selector = params.selector;
+    let matched = false;
+    if (typeof selector === 'string' && !selector.startsWith('@')) {
+      try {
+        matched = document.querySelector(selector) === el;
+      } catch {
+        /* text selector */
+      }
+    }
+    return {
+      _memory: {
+        document: documentId,
+        view: currentView(),
+        landmarks: pageLandmarks(),
+        url: location.href,
+        matched,
+      },
+    };
+  };
   switch (command) {
     case 'click': {
       const el = target();
@@ -650,15 +710,29 @@ function executeCommand(
       // and script/style/hidden subtrees are excluded. Fall back to a tag-
       // based walk for SVG/MathML and detached nodes.
       const text = el instanceof HTMLElement ? el.innerText : extractText(el);
-      return { text: text.trim() === '' ? null : text.trim() };
+      return {
+        ...observation(el),
+        text: text.trim() === '' ? null : text.trim(),
+      };
     }
 
     case 'gethtml': {
       const el = target();
-      return { html: el.innerHTML };
+      return { ...observation(el), html: el.innerHTML };
     }
 
     case 'snapshot': {
+      // A private probe leaves existing refs untouched. Only the service
+      // decides whether this observation can replace a rendered tree.
+      if (params._observe === true && params._context === true) {
+        return {
+          mode: 'context',
+          documentId,
+          title: document.title,
+          url: location.href,
+          ...observation(document.body),
+        };
+      }
       const selector = params.selector as string | undefined;
       const rootEl = selector ? target() : document.body;
       const filter = normalizeFilter(params.filter);
@@ -680,6 +754,7 @@ function executeCommand(
       snapshotTargets = state.targets;
       return {
         ...result,
+        ...observation(rootEl),
         documentId,
         truncated: result.truncated || state.truncated,
       };

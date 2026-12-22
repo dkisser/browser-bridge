@@ -18,7 +18,7 @@ import (
 // Manager is the control plane's self-learning collaborator: the thing the
 // router calls on every command and every result.
 //
-// It has three jobs and no others. It records (ADR-0018), it hands a card back
+// The live knowledge layer handles read strategies and feedback. It records (ADR-0018), it hands a card back
 // when the agent lands somewhere known (ADR-0019), and it drives the background
 // learner that turns one into the other (ADR-0020).
 //
@@ -26,6 +26,7 @@ import (
 // method is best-effort and swallows its own errors, because a learning system
 // that can break the browser it is watching has made itself worse than useless.
 type Manager struct {
+	live   liveKnowledge
 	stream *Stream
 	store  *Store
 	cursor *Cursor

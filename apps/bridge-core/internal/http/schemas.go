@@ -163,7 +163,7 @@ var toolInputSchemas = domSchemas(map[string]*jsonschema.Schema{
 		[]string{"tab_id"},
 		map[string]*jsonschema.Schema{
 			"selector":   selectorProperty,
-			"filter":     {Type: "string", Enum: []any{"interactive", "full"}},
+			"filter":     {Type: "string", Enum: []any{"auto", "interactive", "full"}},
 			"max_chars":  {Type: "integer", Minimum: float64Ptr(100), Maximum: float64Ptr(100000)},
 			"tab_id":     tabIDProperty,
 			"timeout_ms": timeoutMSProperty,
@@ -254,6 +254,21 @@ func domSchemas(tools map[string]*jsonschema.Schema) map[string]*jsonschema.Sche
 		s.PropertyOrder = append(s.PropertyOrder, "document_id", "expected")
 		s.Properties["document_id"] = id
 		s.Properties["expected"] = expected
+	}
+	tools["memory_feedback"] = objectSchema([]string{"operation_id", "outcome", "purpose"}, []string{"operation_id", "outcome"}, map[string]*jsonschema.Schema{
+		"operation_id": {Type: "string", Description: "operation_id returned by a single snapshot, get_text or get_html call"},
+		"outcome":      {Type: "string", Enum: []any{"success", "invalid", "not_applicable", "unknown"}},
+		"purpose": {
+			Type:        "string",
+			Description: "Generic purpose for a new strategy (1-64 letters including Chinese, digits, spaces and ordinary punctuation; no page text, names, accounts, URLs, IDs or markup)",
+		},
+	})
+	tools["memory_search"] = objectSchema([]string{"host", "query", "tab_id"}, []string{"host"}, map[string]*jsonschema.Schema{"host": {Type: "string"}, "query": {Type: "string"}, "tab_id": tabIDProperty})
+	for _, name := range []string{"snapshot", "get_html", "get_text"} {
+		s := tools[name]
+		s.Required = []string{"tab_id"}
+		s.Properties["recall_id"] = &jsonschema.Schema{Type: "string", MinLength: intPtr(1)}
+		s.PropertyOrder = append(s.PropertyOrder, "recall_id")
 	}
 	return tools
 }

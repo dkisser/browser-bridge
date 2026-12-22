@@ -1,0 +1,30 @@
+Chrome / Gmail inbox / installed MV3 extension, isolated service and store, real CLI. No persisted mail excerpts in results.
+A full and scoped chars 45840 523 learning prompt present True
+first row lines / scoped lines 23 23 equal True
+A discovery candidate 
+A CLI stdout full vs discovery 47090 48031
+B distinct document True auto recommendations 0 default chars 4897
+B had a snapshot before discovery. Manual search produced a recallId. Retest on a previously unobserved tab C (labeled B by the script below).
+B distinct document True auto recommendations 1 default chars 5117
+first row lines / scoped lines 23 23 equal True
+B recall verified counted True
+B CLI stdout full vs default + recall + feedback 43386 5117 766 105 total 5988
+first row lines / scoped lines 23 23 equal True
+B duplicate credit rejected; search + recall + feedback 1121
+negative other tab error unknown or stale recall, observe the target t
+negative gettext error unknown or stale recall, observe the target t
+negative snapshot error unknown or stale recall, observe the target t
+Same URL navigation via Bridge (same document):
+direct scoped stdout vs recall only 776 776 snapshot equal True
+default snapshot contains all first-row text False text runs 4
+navigate dict_keys(['recommendations', 'title', 'url', 'chars']) 
+old recall error unknown or stale recall, observe the target tab again snapshot returned False
+new document False recommendations 1
+Three new tabs; verification and setup calls excluded. Counts are Unicode characters of JSON stdout, including newline.
+first row lines / scoped lines 23 23 equal True
+run 1 full 45568 default 5181 recall 766 feedback 105 sum 6052 direct 843
+first row lines / scoped lines 23 23 equal True
+run 2 full 45568 default 5181 recall 766 feedback 105 sum 6052 direct 843
+first row lines / scoped lines 23 23 equal True
+run 3 full 45568 default 5181 recall 766 feedback 105 sum 6052 direct 843
+Independent public site check stopped at origin approval; no content verified.

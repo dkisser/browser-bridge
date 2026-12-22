@@ -58,6 +58,26 @@ ADR records what changed since. Read the chain, not just the newest file.
 | [0047](./0047-side-panel-defaults-and-approval-counts.md) | Route downloads-only opens to Downloads and show one combined approval total on the desktop | [0010](./0010-side-panel-replaces-popup.md), [0046](./0046-approval-reminders-lead-to-the-side-panel.md) |
 | [0048](./0048-one-owner-per-concern.md) | One owner per concern: command manifest, split extension modules, single memory writer, no second writers on hot paths | [0036](./0036-the-ceiling-that-never-fired.md) (rotation ownership superseded by the writer lock), [0045](./0045-a-batch-is-one-round-trip.md) (async trace adopted for decoupling, not latency) |
 
+## Document identity and knowledge reuse
+
+| ADR | Decision | Amends |
+| --- | --- | --- |
+| [0049](./0049-snapshot-ref-identity.md) | Snapshot Ref identity | |
+| [0050](./0050-document-bound-dom-commands.md) | Bind DOM commands to the observed document | 0049 |
+| [0051](./0051-agent-feedback-for-site-knowledge.md) | Let agents propose site knowledge | 0018 |
+| [0052](./0052-evidence-for-site-knowledge.md) | Validate knowledge during ordinary use | 0051 |
+| [0053](./0053-task-scoped-memory-feedback.md) | Classify semantic feedback | 0052 |
+| [0054](./0054-recall-scoped-validation.md) | Replace task identity with recall-scoped validation | 0052, 0053 |
+| [0055](./0055-recall-read-only-strategies.md) | Reuse read-only strategies through existing commands | 0054 |
+| [0056](./0056-two-stage-site-knowledge-recall.md) | Narrow recommendations on landing and refine them on observation | 0019, 0055 |
+| [0057](./0057-extend-site-cards-incrementally.md) | Add read-only strategies to existing site cards | 0024, 0055 |
+| [0058](./0058-one-feedback-interface.md) | Share feedback between discovery and validation | 0057 |
+| [0059](./0059-operation-id-for-feedback.md) | Link feedback to a single operation | 0058 |
+| [0060](./0060-visible-feedback-and-recall-scope.md) | Expose learning metadata by default and scope validation | 0054, 0059 |
+| [0061](./0061-auto-snapshot.md) | Resolve verified read strategies before building a tree | 0056, 0060 |
+| [0062](./0062-explicit-learning-eligibility-and-feedback-errors.md) | Expose read learning eligibility and distinguish feedback errors | 0059, 0060 |
+| [0063](./0063-purpose-and-role-admission-rules.md) | Admit standard ARIA roles and sentence punctuation in site knowledge | 0055, 0058 |
+
 ## The foundations (0001–0016)
 
 0001–0011 record the Bun/TypeScript era. Most of their *decisions* still stand;

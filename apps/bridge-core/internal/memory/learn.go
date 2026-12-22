@@ -641,25 +641,15 @@ func (l *Learn) applySegment(seg *segment) error {
 		return nil
 	}
 
-	card, hadCard := l.store.Get(seg.host)
-	created := !hadCard
-	if created {
-		card = &SiteCard{Host: seg.host, CreatedAtMs: nowMs()}
-	}
-	changed := mergeFailures(card, seg.failures)
-	if mergeMap(card, seg) {
-		changed = true
-	}
-	if mergeProcedure(card, seg) {
-		changed = true
-	}
-
-	if !changed {
-		return nil
-	}
-	card.Revision++
-	card.UpdatedAtMs = nowMs()
-	if err := l.store.Put(card); err != nil {
+	var created bool
+	card, err := l.store.update(seg.host, func(c *SiteCard, fresh bool) bool {
+		created = fresh
+		failures := mergeFailures(c, seg.failures)
+		entries := mergeMap(c, seg)
+		procedures := mergeProcedure(c, seg)
+		return failures || entries || procedures
+	})
+	if err != nil || card == nil {
 		return err
 	}
 
@@ -728,10 +718,7 @@ func (l *Learn) refreshCompressed(card *SiteCard) {
 		l.logf("memory: compress %s: %v", card.Host, err)
 		return
 	}
-	card.Compressed = truncate(out, 2000)
-	card.CompressedAtMs = nowMs()
-	card.CompressedRev = card.Revision
-	if err := l.store.Put(card); err != nil {
+	if err := l.store.cacheCompression(card, out); err != nil {
 		l.logf("memory: store compressed %s: %v", card.Host, err)
 	}
 }

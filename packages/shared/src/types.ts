@@ -240,7 +240,9 @@ export interface CommandResultMap {
   hover: HoverResult;
   gettext: GettextResult;
   gethtml: GethtmlResult;
-  snapshot: SnapshotResult & { documentId: string };
+  snapshot:
+    | (SnapshotResult & { documentId: string })
+    | { mode: 'context'; documentId: string; title: string; url: string };
   screenshot: ScreenshotResult;
   pageinfo: PageinfoResult;
   'wait:element': WaitElementResult;
