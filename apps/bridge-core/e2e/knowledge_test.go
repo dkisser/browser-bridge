@@ -52,7 +52,7 @@ func TestKnowledgeMCP(t *testing.T) {
 		if json.Unmarshal(e.Payload, &c) != nil || c.Params["_observe"] != true || c.Params["recallId"] != nil {
 			t.Fatalf("dispatch %s", e.Payload)
 		}
-		if args["recall_id"] != nil && (c.Params["documentId"] != doc || c.Params["_view"] != "view" || c.Params["selector"] != "tr:has([data-thread-id])") {
+		if args["recall_id"] != nil && (c.Params["documentId"] != doc || c.Params["_view"] != "view" || c.Params["selector"] != "tr[role=\"row\"]") {
 			t.Fatalf("unscoped replay: %s", e.Payload)
 		}
 		const url = "https://mail.example.com/#inbox"
@@ -97,7 +97,7 @@ func TestKnowledgeMCP(t *testing.T) {
 		}
 		t.Log("feedback", outcome, "->", want)
 	}
-	initial := read(map[string]any{"tab_id": 1, "selector": "tr:has([data-thread-id])", "filter": "full"}, "d1", false)
+	initial := read(map[string]any{"tab_id": 1, "selector": "tr[role=\"row\"]", "filter": "full"}, "d1", false)
 	feedback(initial, "success", "candidate")
 	next := read(map[string]any{"tab_id": 1}, "d2", false)
 	id := regexp.MustCompile(`r_[a-f0-9-]{36}`).FindString(next)

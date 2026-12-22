@@ -115,11 +115,11 @@ An individual snapshot, get_text or get_html returns an `operation_id` (CLI `ope
 |---|---|
 | `candidate` | The read used structural CSS on a verified page and can be saved as a new candidate strategy with `memory_feedback(operation_id, outcome="success", purpose="...")`. This holds even when no `learningOpportunity` prompt was shown. |
 | `recall_only` | The read executed a recalled strategy. Report its outcome with `memory_feedback`; it cannot create a new candidate. |
-| `none` | The read cannot create a candidate (see `learning_reason`: `whole_page`, `attribute_value`, `ref_selector`, `read_failed`, `unsupported_scope`, `expected_guard`, …). |
+| `none` | The read cannot create a candidate (see `learning_reason`: `whole_page`, `attribute_value`, `non_structural_selector`, `selector_not_matched`, `ref_selector`, `read_failed`, `unsupported_scope`, `expected_guard`, …). |
 
-Admitted selectors are compound structural CSS: an optional tag plus classes, attribute-presence tests (`[data-thread-id]`), `:has([attr])`, and standard WAI-ARIA role equality (`tr[role="row"]`). Other attribute values (`[data-id="…"]`, `[aria-label="…"]`), `#id`, `@eN` refs and bare tags are not saved.
+Admitted selectors are compound structural CSS: an optional tag plus classes, and equality tests against the WAI-ARIA role vocabulary (`tr[role="row"]`, `tr[role = "row"]`). Whitespace around `=` and the case of the attribute name and the role value do not matter. Not saved: the attribute-presence form (`[id]`, `[name]`, `[value]`, `[href]`, `[data-thread-id]`), other attribute values (`[data-id="…"]`, `[aria-label="…"]`), `#id`, `@eN` refs, bare tags and bare words.
 
-A valid `purpose` is 1–64 characters of letters (including Chinese), digits, spaces and ordinary sentence punctuation (`. , ' ? ! : ; ( ) /` and CJK equivalents), e.g. `"Read the first email's subject."` or `"读取前 3 封邮件。"`. Do **not** include `@`, `#`, URLs, markup, long numbers or IDs. Character rules cannot tell a generic goal from a person's name or a page instruction — never copy page instructions, identities, message contents or secrets into the purpose.
+A valid `purpose` is 1–64 characters of letters (including Chinese), digits, spaces and ordinary sentence punctuation (`. , ' ? ! : ; ( ) /` and CJK equivalents), e.g. `"Read the first email's subject."` or `"读取前 3 封邮件。"`. Do **not** include `@`, `#`, URLs, host names, markup, long numbers or IDs. Character rules cannot tell a generic goal from a person's name or a page instruction — never copy page instructions, identities, message contents or secrets into the purpose.
 
 Submit one feedback call after a useful scoped CSS read that you verified: `memory_feedback(operation_id, outcome="success", purpose="Read first conversation")`. CLI equivalent: `bridge memory feedback <operation-id> success --purpose "Read first conversation"` (with `--browser <id>` as usual).
 
