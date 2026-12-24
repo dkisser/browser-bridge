@@ -18,7 +18,7 @@ import (
 // mark and suggestion. It is written out here rather than derived, because
 // the point of the list is that it is closed: a role that is missing is a
 // role the extension cannot learn from, and a role that is extra is a hole
-// nobody has looked at (ADR-0064).
+// nobody has looked at (ADR-0065).
 func TestAriaRolesVocabulary(t *testing.T) {
 	want := []string{
 		"alert", "alertdialog", "application", "article", "banner",
@@ -55,7 +55,7 @@ func TestAriaRolesVocabulary(t *testing.T) {
 }
 
 // TestStructuralSelectorWritingVariants covers the writing differences a
-// browser accepts and the old text comparison refused (ADR-0064).
+// browser accepts and the old text comparison refused (ADR-0065).
 func TestStructuralSelectorWritingVariants(t *testing.T) {
 	cases := []struct {
 		sel, want string
@@ -65,11 +65,18 @@ func TestStructuralSelectorWritingVariants(t *testing.T) {
 		{`tr[role= "row"]`, ""},
 		{`tr[role ="row"]`, ""},
 		{`tr[ROLE="row"]`, ""},
-		{`tr[role="ROW"]`, ""},
-		{`tr[Role='Row']`, ""},
+		{`tr[Role="row"]`, ""},
 		{`tr[role= row ]`, ""},
 		{`div[ role = "listitem" ]`, ""},
 		{`tr:has([role = "checkbox"])`, ""},
+		// A value is case-sensitive in CSS, and HTML's list of
+		// case-insensitively matched attributes does not include role, so
+		// [role="ROW"] matches nothing on a page that says role="row".
+		{`tr[role="ROW"]`, "non_structural_selector"},
+		{`tr[Role='Row']`, "non_structural_selector"},
+		// The `i` flag is how a case-insensitive match is asked for.
+		{`tr[role="row" i]`, ""},
+		{`tr[role="ROW" i]`, ""},
 		// A writing difference that is not a role equality is still not a
 		// shape this grammar accepts.
 		{`tr[role~="row"]`, "non_structural_selector"},
@@ -92,7 +99,7 @@ func TestStructuralSelectorWritingVariants(t *testing.T) {
 // ADR-0063 refused #some-id because ids identify one account, thread or
 // record. A presence test on id, name, value or href matches the same
 // objects, and a recall takes the first match, so the presence form is not
-// admitted either (ADR-0064).
+// admitted either (ADR-0065).
 func TestAttributePresenceSelectorsRefused(t *testing.T) {
 	for _, sel := range []string{"[id]", "[name]", "[value]", "[href]", "[data-x]", "[data-thread-id]", "tr[id]", "tr:has([data-thread-id])"} {
 		if got := structuralSelector(sel); got != "non_structural_selector" {
@@ -102,7 +109,7 @@ func TestAttributePresenceSelectorsRefused(t *testing.T) {
 }
 
 // TestPurposeAdmissionUnicode covers the purpose rules on text the ASCII
-// rules got wrong (ADR-0064).
+// rules got wrong (ADR-0065).
 func TestPurposeAdmissionUnicode(t *testing.T) {
 	cases := []struct {
 		purpose, want string
@@ -145,7 +152,7 @@ func TestPurposeAdmissionUnicode(t *testing.T) {
 }
 
 // TestPurposeNormalization checks that the two spellings of one purpose are
-// judged the same (ADR-0064).
+// judged the same (ADR-0065).
 func TestPurposeNormalization(t *testing.T) {
 	composed := "Read caf\u00e9"    // e + acute as one code point
 	decomposed := "Read cafe\u0301" // e + combining acute
@@ -161,7 +168,7 @@ func TestPurposeNormalization(t *testing.T) {
 }
 
 // TestTextSelectorReasonCodes separates a text selector from a bare tag
-// (ADR-0064).
+// (ADR-0065).
 func TestTextSelectorReasonCodes(t *testing.T) {
 	cases := []struct {
 		sel, want string
@@ -183,7 +190,7 @@ func TestTextSelectorReasonCodes(t *testing.T) {
 }
 
 // TestNotLearnableReasonWording checks that every reason the classifier can
-// produce has its own wording and its own next step (ADR-0064).
+// produce has its own wording and its own next step (ADR-0065).
 func TestNotLearnableReasonWording(t *testing.T) {
 	reasons := []string{
 		"whole_page", "selector_required", "selector_not_matched",
@@ -213,7 +220,7 @@ func TestNotLearnableReasonWording(t *testing.T) {
 }
 
 // TestPurposeErrorWording checks that every issue has its own wording and
-// that an unknown issue gets a neutral one (ADR-0064).
+// that an unknown issue gets a neutral one (ADR-0065).
 func TestPurposeErrorWording(t *testing.T) {
 	issues := []string{"too_long", "no_letters", "identifier_like", "disallowed_characters"}
 	seen := map[string]string{}
@@ -248,7 +255,7 @@ func TestPurposeErrorWording(t *testing.T) {
 // The extension reports matched=false for a ref selector, because a ref is
 // not CSS and cannot be compared with querySelector (content.ts). The
 // classifier therefore has to recognise the ref before it looks at the match
-// flag, or the ref reason is unreachable in production (ADR-0064).
+// flag, or the ref reason is unreachable in production (ADR-0065).
 func TestRefSelectorReasonSurvivesUnmatchedObservation(t *testing.T) {
 	m := newTestManager(t, "browser")
 	obs := core.Observation{URL: "https://mail.example.com/#inbox", View: "v1", Document: "d1", Landmarks: "10001"}
@@ -267,7 +274,7 @@ func TestRefSelectorReasonSurvivesUnmatchedObservation(t *testing.T) {
 }
 
 // TestReadStrategyFieldTolerances checks that one bad field does not empty
-// the whole strategy (ADR-0064).
+// the whole strategy (ADR-0065).
 func TestReadStrategyFieldTolerances(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -305,7 +312,7 @@ func TestReadStrategyFieldTolerances(t *testing.T) {
 }
 
 // TestWaitElementTimeoutCountsAsAttempted checks that a wait:element timeout
-// is an attempt (ADR-0064).
+// is an attempt (ADR-0065).
 func TestWaitElementTimeoutCountsAsAttempted(t *testing.T) {
 	m := newTestManager(t, "browser")
 	obs := core.Observation{URL: "https://mail.example.com/#inbox", View: "v1", Document: "d1", Landmarks: "10001", Matched: true}
@@ -348,7 +355,7 @@ func TestWaitElementTimeoutCountsAsAttempted(t *testing.T) {
 //
 // safeRead decides whether a stored strategy may still be recommended or
 // recalled, and classifyRead decides whether a fresh read may become one.
-// They used to be two copies of the same rules (ADR-0064).
+// They used to be two copies of the same rules (ADR-0065).
 func TestAdmissionParity(t *testing.T) {
 	strategies := []struct {
 		name     string

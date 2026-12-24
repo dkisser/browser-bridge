@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -112,7 +113,7 @@ func scopeOf(tab int, o core.Observation) pageScope {
 // structure and can never carry a thread ID, account or message value. mark
 // and suggestion are kept rather than dropped: they are 1.3 drafts, but a role
 // token is still a fixed enum, so keeping them widens what can be learned
-// without widening what can leak (ADR-0064).
+// without widening what can leak (ADR-0065).
 var ariaRoles = map[string]bool{
 	"alert": true, "alertdialog": true, "application": true, "article": true,
 	"banner": true, "blockquote": true, "button": true, "caption": true,
@@ -162,7 +163,7 @@ func validAttrNameFold(name string) bool {
 // extension resolves a bare word as "the element whose text is this", which
 // is page text, not structure. A custom element name always contains a
 // hyphen ("my-widget"), so a hyphenated word is read as a tag even when the
-// list does not know it (ADR-0064).
+// list does not know it (ADR-0065).
 var htmlTags = map[string]bool{
 	"a": true, "abbr": true, "address": true, "area": true, "article": true,
 	"aside": true, "audio": true, "b": true, "base": true, "bdi": true,
@@ -221,7 +222,7 @@ func structuralAttr(inner string) string {
 		// thread or record; a presence test on those attributes matches the
 		// same objects, and a recall takes the first match. The allow list
 		// only ever held role equality, so presence is not admitted
-		// (ADR-0064).
+		// (ADR-0065).
 		return "non_structural_selector"
 	}
 	name := strings.TrimSpace(inner[:eq])
@@ -241,14 +242,39 @@ func structuralAttr(inner string) string {
 		// A doubled operator is malformed, not a page value.
 		return "non_structural_selector"
 	}
+	// The value may carry the CSS case-insensitivity flag: [role="row" i].
+	// The flag is separated from the value by whitespace, so a value that
+	// contains a space is not mistaken for one.
+	insensitive := false
+	if i := strings.LastIndexAny(val, " \t"); i >= 0 {
+		flag := strings.TrimSpace(val[i+1:])
+		switch {
+		case strings.EqualFold(flag, "i"):
+			insensitive = true
+			val = strings.TrimSpace(val[:i])
+		case flag != "" && !strings.ContainsAny(flag, `"'`):
+			// Something else after the value: a shape this grammar does
+			// not accept, not a page value.
+			return "non_structural_selector"
+		}
+	}
 	if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
 		val = strings.TrimSpace(val[1 : len(val)-1])
 	} else if strings.ContainsAny(val, `"'`) {
 		return "attribute_value"
 	}
-	// Role values are matched case-insensitively, the way HTML-AAM reads
-	// them: [role="ROW"] is the same role as [role="row"].
-	if !ariaRoles[strings.ToLower(val)] {
+	// A CSS attribute selector's value is case-sensitive unless the `i`
+	// flag says otherwise, and HTML's list of attributes matched
+	// case-insensitively does not include role. So [role="ROW"] matches
+	// nothing on a page that says role="row": admitting it would admit a
+	// selector that can never recall anything.
+	if val != strings.ToLower(val) {
+		if insensitive && ariaRoles[strings.ToLower(val)] {
+			return ""
+		}
+		return "non_structural_selector"
+	}
+	if !ariaRoles[val] {
 		return "attribute_value"
 	}
 	return ""
@@ -256,7 +282,7 @@ func structuralAttr(inner string) string {
 
 // structuralSelector admits compound structural CSS only: an optional tag
 // followed by classes and standard ARIA role equality tests. It returns "" when
-// admitted or a stable, page-free reason code (ADR-0063, ADR-0064).
+// admitted or a stable, page-free reason code (ADR-0063, ADR-0065).
 func structuralSelector(sel string) string {
 	if sel == "" {
 		return "selector_required"
@@ -319,7 +345,7 @@ func structuralSelector(sel string) string {
 	}
 	if parts == 0 {
 		// A word that names no element is a text selector, and a text
-		// selector carries page text (ADR-0064). Only a real element name
+		// selector carries page text (ADR-0065). Only a real element name
 		// is a bare tag.
 		if !isTagWord(tag) {
 			return "non_structural_selector"
@@ -332,11 +358,19 @@ func structuralSelector(sel string) string {
 const maxPurposeRunes = 64
 
 var (
-	longDigitRun = regexp.MustCompile(`\p{N}{6,}`)
-	// A scheme-less host name: label, dot, alphabetic top level domain.
-	// ADR-0063 blocks URLs; a host without its scheme is the same leak.
-	hostName = regexp.MustCompile(`^(?i:[a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$`)
-	ipv4Addr = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3}){3}$`)
+	// The ordinary shapes that carry numbers without carrying an identifier:
+	// a date, a version, a clock time. They are recognised on the whole word
+	// (see numberShape).
+	dateShape    = regexp.MustCompile(`^(\d{4}[-/]\d{1,2}([-/]\d{1,2})?|\d{1,2}[-/]\d{1,2}[-/]\d{4})$`)
+	versionShape = regexp.MustCompile(`^[vV]?\d{1,3}(\.\d{1,3}){1,3}$`)
+	timeShape    = regexp.MustCompile(`^\d{1,2}:\d{2}(:\d{2})?$`)
+	// A run of dot-separated labels inside a word, and a dotted number
+	// inside a word. The host test is a substring test: a Chinese purpose
+	// writes the host next to the words around it, and a rule that only
+	// recognises a whole word lets the real host through whenever a
+	// language does not put a space in front of it.
+	hostCandidate = regexp.MustCompile(`(?i)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+`)
+	ipv4Candidate = regexp.MustCompile(`[0-9]{1,3}(\.[0-9]{1,3}){3}`)
 	// Ordinary sentence punctuation in English and Chinese. Deliberately
 	// excludes @ (accounts), # (IDs / CSS IDs), = < > [ ] ` \ { } | (markup,
 	// selectors, templates) and control characters such as newlines.
@@ -349,125 +383,232 @@ var (
 	}
 )
 
+// topLevelDomains is the set of top level domains a "label.TLD" shape is
+// read as a host name by.
+//
+// A word that ends in a dot and two letters used to be a host name, which
+// refused every file name whose extension looked like one ("app.js",
+// "config.json"). The set of real top level domains is the boundary that
+// tells a host name from a file name, and it is a list rather than a shape
+// because the shape cannot tell them apart (ADR-0065).
+var topLevelDomains = func() map[string]bool {
+	out := map[string]bool{}
+	for _, tld := range strings.Fields(topLevelDomainList) {
+		out[tld] = true
+	}
+	return out
+}()
+
+// hostnameExemptions lists the last labels that are file extensions rather
+// than top level domains, so that "main.go" would not be read as a host
+// name.
+//
+// It is empty on purpose. Some extensions are real top level domains — .go is
+// Go Island, .ts is Tsushima, .md is Moldova — so "main.go" and "index.ts"
+// are still refused, and which of those are worth reading is the owner's
+// call rather than the rule's. This table is where that call goes.
+var hostnameExemptions = map[string]bool{}
+
+// topLevelDomainList is every country code top level domain (the IANA root
+// zone, alpha-2) plus the legacy and the common new generic ones.
+//
+// The country code list is the IANA one verbatim: those two-letter codes are
+// real, and the two-letter file extensions that collide with them
+// ("README.md", "main.py", "index.sh") are the price of that truth. The
+// generic list is the common subset rather than all fifteen hundred, because
+// a name that is mostly a file extension is not a host name either.
+const topLevelDomainList = `
+ac ad ae af ag ai al am ao aq ar as at au aw ax
+az ba bb bd be bf bg bh bi bj bm bn bo br bs bt
+bv bw by bz ca cc cd cf cg ch ci ck cl cm cn co
+cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg
+er es et eu fi fj fk fm fo fr ga gb gd ge gf gg
+gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn
+hr ht hu id ie il im in io iq ir is it je jm jo
+jp ke kg kh ki km kn kp kr kw ky kz la lb lc li
+lk lr ls lt lu lv ly ma mc md me mg mh mk ml mm
+mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne
+nf ng ni nl no np nr nu nz om pa pe pf pg ph pk
+pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb
+sc sd se sg sh si sj sk sl sm sn so sr ss st su
+sv sx sy sz tc td tf tg th tj tk tl tm tn to tr
+tt tv tw tz ua ug uk us uy uz va vc ve vg vi vn
+vu wf ws ye yt za zm zw
+com org net edu gov mil int info biz name pro aero coop museum jobs mobi
+travel cat tel asia post xxx app dev io ai co me tv cc xyz blog site
+online shop tech cloud page link space website live life world today news
+media studio design agency digital company computer software systems
+solutions services network email photo photos photography pictures pics
+group team works tools zone expert center city global one top vip
+wiki art bar bio cafe chat club coffee community cool fun
+fashion film finance fit fitness flowers food football foundation gallery
+games gift graphics guide guru health help house institute insure
+international kitchen land lawyer limited management market menu money
+ninja organic partners parts place plus press productions properties pub
+recipes repair report rocks sale school science show singles social solar
+store style support tips tours town toys trade training university
+vacations ventures video villas vision watch
+`
+
 // normalizePurpose trims a purpose and puts it in NFC, so that the same text
 // typed with and without combining marks is judged the same way and stored in
-// one shape (ADR-0064).
+// one shape (ADR-0065).
 func normalizePurpose(purpose string) string {
 	return norm.NFC.String(strings.TrimSpace(purpose))
 }
 
-// isCJK reports whether a rune is a CJK ideograph, kana or Hangul syllable.
-// Chinese and Japanese sentences carry counts inside a word ("第3个"), so the
-// identifier rules treat a mostly-CJK word as prose rather than as an id.
-func isCJK(r rune) bool {
+// isHexRune reports whether a rune is a hex digit, in ASCII or in the full
+// width forms a keyboard produces when a shift key is held.
+func isHexRune(r rune) bool {
 	switch {
-	case r >= 0x4E00 && r <= 0x9FFF, r >= 0x3400 && r <= 0x4DBF,
-		r >= 0xF900 && r <= 0xFAFF, r >= 0x3040 && r <= 0x30FF,
-		r >= 0xAC00 && r <= 0xD7AF:
+	case r >= '0' && r <= '9', r >= 'a' && r <= 'f', r >= 'A' && r <= 'F':
+		return true
+	case r >= 0xFF10 && r <= 0xFF19, r >= 0xFF21 && r <= 0xFF26, r >= 0xFF41 && r <= 0xFF46:
 		return true
 	}
 	return false
 }
 
-// isHexWord reports whether every character of a word is a hex digit.
-func isHexWord(tok string) bool {
-	if tok == "" {
+// hexWordLen returns the length of a word when the word is a hex word once
+// its separators are removed, and 0 when it is not.
+//
+// "deadbeef" and "18f2-a9c" are the same kind of thing — a digest or a short
+// id written in hex — and a separator does not make one of them less of one.
+func hexWordLen(tok string) int {
+	chars := 0
+	for _, r := range tok {
+		switch r {
+		case '-', '_', '.', '/':
+			continue
+		}
+		if !isHexRune(r) {
+			return 0
+		}
+		chars++
+	}
+	return chars
+}
+
+// numberShape reports whether a word is one of the ordinary shapes that carry
+// numbers without carrying an identifier: a date, a version or a clock time.
+//
+// The shape has to be the whole word. "订单2026-12-21号" is an order number
+// written as a date, and a rule that cannot tell the two apart is a rule that
+// lets an id through (ADR-0065).
+func numberShape(tok string) bool {
+	return dateShape.MatchString(tok) || versionShape.MatchString(tok) || timeShape.MatchString(tok)
+}
+
+// identifierLike reports whether a word looks like an identifier rather than
+// a word of a sentence.
+//
+// The rule is one line: **four digits or fewer are a count, a version or a
+// year, and five digits or more in one word are an identifier.** The script
+// of the word says nothing about it, so "订单12345号" and "订单 12345" are
+// judged the same way — a rule that judges them differently gives the
+// mechanical check a way around it, because the refused spelling is a reason
+// to write the one that passes.
+//
+// The count is over the whole word, so a separator cannot hide an id:
+// "1234-5678" carries eight digits and "123-4567-8901" carries eleven. The
+// threshold the review asked for — four digits in one group — sits inside
+// that count: a hyphenated id with a four-digit group always carries five
+// digits or more.
+//
+// The cost is that a short id with four digits or fewer is admitted in both
+// spellings, and that a bare number of five digits or more is refused
+// ("Read 10000 items"), because a purpose is a generic description and a
+// number is not one (ADR-0065).
+func identifierLike(tok string) bool {
+	// A date, a version or a clock time carries numbers without carrying an
+	// identifier.
+	if numberShape(tok) {
 		return false
 	}
+	digits := 0
 	for _, r := range tok {
-		switch {
-		case r >= '0' && r <= '9', r >= 'a' && r <= 'f', r >= 'A' && r <= 'F':
-		default:
-			return false
+		if unicode.IsNumber(r) {
+			digits++
 		}
+	}
+	switch {
+	case digits == 0:
+		// A long hex word is a digest or a hash, never a purpose.
+		return hexWordLen(tok) >= 8
+	case digits <= 4:
+		// A count, a version or a year ("第123个", "Read 100 items",
+		// "Read 2026 report"), unless the word is a long hex one.
+		return hexWordLen(tok) >= 7
 	}
 	return true
 }
 
-// hasLongDigitGroup reports whether a word is made of digit groups joined by
-// separators and one of those groups carries five digits or more.
+// isIPv4 reports whether a word is a network address.
 //
-// "2026-12-21" is a date and every group is short; "12345-67890" is a
-// record id. The separators stay inside the word: cutting at them would hide
-// the id behind two harmless-looking halves. Only the digits are counted, so
-// a clock time ("15:30") is not a long group.
-func hasLongDigitGroup(tok string) bool {
-	groups := strings.FieldsFunc(tok, func(r rune) bool {
-		return r == '-' || r == '_' || r == '/' || r == '.'
-	})
-	for _, g := range groups {
-		digits := 0
-		for _, r := range g {
-			if unicode.IsNumber(r) {
-				digits++
-			}
+// The address has to look like one: four dotted numbers, each in range and
+// without a leading zero, and at least one of them with two digits or more.
+// A dotted release tag ("1.0.0.1") has no such octet and is a version
+// (ADR-0065).
+func isIPv4(tok string) bool {
+	parts := strings.Split(tok, ".")
+	if len(parts) != 4 {
+		return false
+	}
+	wide := false
+	for _, p := range parts {
+		if len(p) == 0 || len(p) > 3 {
+			return false
 		}
-		if digits >= 5 {
+		if len(p) > 1 && p[0] == '0' {
+			return false
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n > 255 {
+			return false
+		}
+		if len(p) > 1 {
+			wide = true
+		}
+	}
+	return wide
+}
+
+// hostLike reports whether a word contains a host name or an address.
+//
+// The test is a substring test, not a whole-word test. A Chinese purpose
+// writes the host against the words around it ("读取example.com的邮件"), and a
+// rule that only recognises a whole word lets the real host through
+// whenever the language does not put a space in front of it — the leak was
+// worse than the false rejection it was trying to avoid.
+//
+// A dotted run is a host name when its last label is a real top level
+// domain. That is the boundary between "example.com" and "config.json", and
+// it is a list because the shape cannot tell them apart (ADR-0065).
+//
+// The last label is the one that decides, so "a.b.c" and "foo.bar.baz" are
+// judged the same way: neither ends in a top level domain, so neither is a
+// host name.
+func hostLike(tok string) bool {
+	for _, cand := range hostCandidate.FindAllString(tok, -1) {
+		labels := strings.Split(cand, ".")
+		if len(labels) < 2 {
+			continue
+		}
+		label := strings.ToLower(labels[len(labels)-1])
+		if topLevelDomains[label] && !hostnameExemptions[label] {
+			return true
+		}
+	}
+	for _, cand := range ipv4Candidate.FindAllString(tok, -1) {
+		if isIPv4(cand) {
 			return true
 		}
 	}
 	return false
 }
 
-// identifierLike reports whether a word looks like an identifier rather than
-// a word of a sentence.
-//
-// The rules are deliberately narrow, because the two errors cost different
-// things: a false rejection loses a learnable read, while a false
-// acceptance stores a page value in a card that outlives the visit
-// (ADR-0064).
-func identifierLike(tok string) bool {
-	digits, letters, cjk := 0, 0, 0
-	for _, r := range tok {
-		switch {
-		case unicode.IsNumber(r):
-			digits++
-		case unicode.IsLetter(r):
-			letters++
-			if isCJK(r) {
-				cjk++
-			}
-		}
-	}
-	// A long run of digits is an account or record number wherever it sits,
-	// including inside a Chinese sentence.
-	if longDigitRun.MatchString(tok) {
-		return true
-	}
-	// Digits alone, in groups: an id unless every group is short enough to
-	// be a date.
-	if letters == 0 && digits > 0 && hasLongDigitGroup(tok) {
-		return true
-	}
-	// Letters and digits together: an id when the digits are dense enough.
-	// One stray digit in a word ("OAuth2", "第3个") is a version or a count.
-	// A word that is mostly Chinese prose is exempt for the same reason.
-	if letters > 0 && digits >= 3 && cjk < 3 {
-		return true
-	}
-	// A long hex word is a digest or a hash, never a purpose.
-	if isHexWord(tok) && len(tok) >= 7 && (digits > 0 || len(tok) >= 8) {
-		return true
-	}
-	return false
-}
-
-// hostLike reports whether a word names a host: "example.com",
-// "www.example.com/mail" or a bare IPv4 address.
-func hostLike(tok string) bool {
-	host := tok
-	if i := strings.IndexAny(host, "/?#"); i >= 0 {
-		host = host[:i]
-	}
-	host = strings.TrimRight(host, ".,;:!?'\"、。，；：！？")
-	if host == "" {
-		return false
-	}
-	return ipv4Addr.MatchString(host) || hostName.MatchString(host)
-}
-
 // purposeIssue checks a candidate purpose without retaining it (ADR-0063,
-// ADR-0064). Mechanical rules stop identifiers, accounts, URLs and markup;
+// ADR-0065). Mechanical rules stop identifiers, accounts, URLs and markup;
 // distinguishing a generic goal from a pure-letter name or page instruction
 // remains the submitting agent's responsibility.
 func purposeIssue(purpose string) string {
@@ -509,7 +650,24 @@ func purposeIssue(purpose string) string {
 
 func validPurpose(purpose string) bool { return purposeIssue(purpose) == "" }
 
-// admitStrategy is the one admission check (ADR-0064).
+// noteSkipped records that a stored strategy no longer passes the admission
+// rules.
+//
+// The rules move, the cards do not: a strategy learned under an older version
+// can stop being admissible, and a card that is silently dropped makes a
+// recommendation disappear with no explanation at all. The skip is written to
+// the log once per strategy, so "why did my recommendation stop showing up"
+// has an answer (ADR-0065).
+func (m *Manager) noteSkipped(host string, k KnowledgeEntry, reason string) {
+	key := host + "/" + k.ID + "/" + reason
+	if _, seen := m.skipped.LoadOrStore(key, struct{}{}); seen {
+		return
+	}
+	m.logf("memory: knowledge %s on %s no longer meets the admission rules (%s); "+
+		"it is not recommended or recalled and has to be learned again", k.ID, host, reason)
+}
+
+// admitStrategy is the one admission check (ADR-0065).
 //
 // It answers a single question: may this strategy become a reusable
 // knowledge entry? It returns "" when it may, otherwise the reason code.
@@ -566,7 +724,7 @@ func asInt(v any) (int, bool) {
 // its own reason and the remaining fields are still read. Reading the whole
 // parameter object at once used to turn one bad field into an empty
 // strategy, and an empty strategy was then reported as an unsupported
-// command, which is not why the read failed (ADR-0064).
+// command, which is not why the read failed (ADR-0065).
 func readStrategy(cmd core.CommandPayload) (ReadStrategy, string) {
 	p := ReadParams{}
 	issue := ""
@@ -620,7 +778,7 @@ func classifyRead(cmd core.CommandPayload, obs core.Observation, e readEvidence)
 	// extension reports matched=false for a ref selector, because a ref is
 	// not CSS and cannot be compared with querySelector, so a match check
 	// first would report every @eN read as "did not match" and the ref
-	// reason would be unreachable (ADR-0064).
+	// reason would be unreachable (ADR-0065).
 	if reason := admitStrategy(e.strategy); reason != "" {
 		return core.EligibilityNone, reason
 	}
@@ -653,7 +811,7 @@ func (m *Manager) FinishRead(cmd core.CommandPayload, obs core.Observation, p co
 	// same way failures are classified for the ledger (errCode), so the
 	// wait:element timeout ("Element not found within 5000ms: ...") counts
 	// like an immediate miss instead of being read as "never tried"
-	// (ADR-0064).
+	// (ADR-0065).
 	e.attempted = e.ok || errCode(p.Error) == "no_element" || errCode(p.Message) == "no_element"
 	id, _ := cmd.Params["recallId"].(string)
 	if rec := l.recalls[id]; rec != nil {
@@ -770,7 +928,18 @@ func (m *Manager) recommend(host string, p *livePage, q string, mode recommendat
 			break
 		}
 		for _, k := range card.Knowledge {
-			if k.Status != status || status == KnowledgeSuspect && !manual || !safeRead(k.Strategy) || !validPurpose(k.Purpose) {
+			if k.Status != status || status == KnowledgeSuspect && !manual {
+				continue
+			}
+			// A card learned under older rules can stop being admissible:
+			// the rules moved, the card did not. Say so instead of letting
+			// the recommendation disappear without a trace (ADR-0065).
+			if reason := admitStrategy(k.Strategy); reason != "" {
+				m.noteSkipped(card.Host, k, reason)
+				continue
+			}
+			if reason := purposeIssue(k.Purpose); reason != "" {
+				m.noteSkipped(card.Host, k, "purpose_"+reason)
 				continue
 			}
 			if !strings.Contains(strings.ToLower(k.Purpose+" "+k.Strategy.Params.Selector), strings.ToLower(q)) {
@@ -835,8 +1004,29 @@ func (m *Manager) ResolveRead(cmd *core.CommandPayload) error {
 	c, ok := m.store.Get(rec.scope.host)
 	if ok {
 		for _, k := range c.Knowledge {
-			if k.ID != rec.knowledge || k.Version != rec.version || k.Strategy != rec.strategy || k.Applicability.Page != rec.scope.page || k.Status == KnowledgeRetired || (k.Status == KnowledgeSuspect && rec.status != KnowledgeSuspect) || !safeRead(k.Strategy) || !validPurpose(k.Purpose) {
+			if k.ID != rec.knowledge || k.Version != rec.version || k.Strategy != rec.strategy || k.Applicability.Page != rec.scope.page || k.Status == KnowledgeRetired || (k.Status == KnowledgeSuspect && rec.status != KnowledgeSuspect) {
 				continue
+			}
+			// The knowledge is still there. If it no longer passes the
+			// admission rules, the rules moved and the card did not, so the
+			// answer is not "deleted or superseded" (ADR-0065).
+			if reason := admitStrategy(k.Strategy); reason != "" {
+				m.noteSkipped(rec.scope.host, k, reason)
+				return &core.MemoryError{
+					Code:    "admission_changed",
+					Reason:  "admission_changed",
+					Message: "this recalled strategy no longer meets the current admission rules (" + reason + ") and has to be learned again",
+					Hint:    "Read the same target with a structural CSS selector, then report success with that operationId to learn a new strategy.",
+				}
+			}
+			if reason := purposeIssue(k.Purpose); reason != "" {
+				m.noteSkipped(rec.scope.host, k, "purpose_"+reason)
+				return &core.MemoryError{
+					Code:    "admission_changed",
+					Reason:  "admission_changed",
+					Message: "this recalled strategy no longer meets the current admission rules (purpose " + reason + ") and has to be learned again",
+					Hint:    "Read the same target with a structural CSS selector, then report success with that operationId to learn a new strategy.",
+				}
 			}
 			p := k.Strategy.Params
 			cmd.Params["documentId"] = rec.scope.document
@@ -940,7 +1130,7 @@ func (m *Manager) MemoryRequest(cmd core.CommandPayload) (any, error) {
 // Every reason the classifier can produce has its own wording and its own
 // next step. One generic hint for all of them sent an agent that had a
 // selector that matched nothing back to rewrite the CSS, which cannot fix a
-// selector that was never going to match (ADR-0064).
+// selector that was never going to match (ADR-0065).
 func notLearnableError(reason string) *core.MemoryError {
 	msg := "this read cannot be saved as a reusable strategy"
 	hint := "Read a scoped target with structural CSS (such as tr.zA or tr[role=\"row\"]), check learningEligibility in the result, then submit success with that operationId."
@@ -1009,7 +1199,7 @@ func notLearnableError(reason string) *core.MemoryError {
 //
 // Each issue has its own wording, and an issue nobody has heard of gets a
 // neutral one rather than the wording of a character rule it may not have
-// failed (ADR-0064).
+// failed (ADR-0065).
 func purposeError(issue string) *core.MemoryError {
 	switch issue {
 	case "missing":
