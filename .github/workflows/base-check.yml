@@ -60,5 +60,15 @@ jobs:
       - name: Check
         run: bun run check
 
+      # `bun run test` runs the Go suite with `-tags bench`, so the tagged
+      # build is what CI has been testing. The binary we publish is built
+      # without build tags, and that default build had no Go test coverage
+      # of its own — a regression that only shows up once the bench tag is
+      # gone (a file that compiles only under `bench`, a stub that only
+      # compiles without it) could reach a release uncaught. Same flags as
+      # the tagged run above, minus the tag.
+      - name: Test default build (no build tags)
+        run: go -C apps/bridge-core test -race -count=1 ./...
+
       - name: Verify binary compiles
         run: bun run build:binaries
