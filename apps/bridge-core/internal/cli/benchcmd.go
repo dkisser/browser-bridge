@@ -411,9 +411,10 @@ func traceWindow(stream *memory.Stream, host string, since time.Duration) (trace
 					out.Executed++
 				}
 			case memory.KindFeedback:
-				if r.Outcome == "success" {
+				switch r.Outcome {
+				case "success":
 					out.Validated++
-				} else if r.Outcome == "invalid" {
+				case "invalid":
 					out.Invalid++
 				}
 			case memory.KindCardShown:

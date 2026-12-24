@@ -31,7 +31,7 @@
     "bench:batch": "bun scripts/bench-batch.ts",
     "bench:go": "go -C apps/bridge-core test -run '^$' -bench . -benchmem ./internal/core/",
     "fmt": "biome check --write . && gofmt -w apps/bridge-core",
-    "lint": "biome check . && ! gofmt -l apps/bridge-core | grep . && go -C apps/bridge-core vet ./... && cd apps/bridge-core && golangci-lint run",
+    "lint": "biome check . && ! gofmt -l apps/bridge-core | grep . && go -C apps/bridge-core vet ./... && go -C apps/bridge-core vet -tags bench ./... && cd apps/bridge-core && golangci-lint run && golangci-lint run --build-tags bench ./...",
     "check:license": "bun scripts/check-license-headers.ts",
     "check": "bun run lint && bun run check:license && bun run type-check && bun run test",
     "type-check": "tsc --noEmit",
