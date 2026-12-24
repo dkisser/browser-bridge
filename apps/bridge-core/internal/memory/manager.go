@@ -32,6 +32,10 @@ type Manager struct {
 	cursor *Cursor
 	learn  *Learn
 	logf   func(format string, args ...any)
+	// skipped remembers the stored strategies that were dropped because they
+	// no longer pass the admission rules, so the drop is logged once per
+	// strategy instead of on every observation (ADR-0065).
+	skipped sync.Map
 	// dataDir is Options.DataDir, kept because the store only knows its own
 	// cards/ subdirectory and the guides live beside it (ADR-0034).
 	dataDir string

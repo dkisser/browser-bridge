@@ -22,10 +22,10 @@ func TestStructuralSelectorAdmission(t *testing.T) {
 		{`tr[role='gridcell']`, ""},
 		{`div[role="listitem"]`, ""},
 		{`tr.zA[role="row"]`, ""},
-		{"tr:has([data-thread-id])", ""},
 		{`tr:has([role="checkbox"])`, ""},
 		{"h1.title", ""},
-		{"[data-thread-id]", ""},
+		{"[data-thread-id]", "non_structural_selector"},
+		{"tr:has([data-thread-id])", "non_structural_selector"},
 		{`tr[data-thread-id="synthetic-thread-1"]`, "attribute_value"},
 		{`tr[role="synthetic-thread-1"]`, "attribute_value"},
 		{`tr[aria-label="Inbox"]`, "attribute_value"},
@@ -85,6 +85,9 @@ func TestPurposeAdmission(t *testing.T) {
 
 func TestFinishReadEligibilityMatchesFeedback(t *testing.T) {
 	obs := core.Observation{URL: "https://mail.example.com/#inbox", View: "v1", Document: "d1", Landmarks: "10001", Matched: true}
+	// The extension reports matched=false for a ref selector: a ref is not
+	// CSS, so it cannot be compared with querySelector (content.ts).
+	refObs := core.Observation{URL: "https://mail.example.com/#inbox", View: "v1", Document: "d1", Landmarks: "10001"}
 	okResp := core.ResponsePayload{Status: "ok", Data: json.RawMessage(`{"html":"row"}`)}
 	cases := []struct {
 		name        string
@@ -118,7 +121,7 @@ func TestFinishReadEligibilityMatchesFeedback(t *testing.T) {
 		{
 			name: "ref selector", tab: 5,
 			cmd: core.CommandPayload{Command: "gettext", TabID: 5, Params: map[string]any{"selector": "@e1"}},
-			obs: obs, resp: okResp, eligibility: core.EligibilityNone, reason: "ref_selector",
+			obs: refObs, resp: okResp, eligibility: core.EligibilityNone, reason: "ref_selector",
 		},
 		{
 			name: "expected guard", tab: 6,

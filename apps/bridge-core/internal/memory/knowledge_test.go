@@ -74,7 +74,7 @@ func TestKnowledgeParamsExcludeTransientIDs(t *testing.T) {
 func TestKnowledgeLifecycle(t *testing.T) {
 	m := newTestManager(t, "browser")
 	const host = "mail.example.com"
-	const sel = "tr:has([data-thread-id])"
+	const sel = "tr[role=\"row\"]"
 	cmd := core.CommandPayload{Command: "snapshot", TabID: 1, Params: map[string]any{"selector": sel, "filter": "full"}}
 	obs := core.Observation{URL: "https://mail.example.com/#inbox", View: "v1", Document: "d1", Matched: true}
 	response := core.ResponsePayload{Status: "ok", Data: json.RawMessage(`{"snapshot":"row [PRIVATE]"}`)}

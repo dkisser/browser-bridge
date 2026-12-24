@@ -77,6 +77,7 @@ ADR records what changed since. Read the chain, not just the newest file.
 | [0061](./0061-auto-snapshot.md) | Resolve verified read strategies before building a tree | 0056, 0060 |
 | [0062](./0062-explicit-learning-eligibility-and-feedback-errors.md) | Expose read learning eligibility and distinguish feedback errors | 0059, 0060 |
 | [0063](./0063-purpose-and-role-admission-rules.md) | Admit standard ARIA roles and sentence punctuation in site knowledge | 0055, 0058 |
+| [0065](./0065-tighten-the-purpose-and-role-admission-rules.md) | Tighten the purpose and role admission rules | 0062, 0063 |
 
 ## The foundations (0001–0016)
 
