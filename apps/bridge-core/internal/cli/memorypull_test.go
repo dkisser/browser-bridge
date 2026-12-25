@@ -70,6 +70,7 @@ func TestNavigateAnnouncesTheMemoryPointer(t *testing.T) {
 		Host:        "example.com",
 		Revision:    2,
 		UpdatedAtMs: 1_700_000_000_000,
+		Identity:    memory.ViewIdentity,
 		Knowledge: []memory.KnowledgeEntry{{
 			ID: "k_1", Version: 1, Purpose: "Read the article body", Status: memory.KnowledgeVerified,
 			Applicability: memory.KnowledgeScope{Page: memory.ViewDigest("example.com", "/news"), Landmarks: "main"},
@@ -117,6 +118,7 @@ func TestALandingAnnouncesTheMemoryPointerOnce(t *testing.T) {
 		Host:        "example.com",
 		Revision:    2,
 		UpdatedAtMs: 1_700_000_000_000,
+		Identity:    memory.ViewIdentity,
 		Knowledge: []memory.KnowledgeEntry{{
 			ID: "k_1", Version: 1, Purpose: "Read the article body", Status: memory.KnowledgeVerified,
 			Applicability: memory.KnowledgeScope{Page: memory.ViewDigest("example.com", "/news"), Landmarks: "main"},
@@ -161,6 +163,7 @@ func TestTheJSONPointerIsCarriedOnce(t *testing.T) {
 		Host:        "example.com",
 		Revision:    2,
 		UpdatedAtMs: 1_700_000_000_000,
+		Identity:    memory.ViewIdentity,
 		Knowledge: []memory.KnowledgeEntry{{
 			ID: "k_1", Version: 1, Purpose: "Read the article body", Status: memory.KnowledgeVerified,
 			Applicability: memory.KnowledgeScope{Page: memory.ViewDigest("example.com", "/news"), Landmarks: "main"},
@@ -203,6 +206,7 @@ func TestATabLandingAnnouncesTheMemoryPointer(t *testing.T) {
 		Host:        "example.com",
 		Revision:    2,
 		UpdatedAtMs: 1_700_000_000_000,
+		Identity:    memory.ViewIdentity,
 		Knowledge: []memory.KnowledgeEntry{{
 			ID: "k_1", Version: 1, Purpose: "Read the article body", Status: memory.KnowledgeVerified,
 			Applicability: memory.KnowledgeScope{Page: memory.ViewDigest("example.com", "/news"), Landmarks: "main"},
@@ -238,6 +242,7 @@ func TestANonLandingCommandAnnouncesNoMemoryPointer(t *testing.T) {
 		Host:        "example.com",
 		Revision:    2,
 		UpdatedAtMs: 1_700_000_000_000,
+		Identity:    memory.ViewIdentity,
 		Knowledge: []memory.KnowledgeEntry{{
 			ID: "k_1", Version: 1, Purpose: "Read the article body", Status: memory.KnowledgeVerified,
 			Applicability: memory.KnowledgeScope{Page: memory.ViewDigest("example.com", "/news"), Landmarks: "main"},

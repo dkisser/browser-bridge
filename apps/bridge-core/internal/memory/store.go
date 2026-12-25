@@ -236,6 +236,10 @@ func (s *Store) load(host string) (*SiteCard, error) {
 func (s *Store) Put(card *SiteCard) error {
 	s.editMu.Lock()
 	defer s.editMu.Unlock()
+	// One rule for the store's two write paths: a card without the identity
+	// tag is one written before the Page View identity, and its strategies
+	// are retired rather than served (see upgradeIdentity).
+	upgradeIdentity(card)
 	return s.put(card)
 }
 
@@ -250,7 +254,9 @@ func (s *Store) update(host string, edit func(*SiteCard, bool) bool) (*SiteCard,
 	}
 	created := card == nil
 	if created {
-		card = &SiteCard{Host: host, CreatedAtMs: nowMs()}
+		card = &SiteCard{Host: host, CreatedAtMs: nowMs(), Identity: ViewIdentity}
+	} else {
+		upgradeIdentity(card)
 	}
 	if !edit(card, created) {
 		return nil, nil
@@ -261,6 +267,26 @@ func (s *Store) update(host string, edit func(*SiteCard, bool) bool) (*SiteCard,
 		return nil, err
 	}
 	return card, nil
+}
+
+// upgradeIdentity marks a card written before the Page View identity and
+// retires the strategies in it.
+//
+// Their scope is a digest of the whole url, and no page view produces that
+// digest, so no pull could ever return one of them as a recallable strategy —
+// the store would be counting knowledge it cannot serve. They are retired
+// rather than deleted: the file keeps them, the store stops serving them, and
+// the cap's next sweep removes them.
+func upgradeIdentity(card *SiteCard) {
+	if card == nil || card.Identity == ViewIdentity {
+		return
+	}
+	for i := range card.Knowledge {
+		if card.Knowledge[i].Status != KnowledgeRetired {
+			card.Knowledge[i].Status = KnowledgeRetired
+		}
+	}
+	card.Identity = ViewIdentity
 }
 
 func (s *Store) put(card *SiteCard) error {

@@ -163,7 +163,7 @@ func TestStrategyCountSkipsWhatCannotBeUsed(t *testing.T) {
 	}
 	landmarkless := usable("k7", KnowledgeVerified, "Read the seventh entry", "gettext", "tr.zG")
 	landmarkless.Applicability.Landmarks = ""
-	card := &SiteCard{Host: "x.test", Knowledge: []KnowledgeEntry{
+	card := &SiteCard{Host: "x.test", Identity: ViewIdentity, Knowledge: []KnowledgeEntry{
 		usable("k1", KnowledgeVerified, "Read the first entry", "gettext", "tr.zA"),
 		usable("k2", KnowledgeCandidate, "Read the second entry", "gettext", "tr.zB"),
 		// Not a read command.
@@ -183,5 +183,11 @@ func TestStrategyCountSkipsWhatCannotBeUsed(t *testing.T) {
 	}
 	if got := StrategyCount(nil); got != 0 {
 		t.Errorf("StrategyCount(nil) = %d, want 0", got)
+	}
+	// A card written before the Page View identity holds strategies that no
+	// page view can match, so the count must not claim them.
+	legacy := &SiteCard{Host: "x.test", Knowledge: card.Knowledge}
+	if got := StrategyCount(legacy); got != 0 {
+		t.Errorf("StrategyCount(legacy card) = %d, want 0", got)
 	}
 }

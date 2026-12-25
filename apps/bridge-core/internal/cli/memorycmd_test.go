@@ -36,6 +36,7 @@ func mailCard() *memory.SiteCard {
 		Host:        "mail.example.com",
 		Revision:    7,
 		UpdatedAtMs: 1_700_000_000_000,
+		Identity:    memory.ViewIdentity,
 		Knowledge: []memory.KnowledgeEntry{
 			{
 				ID: "k_inbox", Version: 1, Purpose: "Read the inbox list", Status: memory.KnowledgeVerified,

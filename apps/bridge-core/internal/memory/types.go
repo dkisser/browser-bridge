@@ -222,7 +222,19 @@ type SiteCard struct {
 	Revision    int              `json:"rev"`
 	UpdatedAtMs int64            `json:"updatedAt"`
 	CreatedAtMs int64            `json:"createdAt"`
+	// Identity says which identity scheme this card's entries are scoped
+	// by. It is the version tag ADR-0064's Page View needs: a card written
+	// before that decision scoped its strategies by a digest of the whole
+	// url, and such a digest matches no page view, so those strategies can
+	// never be recalled. A card without the tag is one of those, and the
+	// store says so rather than counting knowledge it cannot serve.
+	Identity string `json:"identity,omitempty"`
 }
+
+// ViewIdentity is the identity scheme of the cards this version writes: the
+// strategies in them are scoped by Page View (ADR-0064). A card without it is
+// one written before that decision, and the store does not serve it.
+const ViewIdentity = "view-v1"
 
 // Host is the scope key (ADR-0019): one card per host, lowercased, port and
 // path dropped. Not a registrable domain — news.google.com and gmail.com are

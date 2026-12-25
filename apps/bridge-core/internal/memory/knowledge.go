@@ -684,8 +684,6 @@ func purposeIssue(purpose string) string {
 	return ""
 }
 
-func validPurpose(purpose string) bool { return purposeIssue(purpose) == "" }
-
 // noteSkipped records that a stored strategy no longer passes the admission
 // rules.
 //
@@ -1054,7 +1052,14 @@ func pullView(host, rawURL string) (view, path string, hasPage bool, err error) 
 // The admission rules are ADR-0065's, the same ones a candidate has to pass:
 // a card learned under older rules can stop being admissible, and the reason
 // is reported rather than swallowed.
-func usableStrategy(k KnowledgeEntry) bool {
+//
+// A card from before the Page View identity is not usable either: its
+// strategies are scoped by a digest of the whole url, which matches no page
+// view, so no pull could ever return one of them as a recallable strategy.
+func usableStrategy(card *SiteCard, k KnowledgeEntry) bool {
+	if card == nil || card.Identity != ViewIdentity {
+		return false
+	}
 	if k.Status == KnowledgeRetired {
 		return false
 	}
@@ -1084,7 +1089,7 @@ func StrategyCount(card *SiteCard) int {
 	}
 	n := 0
 	for _, k := range card.Knowledge {
-		if usableStrategy(k) {
+		if usableStrategy(card, k) {
 			n++
 		}
 	}
@@ -1110,7 +1115,7 @@ func strategiesFor(card *SiteCard, view string, hasPage bool) []KnowledgeEntry {
 	}
 	var out []KnowledgeEntry
 	for _, k := range card.Knowledge {
-		if !usableStrategy(k) {
+		if !usableStrategy(card, k) {
 			continue
 		}
 		if hasPage && k.Applicability.Page != view {

@@ -446,6 +446,7 @@ func TestAStrategyThatDoesNotAnswerIsFiledAsInvalid(t *testing.T) {
 		Host:        site.Host,
 		Revision:    1,
 		UpdatedAtMs: 1_700_000_000_000,
+		Identity:    memory.ViewIdentity,
 		Knowledge: []memory.KnowledgeEntry{{
 			ID: "k_wrong", Version: 1, Purpose: purposeMessageList, Status: memory.KnowledgeVerified,
 			Applicability: memory.KnowledgeScope{Page: memory.ViewDigest(site.Host, path), Landmarks: site.Landmarks()},

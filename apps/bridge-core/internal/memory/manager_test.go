@@ -41,6 +41,7 @@ func seedCard(t *testing.T, m *Manager, host string) *SiteCard { //nolint:unpara
 	card := &SiteCard{
 		Host:     host,
 		Revision: 1,
+		Identity: ViewIdentity,
 		Knowledge: []KnowledgeEntry{{
 			ID:            "k_" + core.NewID(),
 			Version:       1,

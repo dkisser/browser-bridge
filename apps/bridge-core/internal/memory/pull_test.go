@@ -3,6 +3,7 @@
 package memory
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -389,4 +390,59 @@ func itoa(i int) string {
 		i /= 10
 	}
 	return string(b)
+}
+
+// A card written before the Page View identity is not served.
+//
+// Its strategies are scoped by a digest of the whole url, and no page view
+// produces that digest — so no pull could ever return one of them as a
+// recallable strategy, and counting them would announce knowledge the store
+// cannot serve. The next write retires them: the file keeps them, the store
+// stops serving them.
+func TestACardFromBeforeThePageViewIdentityIsNotServed(t *testing.T) {
+	m := pullManager(t)
+	host := "mail.example.com"
+	legacy := &SiteCard{
+		Host: host, Revision: 2, UpdatedAtMs: 1_700_000_000_000,
+		Knowledge: []KnowledgeEntry{{
+			ID: "k_old", Version: 1, Status: KnowledgeVerified, Purpose: "Read the inbox list",
+			Strategy:      ReadStrategy{Command: "gettext", Params: ReadParams{Selector: "tr.zA"}},
+			Applicability: KnowledgeScope{Page: fingerprint("https://mail.example.com/inbox"), Landmarks: "10001"},
+		}},
+	}
+	data, err := json.MarshalIndent(legacy, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if writeErr := os.WriteFile(m.Store().Path(host), data, 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+
+	res, err := m.Pull(host, "https://mail.example.com/inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Strategies) != 0 {
+		t.Errorf("the pull served %d strategies from a card written before the Page View identity", len(res.Strategies))
+	}
+	if p := m.LandingPointer("navigate", host, 1); p != nil {
+		t.Errorf("the pointer announced knowledge the store cannot serve: %+v", p)
+	}
+
+	// The next write retires the old strategy and tags the card.
+	if _, updErr := m.store.update(host, func(c *SiteCard, _ bool) bool { return true }); updErr != nil {
+		t.Fatal(updErr)
+	}
+	after, err := m.Store().Read(host)
+	if err != nil || after == nil {
+		t.Fatalf("read after the write: %v", err)
+	}
+	if after.Identity != ViewIdentity {
+		t.Errorf("the card is still untagged: %q", after.Identity)
+	}
+	for _, k := range after.Knowledge {
+		if k.ID == "k_old" && k.Status != KnowledgeRetired {
+			t.Errorf("the old strategy is %q, want retired", k.Status)
+		}
+	}
 }

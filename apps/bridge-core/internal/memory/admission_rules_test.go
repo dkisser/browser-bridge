@@ -356,9 +356,9 @@ func TestWaitElementTimeoutCountsAsAttempted(t *testing.T) {
 
 // TestAdmissionParity checks that the admission rules have one answer.
 //
-// safeRead decides whether a stored strategy may still be recommended or
-// recalled, and classifyRead decides whether a fresh read may become one.
-// They used to be two copies of the same rules (ADR-0065).
+// admitStrategy decides whether a stored strategy may still be served, and
+// classifyRead decides whether a fresh read may become one. They used to be
+// two copies of the same rules (ADR-0065).
 func TestAdmissionParity(t *testing.T) {
 	strategies := []struct {
 		name     string
