@@ -275,8 +275,8 @@ func (s *Store) update(host string, edit func(*SiteCard, bool) bool) (*SiteCard,
 // Their scope is a digest of the whole url, and no page view produces that
 // digest, so no pull could ever return one of them as a recallable strategy —
 // the store would be counting knowledge it cannot serve. They are retired
-// rather than deleted: the file keeps them, the store stops serving them, and
-// the cap's next sweep removes them.
+// rather than deleted: the file keeps them and the store stops serving them,
+// and the cap drops them once the card fills up.
 func upgradeIdentity(card *SiteCard) {
 	if card == nil || card.Identity == ViewIdentity {
 		return
