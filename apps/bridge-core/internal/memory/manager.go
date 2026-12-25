@@ -121,9 +121,12 @@ type Options struct {
 // audit trail, and each of them reads the retained generation and the active
 // file together.
 //
-// Called at open and after every write burst. A ceiling checked once per
-// process start is not a ceiling on the process that matters: a daemon up for a
-// week is the one that accumulates records without bound.
+// Called when the manager opens, and nowhere else. The periodic check the
+// old code had — "after every learn pass" — went with the passive learner
+// (ADR-0064), so the ceiling is now enforced at the start of a process
+// rather than during it: a daemon that stays up for a week keeps writing to
+// the active file until it is restarted, and the rotation at that restart
+// moves the previous generation aside.
 //
 // Only a Manager can call this, and only one Manager exists per data directory
 // (writerlock.go), so the rotation cannot race another writer's handle.

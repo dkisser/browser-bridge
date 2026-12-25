@@ -229,11 +229,19 @@ func dispatch(cmd *cobra.Command, g *globals, command string, params map[string]
 // Human mode only: --json output is a structured contract and a prose line
 // would break it.
 func printMemoryPointer(cmd *cobra.Command, g *globals, command string, params map[string]any, data json.RawMessage) {
+	if g.json {
+		return
+	}
 	// Every landing carries the pointer, not just the two that navigate:
 	// goBack, goForward, refresh, tab:switch and wait:navigation all end
 	// the agent on a page, and a page is where a learned strategy might
 	// apply (ADR-0064).
-	if g.json || !core.IsLandingCommand(command) {
+	if !core.IsLandingCommand(command) {
+		// A batch is not a landing itself, but it can land: the control
+		// plane attaches the pointer to the batch's answer, and the CLI's
+		// own line cannot be computed from a command that is not a
+		// landing. The pointer it attached is the one to print.
+		printAttachedPointer(cmd, g)
 		return
 	}
 	url := guideHintURL(params, data)
@@ -263,11 +271,37 @@ func printMemoryPointer(cmd *cobra.Command, g *globals, command string, params m
 	if n == 0 {
 		return
 	}
+	// The pull the pointer names is the one the agent can run from here: the
+	// host, and the url the landing ended on when there is one.
 	pull := fmt.Sprintf("bridge memory show %s", host)
 	if url != "" {
 		pull = fmt.Sprintf("bridge memory show %s %s", host, url)
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), memory.PointerNote(host, n, pull))
+	if memory.GuideExists(env.DataDir(), host) {
+		fmt.Fprintf(cmd.OutOrStdout(), "memory: %s also has a human-written site guide; the pull returns it.\n", host)
+	}
+}
+
+// printAttachedPointer prints the memory pointer the control plane attached to
+// a result.
+//
+// It is the batch's path: a batch is not a landing command, so the CLI's own
+// pointer cannot be computed from it — but the batch can land, and the
+// control plane attaches the pointer to the answer it finishes. The pull
+// command is the CLI's, because this is a CLI reader.
+//
+// The pointer is printed once. A landing prints the CLI's own line and not
+// this one; a batch prints this one and has no line of its own.
+func printAttachedPointer(cmd *cobra.Command, g *globals) {
+	if g == nil || g.learning == nil || g.learning.Memory == nil {
+		return
+	}
+	p := g.learning.Memory
+	fmt.Fprintln(cmd.OutOrStdout(), memory.PointerNote(p.Host, p.Strategies, fmt.Sprintf("bridge memory show %s", p.Host)))
+	if p.Guide {
+		fmt.Fprintf(cmd.OutOrStdout(), "memory: %s also has a human-written site guide; the pull returns it.\n", p.Host)
+	}
 }
 
 // guideHintURL picks the URL a landing ended on: the response's final URL

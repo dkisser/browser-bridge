@@ -45,14 +45,21 @@ func onlineMemoryCommands(g *globals) []*cobra.Command {
 			if len(args) > 1 {
 				// The url and the query are both optional, and one
 				// argument can be either. A url is recognisable — it
-				// has a scheme, or it starts with a slash — and a query
-				// is neither (ADR-0064).
+				// has a scheme — and a query is not (ADR-0064).
 				if looksLikeURL(args[1]) {
 					params["url"] = args[1]
 					if len(args) > 2 {
 						params["query"] = args[2]
 					}
 				} else {
+					// The second argument is the query, so a third one
+					// has nowhere to go. Dropping it silently would
+					// search for something the caller did not ask
+					// for and say nothing about it.
+					if len(args) > 2 {
+						return fail(cmd, g, "invalid_arguments",
+							"a query takes one argument: bridge memory search <host> [url] [query]")
+					}
 					params["query"] = args[1]
 				}
 			}
@@ -93,21 +100,20 @@ func eligibilityNote(eligibility string) string {
 	}
 }
 
+// showLearning prints the learning plumbing of one result.
+//
+// The memory pointer is NOT printed here. The router already attaches it to a
+// landing, and printing it here as well would say the same thing twice on
+// every landing — once naming the MCP tool and once naming the CLI command
+// (ADR-0064's "one fixed shape"). The pointer is printed once, by
+// printMemoryPointer, in the CLI's own words; in --json mode it rides in the
+// structured learning block instead, with its pull command rewritten for the
+// CLI (see withLearning).
 func showLearning(cmd *cobra.Command, info *core.LearningInfo) {
 	if info == nil {
 		return
 	}
 	w := cmd.OutOrStdout()
-	if info.Memory != nil {
-		// The landing's memory pointer: this host has learned read strategies,
-		// and here is how to pull them. It never carries the strategies
-		// themselves (ADR-0064).
-		fmt.Fprintf(w, "memory: %s has %d learned read strategies — pull them with %s. The conditions they list are unverified until they match the page.\n",
-			info.Memory.Host, info.Memory.Strategies, info.Memory.Pull)
-		if info.Memory.Guide {
-			fmt.Fprintf(w, "memory: %s also has a human-written site guide; the pull returns it.\n", info.Memory.Host)
-		}
-	}
 	if info.OperationID != "" {
 		fmt.Fprintln(w, "operationId:", info.OperationID)
 	}

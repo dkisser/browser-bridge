@@ -879,7 +879,11 @@ func (m *Manager) FinishRead(cmd core.CommandPayload, obs core.Observation, p co
 	}
 	prev := l.pages[cmd.TabID]
 	if !e.ok {
-		if strings.Contains(p.Error+p.Message, "Stale recall view") || strings.Contains(p.Error+p.Message, "stale documentId") {
+		// A stale document means the page moved under the read, so the
+		// tab's last observation is worthless. The "stale recall view"
+		// half that used to sit here went with the recall-view
+		// parameters (ADR-0064): nothing produces that error any more.
+		if strings.Contains(p.Error+p.Message, "stale documentId") {
 			delete(l.pages, cmd.TabID)
 			return info
 		}

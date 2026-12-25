@@ -133,7 +133,7 @@ func BatchRejection(commands []BatchCommand) string {
 	}
 	for i, cmd := range commands {
 		var params map[string]json.RawMessage
-		if json.Unmarshal(cmd.Params, &params) == nil && (params["recallId"] != nil || params["recall_id"] != nil || params["_observe"] != nil || params["_view"] != nil) {
+		if json.Unmarshal(cmd.Params, &params) == nil && (params["recallId"] != nil || params["recall_id"] != nil || params["_observe"] != nil) {
 			return fmt.Sprintf("batch command %d uses read metadata reserved for individual calls", i)
 		}
 		switch cmd.Command {

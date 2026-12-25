@@ -249,7 +249,6 @@ bridge memory show mail.example.com https://mail.example.com/mail/u/0/#inbox
 ```
 learned read strategies for /mail/u/0 (host mail.example.com) — conditions are unverified: nothing here was checked against a page.
   - [verified] Read the first email's subject. snapshot tr:has([data-thread-id])
-      recall_id: r_2f9c
       conditions (unverified): path=/mail/u/0 landmarks=list,row
       last adopted: 2026-09-15 08:41:02
 ```
@@ -288,7 +287,7 @@ bridge memory bench run
 # 实测：你在 Agent 里跑一个任务，回填一行。调用数与失败数
 # 从 trace 里读出——不是手工数的。
 bridge memory bench record --host news.google.com \
-  --task "find todays top story" --ok --card used
+  --task "find todays top story" --ok --strategy used
 bridge memory bench report
 ```
 

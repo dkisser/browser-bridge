@@ -591,6 +591,73 @@ function normalizeFilter(value: unknown): SnapshotFilter {
   return value === 'full' ? 'full' : 'interactive';
 }
 
+// canonicalHost is the host the control plane and the page agree on.
+//
+// The two sides reduce a url by different rules, so the string the control
+// plane stored is not always the string the browser reports:
+//
+//   - the control plane trims a trailing dot ("example.com." is "example.com")
+//     and drops the brackets of an IPv6 literal ("[::1]" is "::1"); the browser
+//     keeps both;
+//   - the control plane keeps an internationalized name as it was written
+//     ("例え.テスト"), while the browser reports its punycode form.
+//
+// Comparing the raw strings therefore refuses a recall on a page that is
+// exactly the page the strategy was learned on — a strategy that can never be
+// executed and never says why. Both sides are put through the same reduction
+// here, so the comparison is about the site and not about its spelling.
+function canonicalHost(host: string): string {
+  let h = host.trim().toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) {
+    h = h.slice(1, -1);
+  }
+  if (h.endsWith('.')) {
+    h = h.slice(0, -1);
+  }
+  if (hasNonASCII(h)) {
+    // An internationalized name: the browser's own parser is the one that
+    // knows the punycode form, so it is asked rather than guessed.
+    try {
+      h = new URL(`https://${h}`).hostname.toLowerCase();
+      if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+      if (h.endsWith('.')) h = h.slice(0, -1);
+    } catch {
+      // A host the URL parser will not take is left as it is; the comparison
+      // then fails, which is the safe direction.
+    }
+  }
+  return h;
+}
+
+// hasNonASCII reports whether a string holds a character outside ASCII.
+//
+// It is written as a walk rather than a regular expression on purpose: a
+// regex for "not ASCII" has to spell the control characters out, and the
+// linter rightly objects to them being in one.
+function hasNonASCII(value: string): boolean {
+  for (const ch of value) {
+    if ((ch.codePointAt(0) ?? 0) > 127) return true;
+  }
+  return false;
+}
+
+// canonicalPath is the path the control plane and the page agree on.
+//
+// The control plane stores the path as Go's URL parser escapes it, and Go
+// escapes seven characters that the browser's URL parser leaves alone: an
+// exclamation mark, an apostrophe, parentheses, an asterisk, a caret and a
+// pipe. A path with one of them in it is the same path on both sides and a
+// different string, so the comparison has to put the browser's form through
+// the same escaping — otherwise the recall is refused on a page it belongs to.
+const CONTROL_PLANE_EXTRA_ESCAPES = /[!'()*^|]/g;
+
+function canonicalPath(path: string): string {
+  return path.replace(
+    CONTROL_PLANE_EXTRA_ESCAPES,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
 function normalizeMaxChars(value: unknown, filter: SnapshotFilter): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
     ? Math.floor(value)
@@ -603,16 +670,6 @@ function executeCommand(
   const { command, params } = payload;
 
   validateDocument(command, params);
-  if (
-    params._view !== undefined &&
-    (!['snapshot', 'gettext', 'gethtml'].includes(command) ||
-      params.expected !== undefined ||
-      params.documentId !== documentId ||
-      params._view !== currentView() ||
-      params._landmarks !== pageLandmarks())
-  ) {
-    throw new Error('Stale recall view. Observe the page again.');
-  }
   // A recalled strategy arrives with the conditions it must satisfy: the host
   // and path of the page view it was learned under, and the landmark mask that
   // view had. The check happens here, before anything is read, so a strategy
@@ -627,8 +684,10 @@ function executeCommand(
     if (
       !['snapshot', 'gettext', 'gethtml'].includes(command) ||
       params.expected !== undefined ||
-      params._scope_host !== location.hostname.toLowerCase() ||
-      params._scope_path !== location.pathname ||
+      canonicalHost(String(params._scope_host ?? '')) !==
+        canonicalHost(location.hostname) ||
+      canonicalPath(String(params._scope_path ?? '')) !==
+        canonicalPath(location.pathname) ||
       params._landmarks !== pageLandmarks()
     ) {
       throw new Error(
@@ -643,7 +702,7 @@ function executeCommand(
     throw new Error('Expected target semantics require an element selector.');
   }
   const target = () => {
-    if (params._view !== undefined || params._recall === true) {
+    if (params._recall === true) {
       // Learned selectors are structural CSS. A miss must not fall back to
       // text, and it has to say what was missing rather than hand a null to
       // the caller: a null read is a crash the agent cannot interpret, and a

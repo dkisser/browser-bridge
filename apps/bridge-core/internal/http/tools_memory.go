@@ -117,7 +117,12 @@ func (s *MCPServer) executeMemoryList(_ context.Context, _ *mcp.CallToolRequest,
 			Host:      h,
 			Revision:  card.Revision,
 			UpdatedAt: memory.FormatMs(card.UpdatedAtMs),
-			Knowledge: len(card.Knowledge),
+			// The count is the number of strategies the host can serve,
+			// which is what the landing's pointer counts too. The raw
+			// number of entries would include the retired and the
+			// unusable ones, so a host whose entries are all retired
+			// would list a number the pull cannot deliver.
+			Knowledge: memory.StrategyCount(card),
 		})
 	}
 	if len(rows) == 0 && len(unreadable) == 0 {

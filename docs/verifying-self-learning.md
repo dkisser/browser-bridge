@@ -119,7 +119,8 @@ get_text(recall_id="r_2f9c", tab_id=101)
 selector typed in. The extension rechecked the host, the path and the landmark
 mask before reading anything, and it refused the read when they did not match —
 it never widened a scoped read to the whole page. A refusal names its reason
-(`Stale recall view`, `recall_scope_mismatch`); it is a refusal, not a fallback.
+(`Recalled strategy does not apply to this page`, `recall_scope_mismatch`); it
+is a refusal, not a fallback.
 
 **Fail if** the read returned the whole page, or content from a different view.
 That is the failure the recheck exists to prevent.

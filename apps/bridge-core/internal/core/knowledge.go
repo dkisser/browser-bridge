@@ -134,7 +134,6 @@ func (r *Router) prepareKnowledge(e *Envelope, call *pendingCall, sender TextSen
 	case local:
 		out, err = hook.MemoryRequest(cmd)
 	default:
-		delete(cmd.Params, "_view")
 		delete(cmd.Params, "_landmarks")
 		delete(cmd.Params, "_observe")
 		delete(cmd.Params, "_context")

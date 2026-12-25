@@ -93,10 +93,13 @@ func newMemoryListCommand(g *globals) *cobra.Command {
 					// whose host field is stale would otherwise be listed under
 					// a name that `memory show` then denies.
 					rows = append(rows, row{
-						Host:       h,
-						Revision:   card.Revision,
-						UpdatedAt:  memory.FormatMs(card.UpdatedAtMs),
-						Strategies: len(card.Knowledge),
+						Host:      h,
+						Revision:  card.Revision,
+						UpdatedAt: memory.FormatMs(card.UpdatedAtMs),
+						// The same count the MCP row reports and the
+						// landing's pointer announces: the strategies the
+						// host can serve, not every entry the card holds.
+						Strategies: memory.StrategyCount(card),
 					})
 				}
 				return printJSONRows(cmd, g, rows)
@@ -113,7 +116,7 @@ func newMemoryListCommand(g *globals) *cobra.Command {
 					continue
 				}
 				fmt.Fprintf(w, "%s\t%d\t%s\t%d\n", h, card.Revision,
-					memory.FormatMs(card.UpdatedAtMs), len(card.Knowledge))
+					memory.FormatMs(card.UpdatedAtMs), memory.StrategyCount(card))
 			}
 			return w.Flush()
 		},
@@ -350,8 +353,12 @@ func printJSONRows(cmd *cobra.Command, g *globals, rows any) error {
 //
 // The second positional argument of `bridge memory search` is ambiguous on
 // its own: it is the url the agent observed, or the text to search for. A url
-// is recognisable — it has a scheme, or it starts with a slash — and a query
-// is neither.
+// is recognisable by its scheme.
+//
+// A leading slash is not enough to make it a url: the pull reduces a url to a
+// host and a path, and it needs the scheme to do that — so "/orders" is a
+// query, and sending it as a url would be answered with "the url does not
+// name an http page".
 func looksLikeURL(s string) bool {
-	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "/")
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
 }

@@ -411,3 +411,85 @@ func pullAfter(t *testing.T, dir, host, url string) memory.PullResult {
 	}
 	return res
 }
+
+// A strategy that resolves to the wrong container is filed as invalid, not as
+// a success.
+//
+// The distinction is the whole point of the recall path: a selector that
+// resolves proves nothing about whether it answered the question. Filing it
+// as a success verifies the strategy, so a wrong one is promoted instead of
+// demoted — and the benchmark, whose job is to measure what the store does
+// with a stale strategy, would be measuring its own corruption.
+func TestAStrategyThatDoesNotAnswerIsFiledAsInvalid(t *testing.T) {
+	dir := t.TempDir()
+	m, err := memory.New(memory.Options{DataDir: dir, BrowserID: "bench"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = m.Close() }()
+
+	site := NewFixture()
+	// [role=list] resolves — to the folder list, not the message list. The
+	// fixture says so itself (TestARoleSelectorFindsTheWrongContainer).
+	if ok, text := site.Resolve("[role=list]"); !ok || strings.Contains(text, "Quarterly report") {
+		t.Fatalf("the fixture no longer answers [role=list] with the wrong container: ok=%v", ok)
+	}
+	_, path, ok := memory.ViewKey(site.URL())
+	if !ok {
+		t.Fatalf("the fixture's url does not name a page view: %s", site.URL())
+	}
+	st, err := memory.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := &memory.SiteCard{
+		Host:        site.Host,
+		Revision:    1,
+		UpdatedAtMs: 1_700_000_000_000,
+		Knowledge: []memory.KnowledgeEntry{{
+			ID: "k_wrong", Version: 1, Purpose: purposeMessageList, Status: memory.KnowledgeVerified,
+			Applicability: memory.KnowledgeScope{Page: memory.ViewDigest(site.Host, path), Landmarks: site.Landmarks()},
+			Strategy:      memory.ReadStrategy{Command: "gettext", Params: memory.ReadParams{Selector: "[role=list]"}},
+		}},
+	}
+	if putErr := st.Put(card); putErr != nil {
+		t.Fatal(putErr)
+	}
+
+	sess := &Session{
+		Site:   site,
+		Memory: store{m},
+		TabID:  1,
+		Record: func(command, target string, ok bool, text string) {},
+	}
+	if _, ok := sess.useStrategy(goal{Kind: wantRead, Subject: "Quarterly report", Purpose: purposeMessageList}); ok {
+		t.Fatal("the strategy answered the goal although its container is the wrong one")
+	}
+	if sess.strategyUsed {
+		t.Error("a strategy that did not answer was counted as used")
+	}
+
+	after, err := st.Read(site.Host)
+	if err != nil || after == nil {
+		t.Fatalf("the store did not answer after the attempt: %v", err)
+	}
+	var checked bool
+	for _, k := range after.Knowledge {
+		if k.ID != "k_wrong" {
+			continue
+		}
+		checked = true
+		if k.Status == memory.KnowledgeVerified {
+			t.Errorf("the strategy is still verified after a read that did not answer: %+v", k)
+		}
+		if k.Evidence.Successes != 0 {
+			t.Errorf("the strategy recorded %d successes for a read that did not answer", k.Evidence.Successes)
+		}
+		if k.Evidence.Failures == 0 {
+			t.Errorf("the strategy recorded no failure for a read that did not answer: %+v", k)
+		}
+	}
+	if !checked {
+		t.Fatalf("the strategy is gone from the card; the attempt was never filed against it: %+v", after.Knowledge)
+	}
+}

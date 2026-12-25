@@ -74,6 +74,87 @@ func TestALandingCarriesTheMemoryPointerAndNothingElse(t *testing.T) {
 	}
 }
 
+// A landing inside a batch carries the memory pointer too.
+//
+// The batch's response is the control plane's to finish, so the pointer has to
+// be attached there: the batch branch never goes through withKnowledge, and a
+// batch that opens a page — the flow the tool description recommends — would
+// otherwise land on a known host and say nothing about what it knows
+// (ADR-0064).
+func TestALandingInsideABatchCarriesTheMemoryPointer(t *testing.T) {
+	h := &pointerHook{pointer: &MemoryPointer{
+		Host:       "a.test",
+		Strategies: 2,
+		Pull:       "memory_show(host=\"a.test\")",
+	}}
+	r, st := makeRouterWithHook(t, h)
+	sender := &fakeSender{}
+
+	r.HandleInboundCommand(batchEnvelope("b1", st.BrowserID(), "navigate", "snapshot"), sender)
+	r.HandleBrowserResponse(Envelope{
+		ID:        "b1",
+		Type:      TypeResponse,
+		BrowserID: st.BrowserID(),
+		Payload: json.RawMessage(`{"status":"ok","data":{"results":[
+			{"index":0,"command":"navigate","tabId":7,"state":"ok","data":{"url":"https://a.test/"}},
+			{"index":1,"command":"snapshot","tabId":7,"state":"ok","data":{"snapshot":"a"}}
+		]}}`),
+	})
+
+	msgs := sender.sentMessages()
+	if len(msgs) == 0 {
+		t.Fatal("the batch was never answered")
+	}
+	payload := decodePayload(t, msgs[len(msgs)-1])
+	if payload.Learning == nil || payload.Learning.Memory == nil {
+		t.Fatalf("the batch's landing carried no memory pointer: %+v", payload.Learning)
+	}
+	if payload.Learning.Memory.Host != "a.test" {
+		t.Errorf("pointer = %+v, want the host the landing named", payload.Learning.Memory)
+	}
+	// The hook was asked about the landing member, and about the host that
+	// member left the tab on.
+	if h.gotCommand != "navigate" || h.gotHost != "a.test" {
+		t.Errorf("the hook was asked for %q %q", h.gotCommand, h.gotHost)
+	}
+}
+
+// A batch that failed announces nothing.
+//
+// The same rule a single landing follows: a failure says why it failed, and
+// nothing else. A pointer on a failed batch would be an announcement about a
+// page the agent never reached.
+func TestAFailedBatchCarriesNoMemoryPointer(t *testing.T) {
+	h := &pointerHook{pointer: &MemoryPointer{
+		Host:       "a.test",
+		Strategies: 2,
+		Pull:       "memory_show(host=\"a.test\")",
+	}}
+	r, st := makeRouterWithHook(t, h)
+	sender := &fakeSender{}
+
+	r.HandleInboundCommand(batchEnvelope("b1", st.BrowserID(), "navigate"), sender)
+	r.HandleBrowserResponse(Envelope{
+		ID:        "b1",
+		Type:      TypeResponse,
+		BrowserID: st.BrowserID(),
+		// A batch that failed after a member had already landed: the member
+		// is in the result, and the batch as a whole is a failure.
+		Payload: json.RawMessage(`{"status":"error","error":"batch_failed","message":"one member failed","data":{"results":[
+			{"index":0,"command":"navigate","tabId":7,"state":"ok","data":{"url":"https://a.test/"}}
+		]}}`),
+	})
+
+	msgs := sender.sentMessages()
+	if len(msgs) == 0 {
+		t.Fatal("the batch was never answered")
+	}
+	payload := decodePayload(t, msgs[len(msgs)-1])
+	if payload.Learning != nil && payload.Learning.Memory != nil {
+		t.Fatalf("a failed batch announced a memory pointer: %+v", payload.Learning.Memory)
+	}
+}
+
 // A read carries the learning plumbing and no site knowledge.
 //
 // The plumbing says "this read can be remembered"; it says nothing about the

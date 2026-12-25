@@ -262,7 +262,6 @@ time it was adopted, and the command to run:
 ```
 learned read strategies for /mail/u/0 (host mail.example.com) — conditions are unverified: nothing here was checked against a page.
   - [verified] Read the first email's subject. snapshot tr:has([data-thread-id])
-      recall_id: r_2f9c
       conditions (unverified): path=/mail/u/0 landmarks=list,row
       last adopted: 2026-09-15 08:41:02
 ```
@@ -323,7 +322,7 @@ bridge memory bench run
 # Live: you run a task in your agent, report one line back. Call and failure
 # counts are read out of the trace — not counted by hand.
 bridge memory bench record --host news.google.com \
-  --task "find todays top story" --ok --card used
+  --task "find todays top story" --ok --strategy used
 bridge memory bench report
 ```
 

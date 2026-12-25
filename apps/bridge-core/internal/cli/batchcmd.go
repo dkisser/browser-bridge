@@ -91,6 +91,11 @@ func newBatchCommand(g *globals) *cobra.Command {
 				return fail(cmd, g, "command_failed", fmt.Sprintf("decode batch result: %v", err))
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), core.FormatBatchResults(result))
+			// A batch can land, and the control plane attaches the memory
+			// pointer to the answer it finishes (ADR-0064). The batch has no
+			// pointer of its own to compute — it is not a landing command —
+			// so it prints the one it was given.
+			printAttachedPointer(cmd, g)
 			return nil
 		},
 	}

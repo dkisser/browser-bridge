@@ -196,29 +196,36 @@ func (s *Session) observation(matched bool) core.Observation {
 // defines: FinishRead issues an operation id, and the operation id is what the
 // outcome is filed against.
 //
-// Only two outcomes are filed. A read that answered the goal is a success —
-// and, when its selector is structural, that is what creates the candidate
-// strategy. A read the browser refused is an invalid: it is the only way the
-// store hears that a strategy has gone stale, and the only way a stale
-// strategy ever stops being offered.
+// The outcome is the caller's decision, because the two reads are different
+// things:
 //
-// A read that succeeded but did not answer is not filed at all. The agent does
-// not know whether the strategy was wrong or the goal was, and filing one
-// "unknown" per decoy read would fill the trace with noise and change nothing.
-func (s *Session) report(cmd core.CommandPayload, selector string, found bool, text string, g goal) {
+//   - A read that answered the goal is a success — and, when its selector is
+//     structural, that is what creates the candidate strategy.
+//   - A recalled strategy that resolved but did not answer is an invalid: the
+//     strategy is wrong or stale, and this is the only way the store hears
+//     that, and the only way a stale strategy ever stops being offered.
+//   - A read the browser refused is an invalid too: the element was not there.
+//
+// An exploratory read that succeeded but did not answer is not filed at all
+// (the caller simply does not report it): the agent does not know whether the
+// strategy was wrong or the goal was, and filing one "unknown" per decoy read
+// would fill the trace with noise and change nothing.
+//
+// Filing a success for a strategy that did not answer would be worse than
+// noise: it verifies the strategy, so a wrong one is promoted instead of
+// demoted, and the benchmark measures the very signal it corrupts.
+func (s *Session) report(cmd core.CommandPayload, selector string, found bool, text string, g goal, outcome string) {
 	if s.Memory == nil {
 		return
 	}
 	obs := s.observation(found)
 	p := core.ResponsePayload{Status: "ok", Data: mustJSON(map[string]any{"text": text})}
-	outcome := "success"
 	if !found {
 		p = core.ResponsePayload{
 			Status:  "error",
 			Error:   "element_not_found",
 			Message: "Element not found: " + selector,
 		}
-		outcome = "invalid"
 	}
 	info := s.Memory.Finish(cmd, obs, p)
 	if info == nil || info.OperationID == "" {

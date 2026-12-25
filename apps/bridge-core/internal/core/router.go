@@ -444,6 +444,35 @@ func (r *Router) finalizeBatch(envelope Envelope) (json.RawMessage, bool) {
 		out.Message = payload.Message
 		out.Denied = payload.Denied
 	}
+	// A landing inside a batch carries the memory pointer, the same one a
+	// single landing carries (ADR-0064).
+	//
+	// The batch's response is the control plane's to finish, so the pointer
+	// has to be attached here: the batch branch never goes through
+	// withKnowledge, and a batch that opens a page — the flow the tool
+	// description recommends — would otherwise land on a known host and say
+	// nothing about the knowledge that host holds.
+	//
+	// Only a batch that succeeded announces anything, the same rule a single
+	// landing follows: a batch that failed says why it failed, and nothing
+	// else.
+	if r.mem != nil && out.Status == "ok" {
+		if hook, ok := r.mem.(KnowledgeHook); ok {
+			for i := len(result.Results) - 1; i >= 0; i-- {
+				member := result.Results[i]
+				if !IsLandingCommand(member.Command) {
+					continue
+				}
+				// The last landing member, and the host that member left
+				// the tab on — the same host the router resolved for the
+				// member's own result.
+				if pointer := hook.LandingPointer(member.Command, hosts[i], member.TabID); pointer != nil {
+					out.Learning = &LearningInfo{Memory: pointer}
+				}
+				break
+			}
+		}
+	}
 	encoded, err := json.Marshal(out)
 	if err != nil {
 		r.logger.Printf("batch: encode response payload: %v", err)

@@ -240,9 +240,9 @@ export interface CommandResultMap {
   hover: HoverResult;
   gettext: GettextResult;
   gethtml: GethtmlResult;
-  snapshot:
-    | (SnapshotResult & { documentId: string })
-    | { mode: 'context'; documentId: string; title: string; url: string };
+  // A snapshot is observation only: the context shape ADR-0061 produced is
+  // gone, and the union no longer offers a mode the extension cannot send.
+  snapshot: SnapshotResult & { documentId: string };
   screenshot: ScreenshotResult;
   pageinfo: PageinfoResult;
   'wait:element': WaitElementResult;

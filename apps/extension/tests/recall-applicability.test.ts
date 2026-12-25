@@ -170,3 +170,119 @@ test('a recalled strategy runs only on the page view it was learned under', asyn
     }
   }
 });
+
+// The control plane and the browser reduce a url by different rules, so the
+// host and the path a recall carries are not always spelled the way the page
+// spells them. The check is about the page view, not about its spelling: a
+// strategy learned on "example.test." or on a path with an exclamation mark
+// in it is the same strategy, and refusing it leaves the agent with a
+// strategy it can never execute.
+test('a recall survives the spelling differences between the two url parsers', async () => {
+  const row = new FakeElement();
+  row.innerText = 'first conversation';
+  const table = new FakeElement();
+  table.tagName = 'TABLE';
+  table.childNodes = [row];
+  const body = new FakeElement();
+  body.tagName = 'BODY';
+  body.childNodes = [table];
+
+  const querySelector = (selector: string): FakeElement | null => {
+    // pageLandmarks() asks about the table, so the mask this page produces is
+    // the same one the strategy carries.
+    if (selector === 'table,[role="grid"]') return table;
+    if (selector === 'tr.zA') return row;
+    return null;
+  };
+
+  let listen:
+    | ((
+        request: unknown,
+        sender: unknown,
+        respond: (reply: Reply) => void,
+      ) => void)
+    | undefined;
+  const globals = {
+    chrome: {
+      runtime: {
+        onMessage: {
+          addListener(fn: typeof listen) {
+            listen = fn;
+          },
+        },
+      },
+    },
+    document: { body, title: 'inbox', querySelector },
+    // The three spellings that differ: a trailing dot on the host, an IPv6
+    // literal in brackets, and a path the browser leaves unescaped.
+    location: {
+      href: 'https://example.test./a!b',
+      hostname: 'example.test.',
+      pathname: '/a!b',
+    },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    HTMLElement: FakeElement,
+  };
+  const saved = Object.getOwnPropertyDescriptors(globalThis);
+  function send(
+    command: DomCommandType,
+    selector: string,
+    overrides: Record<string, unknown> = {},
+  ) {
+    return new Promise<Reply>((resolve) => {
+      if (!listen) {
+        throw new Error('the content script registered no listener');
+      }
+      listen(
+        {
+          type: 'command',
+          payload: { command, params: { selector, ...overrides } },
+        },
+        {},
+        resolve,
+      );
+    });
+  }
+  try {
+    Object.assign(globalThis, globals);
+    const specifier = '../src/content?recall-spelling';
+    await import(/* @vite-ignore */ specifier);
+    expect(typeof listen).toBe('function');
+
+    // The control plane's own reduction: the trailing dot is trimmed, and the
+    // path carries Go's escaping of the exclamation mark.
+    const ok = await send('gettext', 'tr.zA', {
+      _recall: true,
+      _scope_host: 'example.test',
+      _scope_path: '/a%21b',
+      _landmarks: '10000',
+      _observe: true,
+    });
+    expect(ok.status).toBe('ok');
+
+    // A different site is still a different site.
+    const wrongHost = await send('gettext', 'tr.zA', {
+      _recall: true,
+      _scope_host: 'other.test',
+      _scope_path: '/a%21b',
+      _landmarks: '10000',
+      _observe: true,
+    });
+    expect(wrongHost.status).toBe('error');
+
+    // And so is a different path.
+    const wrongPath = await send('gettext', 'tr.zA', {
+      _recall: true,
+      _scope_host: 'example.test',
+      _scope_path: '/a%21c',
+      _landmarks: '10000',
+      _observe: true,
+    });
+    expect(wrongPath.status).toBe('error');
+  } finally {
+    for (const key of Object.keys(globals)) {
+      if (saved[key]) Object.defineProperty(globalThis, key, saved[key]);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

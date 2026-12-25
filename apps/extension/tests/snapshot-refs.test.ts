@@ -80,7 +80,6 @@ test('DOM commands bind the original document, element and observed semantics', 
     if (reply.status === 'error') throw new Error(reply.error);
     documentId ??= reply.data.documentId;
     expect(reply.data.documentId).toBe(documentId);
-    if ('mode' in reply.data) throw new Error('Expected a tree');
     return reply.data.snapshot.match(/@e\d+/g) ?? [];
   }
   try {

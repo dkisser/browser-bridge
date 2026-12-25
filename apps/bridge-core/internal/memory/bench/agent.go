@@ -268,8 +268,18 @@ func (s *Session) readStrategy(st memory.StrategyAt, g goal) (string, bool) {
 	}
 	found, out := s.Site.Resolve(selector)
 	s.spend(cmd.Command, selector, found, out)
-	s.report(cmd, selector, found, out, g)
-	if found && strings.Contains(out, g.needle()) {
+	// The outcome is decided by whether the strategy answered, not by whether
+	// its selector resolved. A strategy that resolves to the wrong container is
+	// wrong or stale, and filing it as a success would verify it — promoting
+	// the very thing the benchmark exists to catch. It is filed as an invalid
+	// instead, which is what demotes it in the store.
+	answered := found && strings.Contains(out, g.needle())
+	outcome := "invalid"
+	if answered {
+		outcome = "success"
+	}
+	s.report(cmd, selector, found, out, g, outcome)
+	if answered {
 		s.strategyUsed = true
 		return out, true
 	}
@@ -307,7 +317,7 @@ func (s *Session) findContainer(g goal, snap string) (text string, ok bool) {
 				Command: "gettext",
 				TabID:   s.tabID(),
 				Params:  map[string]any{"selector": target},
-			}, target, true, out, g)
+			}, target, true, out, g, "success")
 			return out, true
 		}
 	}
