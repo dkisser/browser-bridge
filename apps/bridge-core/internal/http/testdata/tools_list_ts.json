@@ -610,7 +610,7 @@
     "name": "get_html"
   },
   {
-    "description": "Take a compact, budgeted snapshot of the page: interactive elements (links, buttons, text boxes, checkboxes, combos) and headings, with stable @eN refs you can pass to other tools as selectors (e.g. \"@e12\"). Use this to see what you can ACT ON. Start with default auto. Verified page matches return context and recall IDs without a tree. Otherwise auto returns interactive. Force interactive for refs or unrelated tasks; pass filter=\"full\" for the complete pseudo-tree including text runs, images and structural containers. To READ page content (article body, email subjects, feed items), use get_text instead — it returns plain text and is the right tool for reading. When output is truncated, text runs may be replaced by placeholders (full filter) or dropped (interactive filter); narrow with selector or raise max_chars. Requires a valid tab_id — call tab_list first to discover open tabs.",
+    "description": "Take a compact, budgeted snapshot of the page: interactive elements (links, buttons, text boxes, checkboxes, combos) and headings, with stable @eN refs you can pass to other tools as selectors (e.g. \"@e12\"). Use this to see what you can ACT ON. The default filter is interactive; pass filter=\"full\" for the complete pseudo-tree including text runs, images and structural containers. To READ page content (article body, email subjects, feed items), use get_text instead — it returns plain text and is the right tool for reading. When output is truncated, text runs may be replaced by placeholders (full filter) or dropped (interactive filter); narrow with selector or raise max_chars. A snapshot returns what the page says and nothing else: no site knowledge rides on it, and the learned read strategies for this host are pulled with memory_show. Requires a valid tab_id — call tab_list first to discover open tabs.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -621,7 +621,6 @@
         "filter": {
           "type": "string",
           "enum": [
-            "auto",
             "interactive",
             "full"
           ]
@@ -803,7 +802,7 @@
     "name": "wait_navigation"
   },
   {
-    "description": "List every host Browser Bridge has a learned site card for. Read-only, and it does not touch the browser. Call memory_show with a host from this list to see what was learned.",
+    "description": "List every host Browser Bridge has learned read strategies for. Read-only, and it does not touch the browser. Call memory_show with a host from this list to pull the strategies.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -813,7 +812,7 @@
     "name": "memory_list"
   },
   {
-    "description": "Show what Browser Bridge has learned about one host: the site card (which selectors failed there, which call sequences worked, and the landmark map resolved against the last page recorded) followed by any human-written site guide for that host. Call this when you land on a host, and always before writing or rehearsing a routine for it — at coding time nothing has been injected yet, because injection only happens on a landing. The refs it prints were resolved offline against a recorded page, NOT the page in the browser now, so treat them as a place to start looking rather than something to click. \"no card for <host>\" is a normal answer, not a failure — carry on without one. Pass raw=true for the structured card instead of the rendering. Read-only: cards are machine-owned and guides are written at a human's request, so neither is editable from here.",
+    "description": "Pull the read strategies Browser Bridge has learned for one host. Pass the url you observed — the url a snapshot reports — to get the strategies scoped to that page view, each with its purpose, its status, the structural conditions it requires, the last time it was adopted and the recall_id that executes it. Pass no url to get every strategy for the host, labelled as matched to no page. The conditions are UNVERIFIED: a pull reads the store and checks nothing against a page, so a strategy is a hypothesis until it matches. Execute one by its recall_id or by its stored structural selector; either way the read is checked against the page before it reads anything. Any human-written site guide for the host follows the strategies. \"no strategies for <host>\" is a normal answer, not a failure — carry on without one. Pass raw=true for the structured pull instead of the rendering. Read-only: strategies are machine-owned and guides are written at a human's request, so neither is editable from here.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -821,6 +820,10 @@
         "host": {
           "minLength": 1,
           "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "description": "The url you observed — the url a snapshot reports. It narrows the pull to one page view; omit it for every strategy the host has."
         },
         "raw": {
           "type": "boolean"
@@ -930,7 +933,7 @@
   },
   {
     "name": "memory_search",
-    "description": "Search knowledge by host and optional query. Supply tab_id after observing a page to receive executable recommendations.",
+    "description": "Search the read strategies learned for one host. Takes the same key as memory_show — the host and the url you observed — plus an optional query. Returns the matching strategies with their recall_ids.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -938,12 +941,12 @@
         "host": {
           "type": "string"
         },
+        "url": {
+          "type": "string",
+          "description": "The url you observed — the url a snapshot reports."
+        },
         "query": {
           "type": "string"
-        },
-        "tab_id": {
-          "type": "integer",
-          "minimum": 0
         }
       },
       "required": [

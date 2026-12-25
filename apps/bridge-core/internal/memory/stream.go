@@ -332,51 +332,24 @@ func (s *Stream) readFile(path string, from, base int64) (recs []TraceRecord, ne
 }
 
 // Rotate rolls the active file over to the single retained generation and
-// starts a fresh one. It is a no-op unless the stream is over the ceiling AND
-// the learner has consumed everything in it.
+// starts a fresh one. It is a no-op unless the stream is over the ceiling.
 //
-// That second condition is what makes this safe. The cursor is a line number,
-// so a rotation renumbers every line after the cut; rotating with unlearned
-// records behind the cursor would either lose them or need an offset the cursor
-// has nowhere to keep. Waiting for the learner to catch up means the file is
-// fully consumed at the moment it turns over.
+// The rotation used to also wait for the learner to have consumed the file, so
+// that moving it aside could not renumber a record a reader was about to look
+// for. There is no learner now (ADR-0064 stopped the passive one), so nothing
+// holds a cursor into the stream and the condition had nothing left to
+// protect. The readers — `bridge memory history`, `bench record` and the
+// audit trail — read the retained generation and the active file as one
+// numbered sequence.
 //
-// The cursor is then left exactly where it is, and it needs no adjustment: it
-// holds the combined line count of both generations, and after the rename the
-// retained generation is the old active file while the new active file is
-// empty — the same total, numbered the same way. It lands on the first line of
-// the new active file.
-//
-// This comment used to say the cursor "restles at 0" and that re-reading the
-// retained generation was "idempotent, because rebuilding a card from the same
-// records produces the same card". Both were wrong, and Run's own doc says so at
-// length: applySegment increments Uses, Count and Revision rather than
-// recomputing them, so a re-read double-counts and mints a phantom revision.
-// Nothing caught it because the condition above was unreachable — the cursor is
-// permanently one learn_run record short of the end, so the old `cursorLine <
-// lines` test could never pass and this function had never run.
-func (s *Stream) Rotate(cursorLine int64) (bool, error) {
+// The oldest records are dropped by the rollover, and that is the point of a
+// ceiling: the stream is a bounded log, not an archive.
+func (s *Stream) Rotate() (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	fi, err := s.f.Stat()
 	if err != nil || fi.Size() < streamRotateBytes {
-		return false, nil
-	}
-	// How many lines the active file holds, to compare against the cursor.
-	// A line can be large — a single command's recorded args, in principle —
-	// so the buffer has to clear the ceiling rather than assume small records.
-	// If the count cannot be established, do not rotate: not knowing is a
-	// reason to leave the file alone, and the next start will try again.
-	// The safety condition is "nothing unlearned would be renumbered", and it
-	// used to be written as `cursorLine >= lines`. That is stricter than the
-	// condition, and strictly unreachable: Run appends its own learn_run record
-	// *after* it advances the cursor, so the cursor is permanently one line
-	// short of the end and the test could never pass. The 16MB ceiling ADR-0032
-	// introduced therefore rotated nothing, ever — not merely "only at
-	// startup" — which is why the stream simply grew. See
-	// unconsumedIsBookkeeping for what is safe to leave behind.
-	if !s.unconsumedIsBookkeeping(cursorLine) {
 		return false, nil
 	}
 
@@ -417,103 +390,6 @@ func (s *Stream) Rotate(cursorLine int64) (bool, error) {
 		return true, fmt.Errorf("memory: close rotated stream: %w", cerr)
 	}
 	return true, nil
-}
-
-// maxStreamLineBytes bounds one record's scanner buffer during a rotation
-// sweep. It clears the rotation ceiling on purpose: a legitimate record can be
-// large, and a sweep that gave up early would report a line count too low and
-// rotate with records still unlearned.
-const maxStreamLineBytes = 2 * streamRotateBytes
-
-// unconsumedIsBookkeeping reports whether every record after the first `from`
-// lines of the active generation is one the learner wrote about itself.
-//
-// Rotate's whole precondition is that moving the file aside cannot renumber a
-// record out from under a reader, which means no *learning* record may be
-// unread. A learn_run record — a description of a pass, written by the pass
-// itself after the cursor moved — carries nothing to learn, so leaving one
-// behind is safe and re-reading it is free. Requiring the cursor to be past it
-// instead made the condition unsatisfiable.
-//
-// A line that will not parse counts as unconsumed: a torn tail is a record
-// somebody may still be able to read.
-func (s *Stream) unconsumedIsBookkeeping(from int64) bool {
-	if from < 0 {
-		return false
-	}
-	// `from` is an index into the *combined* numbering ReadFrom produces — the
-	// retained generation first, the active file after it — so it has to be
-	// rebased before it can index the active file's own lines.
-	//
-	// Without this the comparison below was between a combined index and a
-	// per-file line number, so with any retained generation present every line
-	// of the active file was skipped, nothing was parsed, and the function
-	// reported success for a stream it had not looked at. Rotate then moved the
-	// active file over a retained generation the learner had never read — the
-	// one thing ADR-0032 and ADR-0036 both say the precondition exists to
-	// prevent.
-	base := int64(0)
-	if s.rotated != "" {
-		n, ok := countLines(s.rotated)
-		if !ok {
-			// Not knowing how the generations line up is a reason to leave the
-			// file alone, which is what Rotate's other unknown does.
-			return false
-		}
-		base = n
-	}
-	if from < base {
-		// The cursor is still inside the retained generation, so every line of
-		// the active file is unread.
-		return false
-	}
-	skip := from - base
-
-	f, err := os.Open(s.path)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = f.Close() }()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), maxStreamLineBytes)
-	var line int64
-	for sc.Scan() {
-		if line < skip {
-			line++
-			continue
-		}
-		line++
-		var rec TraceRecord
-		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
-			return false
-		}
-		if rec.Kind != KindLearnRun {
-			return false
-		}
-	}
-	return sc.Err() == nil
-}
-
-// countLines reports how many complete lines a file holds, or that it could not
-// be established. A line can be large — a single command's recorded args, in
-// principle — so the scanner buffer clears the rotation ceiling rather than
-// assuming small records.
-func countLines(path string) (int64, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, false
-	}
-	defer func() { _ = f.Close() }()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), maxStreamLineBytes)
-	var lines int64
-	for sc.Scan() {
-		lines++
-	}
-	if sc.Err() != nil {
-		return 0, false
-	}
-	return lines, true
 }
 
 // Close releases the append handle.

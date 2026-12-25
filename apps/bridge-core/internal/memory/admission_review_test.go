@@ -288,9 +288,11 @@ func TestStoredStrategyThatNoLongerPasses(t *testing.T) {
 		t.Fatalf("seed card: %v", seedErr)
 	}
 
-	// It is not recommended any more.
-	if tips := m.LandingAdvice(host, 1, ""); len(tips) != 0 {
-		t.Fatalf("tips = %+v, want none", tips)
+	// It is not served any more: the landing carries a pointer, and a
+	// pointer that counted this strategy would announce knowledge the pull
+	// would never return (ADR-0064).
+	if pointer := m.LandingPointer("navigate", host, 1); pointer != nil {
+		t.Fatalf("pointer = %+v, want none", pointer)
 	}
 	// And the skip is on the record.
 	if !slicesContains(logs, "no longer meets the admission rules") {
@@ -315,13 +317,14 @@ func TestStoredStrategyThatNoLongerPasses(t *testing.T) {
 	}
 }
 
-// TestOfflineRenderMatchesAdmission checks the offline rendering path against
-// the admission rules.
+// TestPullMatchesAdmission checks the pull path against the admission rules.
 //
-// The card is rendered in two places: recommended live, and rendered offline
-// into a card file. Both have to agree about which strategies are admissible,
-// or a card shows an agent a strategy the service would refuse to run.
-func TestOfflineRenderMatchesAdmission(t *testing.T) {
+// The strategies the pull hands over and the strategies the landing pointer
+// counts have to be the admissible ones: a pull that showed a strategy the
+// service would refuse to run hands the agent something it cannot use, and
+// a pointer that counted one would announce knowledge the pull would never
+// return (ADR-0064, ADR-0065).
+func TestPullMatchesAdmission(t *testing.T) {
 	strategies := []ReadStrategy{
 		{Command: "gethtml", Params: ReadParams{Selector: "tr.zA"}},
 		{Command: "gethtml", Params: ReadParams{Selector: `tr[role="row"]`}},
@@ -331,23 +334,52 @@ func TestOfflineRenderMatchesAdmission(t *testing.T) {
 		{Command: "gethtml", Params: ReadParams{Selector: "div"}},
 		{Command: "gethtml", Params: ReadParams{Selector: "hello"}},
 	}
-	card := &SiteCard{Host: "mail.example.com", Revision: 1}
+	m, err := New(Options{DataDir: t.TempDir(), BrowserID: "browser"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	const host = "mail.example.com"
+	card := &SiteCard{Host: host, Revision: 1}
 	for i, s := range strategies {
 		card.Knowledge = append(card.Knowledge, KnowledgeEntry{
-			ID: fmt.Sprintf("k_%d", i), Version: 1, Status: KnowledgeCandidate,
+			ID: fmt.Sprintf("k_%d", i), Version: 1, Status: KnowledgeVerified,
 			Purpose: fmt.Sprintf("Read row %d", i), Strategy: s,
+			Applicability: KnowledgeScope{Page: ViewDigest(host, "/inbox"), Landmarks: "10001"},
 		})
 	}
-	out := RenderCard(card, RenderOptions{Offline: true, MaxTokens: DefaultInjectTokens})
+	if _, seedErr := m.Store().update(host, func(c *SiteCard, _ bool) bool {
+		c.Knowledge = card.Knowledge
+		return true
+	}); seedErr != nil {
+		t.Fatalf("seed card: %v", seedErr)
+	}
+
+	pull, err := m.Pull(host, "https://mail.example.com/inbox")
+	if err != nil {
+		t.Fatalf("pull: %v", err)
+	}
+	served := map[string]bool{}
+	for _, at := range pull.Strategies {
+		served[at.Selector] = true
+	}
 	for _, s := range strategies {
-		shown := strings.Contains(out, s.Params.Selector)
 		admitted := admitStrategy(s) == ""
-		if shown != admitted {
-			t.Errorf("selector %q: rendered=%v, admitStrategy=%v", s.Params.Selector, shown, admitted)
+		if served[s.Params.Selector] != admitted {
+			t.Errorf("selector %q: served=%v, admitStrategy=%v", s.Params.Selector, served[s.Params.Selector], admitted)
 		}
 	}
-	if !strings.Contains(out, "tr.zA") {
-		t.Fatalf("the offline render dropped an admissible strategy: %s", out)
+	if !served["tr.zA"] {
+		t.Fatalf("the pull dropped an admissible strategy: %+v", pull.Strategies)
+	}
+	// The pointer counts the same strategies the pull serves.
+	stored, ok := m.Store().Get(host)
+	if !ok {
+		t.Fatal("the card is gone")
+	}
+	if count := StrategyCount(stored); count != len(pull.Strategies) {
+		t.Errorf("the pointer counts %d strategies, the pull served %d", count, len(pull.Strategies))
 	}
 }
 

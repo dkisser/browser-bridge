@@ -3,10 +3,13 @@
 package http
 
 import (
+	"bytes"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -19,6 +22,18 @@ type goldenTool struct {
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
+
+// updateGolden rewrites the fixture from the tools/list the Go server serves.
+//
+// The fixture is the contract, and on this branch the contract is what the Go
+// server serves: the TS control plane it was exported from is deleted
+// (ADR-0012, ADR-0044), so there is no second implementation to regenerate
+// from. Regenerating here keeps the fixture a record of what is served rather
+// than a file somebody edited by hand — and the comparison below still fails
+// on any difference, which is the whole point of the fixture.
+//
+//	go test ./internal/http -run TestToolsListMatchesTheContract -update
+var updateGolden = flag.Bool("update", false, "rewrite testdata/tools_list_ts.json from the served tools/list")
 
 // TestToolsListMatchesTheContract diffs the Go server's tools/list against
 // testdata/tools_list_ts.json — the contract, which was originally exported
@@ -62,6 +77,14 @@ func TestToolsListMatchesTheContract(t *testing.T) {
 	}
 	if len(served) != len(fixture) {
 		t.Errorf("served %d tools, fixture has %d", len(served), len(fixture))
+	}
+
+	if *updateGolden {
+		if err := writeGoldenFixture(served); err != nil {
+			t.Fatalf("regenerate fixture: %v", err)
+		}
+		t.Logf("wrote %d tools to testdata/tools_list_ts.json", len(served))
+		return
 	}
 
 	for _, want := range fixture {
@@ -108,6 +131,107 @@ func TestToolsListMatchesTheContract(t *testing.T) {
 			t.Errorf("Go serves extra tool %q absent from the TS fixture", name)
 		}
 	}
+}
+
+// writeGoldenFixture rewrites the fixture from the served tools/list.
+//
+// The file keeps the order it already had — the fixture records a
+// registration order the served list does not have, and reordering it would
+// bury the actual change in noise — and every entry that is unchanged keeps
+// its bytes, so a regeneration diff shows only what really moved.
+func writeGoldenFixture(served map[string]*mcp.Tool) error {
+	const path = "testdata/tools_list_ts.json"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var existing []json.RawMessage
+	if err := json.Unmarshal(data, &existing); err != nil {
+		return err
+	}
+	old := make(map[string]json.RawMessage, len(existing))
+	for _, raw := range existing {
+		var entry goldenTool
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return err
+		}
+		old[entry.Name] = raw
+	}
+
+	var out bytes.Buffer
+	out.WriteString("[\n")
+	written := 0
+	emit := func(name string) error {
+		tool, ok := served[name]
+		if !ok {
+			return nil
+		}
+		schema, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			return err
+		}
+		entry := goldenTool{Name: tool.Name, Description: tool.Description, InputSchema: schema}
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		// An entry that says the same thing keeps its bytes: the file is a
+		// record, and a regeneration that reflows every line of it hides
+		// the change it was run to record.
+		if prev, ok := old[name]; ok && sameJSON(prev, raw) {
+			raw = prev
+		}
+		var buf bytes.Buffer
+		if err := json.Indent(&buf, raw, "  ", "  "); err != nil {
+			return err
+		}
+		if written > 0 {
+			out.WriteString(",\n")
+		}
+		out.WriteString("  ")
+		out.Write(buf.Bytes())
+		written++
+		return nil
+	}
+
+	// The fixture's own order first.
+	for _, raw := range existing {
+		var entry goldenTool
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return err
+		}
+		if err := emit(entry.Name); err != nil {
+			return err
+		}
+	}
+	// Then anything the server serves that the fixture never recorded.
+	names := make([]string, 0, len(served))
+	for name := range served {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if _, ok := old[name]; !ok {
+			if err := emit(name); err != nil {
+				return err
+			}
+		}
+	}
+	out.WriteString("\n]\n")
+	return os.WriteFile(path, out.Bytes(), 0o644)
+}
+
+// sameJSON reports whether two JSON documents say the same thing, ignoring
+// key order and whitespace.
+func sameJSON(a, b []byte) bool {
+	var av, bv any
+	if err := json.Unmarshal(a, &av); err != nil {
+		return false
+	}
+	if err := json.Unmarshal(b, &bv); err != nil {
+		return false
+	}
+	return reflect.DeepEqual(av, bv)
 }
 
 // docs/mcp-setup.md carries a hand-maintained table of the same tools the

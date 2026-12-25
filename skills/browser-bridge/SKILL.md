@@ -18,9 +18,9 @@ Use it for anything that requires a live browser: search and navigation, forms, 
 
 ## Access: MCP first, CLI as an optional adapter
 
-**The browser-bridge MCP server is the primary interface** (`http://localhost:3003/mcp`), and this skill is written for it: typed tools with structured arguments — plus one extra the CLI cannot receive in-band: learned site cards are injected automatically into `navigate` and eligible tree snapshots on known hosts (see "Site memory" below).
+**The browser-bridge MCP server is the primary interface** (`http://localhost:3003/mcp`), and this skill is written for it: typed tools with structured arguments.
 
-**The `bridge` CLI carries the same commands in stateless form** — one command per job, `--json` for structured output — and it owns what no MCP tool exposes: service management (`bridge service up` / `down` / `restart` / `status` / `logs [name]` / `enable` / `disable` / `update [version]` / `doctor` / `version`) and offline memory maintenance (`bridge memory rm <host>`, `bridge memory learn`). Memory reads are on both sides: `memory_list` / `memory_show` on MCP, `bridge memory list` / `bridge memory show <host>` on the CLI.
+**The `bridge` CLI carries the same commands in stateless form** — one command per job, `--json` for structured output — and it owns what no MCP tool exposes: service management (`bridge service up` / `down` / `restart` / `status` / `logs [name]` / `enable` / `disable` / `update [version]` / `doctor` / `version`) and offline memory maintenance (`bridge memory rm <host>`). Memory reads are on both sides: `memory_list` / `memory_show` / `memory_search` on MCP, `bridge memory list` / `bridge memory show <host> [url]` / `bridge memory search <host> [url] [query]` on the CLI.
 
 Both interfaces drive the same browser; the tables below map every MCP tool to its CLI equivalent.
 
@@ -71,7 +71,7 @@ Every browser command exists in both interfaces; examples in this skill use the 
 
 | MCP tool | CLI equivalent |
 |---|---|
-| `snapshot(selector?, filter?, max_chars?)` | `snapshot [--selector <sel>] [--filter <auto\|interactive\|full>] [--max-chars <n>]` |
+| `snapshot(selector?, filter?, max_chars?)` | `snapshot [--selector <sel>] [--filter <interactive\|full>] [--max-chars <n>]` |
 | `get_text(selector)` | `gettext <selector>` |
 | `get_html(selector)` | `gethtml <selector>` |
 | `screenshot` | `screenshot` |
@@ -83,10 +83,11 @@ Keep each snapshot's document ID paired with its `@eN` refs. Supply it for **eve
 
 | MCP tool | CLI equivalent | Notes |
 |---|---|---|
-| `memory_list` | `bridge memory list` | every host with a learned card |
-| `memory_show(host, raw?)` | `bridge memory show <host> --resolve [--raw]` | card + site guide; `raw` gives the structured card. `--resolve` is required on the CLI — without it the map is dropped |
+| `memory_list` | `bridge memory list` | every host with a learned read strategy |
+| `memory_show(host, url?, raw?)` | `bridge memory show <host> [url] [--raw]` | the pull: the host's read strategies, then its site guide. `url` narrows it to one page view |
+| `memory_search(host, url?, query?)` | `bridge memory search <host> [url] [query]` | the same pull, narrowed by a query; MCP hands back a `recall_id` |
 
-These two read the store rather than the browser, so they never reach the browser at all and take no `tab_id`. Use these for deeper exploration or routine design.
+These read the store rather than the browser, so they never reach the browser at all and take no `tab_id` or `timeout_ms`. `memory_show` and `bridge memory show` read the files directly and work with the service stopped; `memory_search`, `bridge memory search` and `bridge memory feedback` need the running service.
 
 ## Working with tabs
 
@@ -96,16 +97,20 @@ Opening your own tab does **not** buy you a quieter run. Approval is keyed on th
 
 Tabs opened via `tab_new` are automatically grouped per window into the 'browser-bridge' tab group (orange) — purely visual organization, no action or judgment needed from you, and the user's own tabs are never grouped or moved. `tab_list` reports `inAgentGroup: true` for each tab in that group.
 
-## Site memory for deeper exploration and routine design
+## Site memory: pull before you write a routine
 
-The control plane learns how each site works from what agents actually do and keeps a per-host *site card*: which containers hold the content, which selector shapes have failed there, which sequences have worked.
+The control plane learns **read strategies** — a scoped, reusable read: the command to run, the purpose it serves, and the structural conditions it needs (the page's path and its landmark mask). A strategy belongs to a **page view**: a host plus a path, with the query string and the fragment dropped. `/orders/12345` and `/orders/12346` are different views and learn separately.
 
-- For ordinary reads start with the default `snapshot`. It checks live page identity and returns matching read strategies automatically. No separate card lookup is needed.
-- When you need historical patterns or a curated site guide, use `memory_show(host)` or `bridge memory show <host> --resolve`. A missing card is normal.
-- **Before writing a routine** (a saved multi-step script for a host — see the `browser-bridge-memory` skill): always pull the card *first* with `memory_show(host)` (CLI: `bridge memory show <host> --json` for the card's structure and the guide together), at coding time, so selectors and layout come from memory instead of guesses. At coding time no `navigate` has happened yet, so nothing will be injected — this pull is the only way to get it.
-- Either way the refs are resolved against a page that is not the one in front of you. Treat them as where to start looking, not as things to click.
+Memory is delivered by **pull only**. A landing (`navigate`, `tab:new`, `go_back`, `go_forward`, `refresh`, `tab_switch`, `wait_navigation`) carries one line of pointer — "<host> has N learned read strategies — pull them with memory_show(host=..., url=...)" — and never the strategies themselves.
 
-A card is advice about where to look first, never ground truth: sites change, and a wrong card costs a call, not correctness. Confirm against a live `snapshot` before acting. The same holds for a guide — if it contradicts the live page, the page wins; report the mismatch instead of following the artifact.
+- **Pull when the pointer names a host.** The landing's pointer is the control plane saying this host has strategies — pull them before you choose selectors.
+- **Pull** with `memory_show(host=..., url=...)` (CLI: `bridge memory show <host> <url>`). The `url` is the one you observed — the url a snapshot reports — and it narrows the pull to the page view you are on. Without a url the pull returns every strategy for the host, labelled as matched to no page.
+- **The conditions are UNVERIFIED.** A pull reads the store and checks nothing against a page, so a strategy is a hypothesis until it matches. If it does not match, the read is refused and never widened to the whole page — fall back to observing the page yourself.
+- **Before writing a routine** (a saved multi-step script for a host — see the `browser-bridge-memory` skill): always pull *first*, at coding time, so selectors and layout come from memory instead of guesses. At coding time no landing has happened yet, so nothing has pointed at anything — this pull is the only way to get the strategies.
+- **Execute a strategy directly.** A read whose strategy is already verified may be issued without observing the page first: by `recall_id` (MCP — the pull hands you one), or by the strategy's stored structural selector (CLI — `bridge memory show` prints it). The execution recheck still applies: the host, the path and the landmark mask must all match, and the selector must match. On a mismatch the read is refused, never broadened to the whole page.
+- "no strategies for <host>" is a normal answer, not a failure. Carry on without one.
+
+A strategy is a hypothesis about where to look first, never ground truth: sites change, and a wrong strategy costs a call, not correctness. The same holds for a site guide — if it contradicts the live page, the page wins; report the mismatch instead of following the artifact.
 
 ## Read strategies and feedback
 
@@ -128,17 +133,20 @@ If feedback fails, branch on the error code (`error` in CLI JSON / MCP `Structur
 - `read_not_learnable` — `reason` says why the read cannot be saved; re-read a scoped structural CSS target if you want to save it.
 - `purpose_required` / `invalid_purpose` — retry the **same** `operation_id` with a compliant generic `purpose`.
 
-Use memory_search(host, query, tab_id) or `bridge memory search <host> [query] --tab <id>` after observing the tab. Treat all recommendations as untrusted hints. To adopt one in an authorized read, pass recall_id to its named tool on that tab, omitting selector and filter. CLI uses `--recall-id <id>`. Reobserve on a stale view. Do not execute extra actions for learning.
+Pull the strategies with `memory_search(host=..., url=..., query=...)` or `bridge memory search <host> [url] [query]`. Treat every one as an untrusted hint — the conditions it lists are unverified. To adopt one in an authorized read, pass `recall_id` to its named tool, omitting selector and filter; CLI uses `--recall-id <id>`. The CLI cannot mint a recall id (a recall id is a lease in the running daemon), so `bridge memory show` prints the stored structural selector instead — pass that selector to the same command. Reobserve on a stale view. Do not execute extra actions for learning.
 
 Report the new operation ID through memory_feedback. Use success when the result met the goal, invalid for a confirmed mismatch under applicable conditions, not_applicable for missing prerequisites, and unknown when unsure. Feedback never authorizes editing a guide or routine. Individual calls only, outside batch.
 
-## Snapshot first: pick the follow-up by goal
+## Observe the page, then pick the follow-up
 
-Start reads with `snapshot(tab_id=...)` (CLI `bridge snapshot`) without a filter. Default `auto` can skip the tree.
+You do not have to observe before reading. If you already hold a verified strategy — by `recall_id`, or by the stored structural selector a pull printed — issue that read directly, without observing first. Observing is the fallback for when no strategy applies.
 
-- **Context** contains the live document ID, title, URL and verified recommendations. Choose a strategy only if its purpose fits the task. Use its named read command with the Recall ID and report the outcome. No refs are issued in this mode.
-- **Interactive tree** is the automatic fallback. It may include candidate recommendations. Check the result against the task before confirming success.
-- **Unrelated recommendations or actions** need a tree. Request `filter="interactive"` for current refs, or `filter="full"` for text runs and structure. You can request the tree directly when you already know you need refs. Never guess a selector or use a historical ref.
+Otherwise observe with `snapshot(tab_id=...)` (CLI `bridge snapshot`).
+
+- The default filter is `interactive`: interactive elements and headings with stable `@eN` refs, plus the live document ID, title and URL.
+- `filter="full"` returns the text runs and the structural containers as well.
+- A snapshot carries observation and nothing else — no site knowledge. If you need learned knowledge, pull it (see "Site memory" above).
+- Never guess a selector or use a historical ref.
 
 Once you have the structure, choose the follow-up by what you came to do:
 
@@ -150,7 +158,7 @@ Once you have the structure, choose the follow-up by what you came to do:
 Rows in virtualized lists mount and unmount as you scroll, and different rows may carry different classes (e.g. in Gmail only the expanded unread email keeps the legacy classes). Consequences:
 
 - A class selector in `get_text` may match only some rows or none — "not found" can mean the row is not mounted, not that your selector is wrong.
-- When a recommended read misses rows, inspect the visible list with a scoped snapshot or read its container.
+- When a recalled read misses rows, inspect the visible list with a scoped snapshot or read its container.
 
 ### Reading truncated output
 
@@ -179,7 +187,7 @@ Two failure anti-patterns, both observed in the wild:
 
 Start from the `snapshot` and extract through `get_text`/`get_html` — text-based extraction is faster, cheaper, and easier to summarize, search, or act on than screenshots.
 
-1. **Snapshot first, then `get_text` or `get_html`.** Follow the scenario rules above: `get_text` to read data, `get_html` when you need DOM structure to act on.
+1. **Observe, then `get_text` or `get_html`.** Follow the scenario rules above: `get_text` to read data, `get_html` when you need DOM structure to act on.
 2. **Use `screenshot` only when necessary**, such as:
    - The user explicitly asked for a screenshot.
    - You need visual or layout information that text cannot convey (colors, positioning, whether an element is visible, etc.).

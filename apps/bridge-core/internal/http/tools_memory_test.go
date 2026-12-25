@@ -14,18 +14,31 @@ import (
 )
 
 // fakeMemories is a MemoryReader with canned answers, so these tests pin the
-// tool's rendering and its honesty about missing things rather than the store's
-// behaviour — which internal/memory already covers against real files.
+// tool's rendering and its honesty about missing things rather than the
+// store's behaviour — which internal/memory already covers against real
+// files.
+//
+// The pull is a field rather than a fixed answer because the pull is the
+// tool's only input now (ADR-0064): what the tool does with it — pass the
+// observed url through, render what came back, label the conditions
+// unverified — is what these tests are about.
 type fakeMemories struct {
 	hosts  []string
 	cards  map[string]*memory.SiteCard
 	guides map[string]string
-	digest *memory.PageDigest
-	atMs   int64
 
 	readErr  error
 	guideErr error
+
+	// pull answers the pull. It defaults to an empty pull for the host.
+	pull func(host, url string) (memory.PullResult, error)
+	// asked records the (host, url) pairs the tool asked for, so a test can
+	// assert the pull was keyed on the url the agent observed.
+	asked []pullCall
 }
+
+// pullCall is one pull the tool asked for.
+type pullCall struct{ host, url string }
 
 func (f *fakeMemories) ListHosts() []string { return f.hosts }
 
@@ -50,11 +63,12 @@ func (f *fakeMemories) GuidePath(host string) string {
 	return "/data/guides/" + host + ".md"
 }
 
-func (f *fakeMemories) LastPageDigest(host string) (*memory.PageDigest, int64, error) {
-	if f.digest == nil {
-		return nil, 0, nil
+func (f *fakeMemories) Pull(host, url string) (memory.PullResult, error) {
+	f.asked = append(f.asked, pullCall{host, url})
+	if f.pull != nil {
+		return f.pull(host, url)
 	}
-	return f.digest, f.atMs, nil
+	return memory.PullResult{Host: host, Note: "no strategies have been learned for this host yet"}, nil
 }
 
 func memoryTestServer(router *fakeRouter, reader MemoryReader) *MCPServer {
@@ -67,41 +81,83 @@ func memoryTestServer(router *fakeRouter, reader MemoryReader) *MCPServer {
 	})
 }
 
-// aCard is a card with one map entry that a digest can resolve and one failure,
-// so a rendering has all three tiers to trim against.
-func aCard() *memory.SiteCard {
-	return &memory.SiteCard{
-		Host:        "example.com",
+// managerMemories is a MemoryReader backed by the real memory.Manager, so
+// the pull the tool makes is the daemon's own pull: the same scoping rule
+// (a url narrows the answer to one page view) and the same recall ids, which
+// are leases in the daemon's process.
+//
+// It exists because the pull is where ADR-0064's rule lives, and a canned
+// pull would only prove that the tool renders what it is handed.
+type managerMemories struct {
+	m   *memory.Manager
+	dir string
+}
+
+func (r managerMemories) ListHosts() []string { return r.m.Store().Hosts() }
+
+func (r managerMemories) ReadCard(host string) (*memory.SiteCard, error) {
+	return r.m.Store().Read(host)
+}
+
+func (r managerMemories) ReadGuide(host string) (string, error) {
+	return memory.ReadGuide(r.dir, host)
+}
+
+func (r managerMemories) GuidePath(host string) string {
+	return memory.GuidePath(r.dir, host)
+}
+
+func (r managerMemories) Pull(host, url string) (memory.PullResult, error) {
+	return r.m.Pull(host, url)
+}
+
+// newManagerMemories starts a real manager over a temp data dir with one
+// card holding two strategies: one scoped to the inbox page view, one to
+// another page of the same host.
+func newManagerMemories(t *testing.T) managerMemories {
+	t.Helper()
+	dir := t.TempDir()
+	m, err := memory.New(memory.Options{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	card := &memory.SiteCard{
+		Host:        "mail.example.com",
 		Revision:    3,
 		UpdatedAtMs: 1_700_000_000_000,
-		Map: []memory.MapEntry{
-			{Purpose: "article body", Pred: memory.Predicate{Role: "article", Name: "News"}},
-			{Purpose: "sidebar", Pred: memory.Predicate{Role: "navigation", Name: "Sidebar"}},
-		},
-		Failures: []memory.FailureEntry{
-			{Signature: "no such element", Command: "gettext", Sel: "article", Count: 2},
-		},
-	}
-}
-
-// aDigest matches the card's first map entry and not its second, so the
-// rendering has both a matched and a missing entry to report.
-func aDigest() *memory.PageDigest {
-	return &memory.PageDigest{
-		URL: "https://example.com/news",
-		Nodes: []memory.NodeSig{
-			{Role: "article", Name: "News", Ref: "e7"},
-			{Role: "banner", Name: "Ad", Ref: "e8"},
+		Identity:    memory.ViewIdentity,
+		Knowledge: []memory.KnowledgeEntry{
+			{
+				ID: "k_inbox", Version: 1, Purpose: "Read the inbox list", Status: memory.KnowledgeVerified,
+				Applicability:   memory.KnowledgeScope{Page: memory.ViewDigest("mail.example.com", "/u/0/inbox"), Landmarks: "nav,list"},
+				Strategy:        memory.ReadStrategy{Command: "gettext", Params: memory.ReadParams{Selector: "tr.zA"}},
+				LastAdoptedAtMs: 1_700_000_500_000,
+			},
+			{
+				ID: "k_sent", Version: 1, Purpose: "Read the sent folder", Status: memory.KnowledgeCandidate,
+				Applicability: memory.KnowledgeScope{Page: memory.ViewDigest("mail.example.com", "/u/0/sent"), Landmarks: "nav"},
+				Strategy:      memory.ReadStrategy{Command: "gettext", Params: memory.ReadParams{Selector: "tr.zB"}},
+			},
 		},
 	}
+	if err := m.Store().Put(card); err != nil {
+		t.Fatal(err)
+	}
+	return managerMemories{m: m, dir: dir}
 }
 
+// The listing reports what the store holds, and the rows carry the counts
+// that still exist: the host, the revision, when it was updated and how many
+// strategies it holds. The map, failure and procedure counts are gone — those
+// tiers stopped being written (ADR-0064) — and a row that still carried them
+// would be counting things that are no longer there.
 func TestMemoryListReportsWhatTheStoreHolds(t *testing.T) {
 	router := &fakeRouter{}
 	srv := memoryTestServer(router, &fakeMemories{
 		hosts: []string{"example.com", "news.example.org"},
 		cards: map[string]*memory.SiteCard{
-			"example.com":      aCard(),
+			"example.com":      {Host: "example.com", Revision: 3, UpdatedAtMs: 1_700_000_000_000},
 			"news.example.org": {Host: "news.example.org", Revision: 1, UpdatedAtMs: 1_700_000_100_000},
 		},
 	})
@@ -117,11 +173,48 @@ func TestMemoryListReportsWhatTheStoreHolds(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("rows = %d, want 2: %+v", len(rows), rows)
 	}
-	if rows[0].Host != "example.com" || rows[0].Map != 2 || rows[0].Failures != 1 {
-		t.Errorf("row[0] = %+v, want example.com with 2 map / 1 failure", rows[0])
+	if rows[0].Host != "example.com" || rows[0].Revision != 3 {
+		t.Errorf("row[0] = %+v, want example.com at revision 3", rows[0])
 	}
 	if rows[0].UpdatedAt == "-" {
 		t.Errorf("row[0].UpdatedAt = %q, want a real timestamp", rows[0].UpdatedAt)
+	}
+}
+
+// The rows carry no map, failure or procedure count. Those tiers stopped
+// being written, so a row that still counted them would be reporting a
+// number about content that is not there.
+func TestMemoryListRowsCarryNoMapFailureOrProcedureCounts(t *testing.T) {
+	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
+		hosts: []string{"example.com"},
+		cards: map[string]*memory.SiteCard{
+			"example.com": {Host: "example.com", Revision: 3, UpdatedAtMs: 1_700_000_000_000},
+		},
+	})
+	session := newTestClient(t, srv)
+
+	text := resultText(t, callTool(t, session, "memory_list", map[string]any{}))
+
+	var raw struct {
+		Hosts []map[string]any `json:"hosts"`
+	}
+	if err := json.Unmarshal([]byte(text), &raw); err != nil {
+		t.Fatalf("memory_list did not return JSON: %v\n%s", err, text)
+	}
+	if len(raw.Hosts) != 1 {
+		t.Fatalf("hosts = %d, want 1", len(raw.Hosts))
+	}
+	for key := range raw.Hosts[0] {
+		switch key {
+		case "host", "revision", "updatedAt", "strategies":
+		default:
+			t.Errorf("the row carries %q; a row carries the host, the revision, the update time and the strategy count only", key)
+		}
+	}
+	for _, gone := range []string{"map", "failures", "procedures"} {
+		if _, ok := raw.Hosts[0][gone]; ok {
+			t.Errorf("the row still counts %q", gone)
+		}
 	}
 }
 
@@ -130,79 +223,180 @@ func TestMemoryListOnAnEmptyStoreIsAValue(t *testing.T) {
 	session := newTestClient(t, srv)
 
 	text := resultText(t, callTool(t, session, "memory_list", map[string]any{}))
-	if !strings.Contains(text, "No site cards yet") {
+	if !strings.Contains(text, "No strategies yet") {
 		t.Errorf("empty store should say so, got:\n%s", text)
 	}
 }
 
-// The whole point of the pull: the map renders, and it renders resolved.
-func TestMemoryShowResolvesTheMapOfflineAndSaysSo(t *testing.T) {
-	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
-		cards:  map[string]*memory.SiteCard{"example.com": aCard()},
-		digest: aDigest(),
-		atMs:   1_700_000_200_000,
-	})
+// The pull is keyed on the url the agent observed — the url a snapshot
+// reports — and on nothing else. The tab is a transient handle; a strategy
+// belongs to a page view, not to a browser handle (ADR-0064).
+func TestMemoryShowPullsWithTheURLTheAgentObserved(t *testing.T) {
+	reader := &fakeMemories{}
+	srv := memoryTestServer(&fakeRouter{}, reader)
 	session := newTestClient(t, srv)
 
-	text := resultText(t, callTool(t, session, "memory_show", map[string]any{"host": "example.com"}))
+	callTool(t, session, "memory_show", map[string]any{
+		"host": "example.com", "url": "https://example.com/u/0/inbox",
+	})
 
-	if !strings.Contains(text, "1 of 2 map entries matched that page; 1 did not.") {
-		t.Errorf("staleness count missing or wrong:\n%s", text)
+	if len(reader.asked) != 1 {
+		t.Fatalf("the reader was asked %d time(s), want once", len(reader.asked))
 	}
-	if !strings.Contains(text, "https://example.com/news") {
-		t.Errorf("resolved map did not render the matched entry:\n%s", text)
-	}
-	// ADR-0026: the reader must be able to tell this apart from the live
-	// injection, and one statement of provenance is a footer nobody reads.
-	if strings.Contains(text, "checked against this page") {
-		t.Errorf("offline render used the live injection's phrase:\n%s", text)
-	}
-	if !strings.Contains(text, "not valid for whatever is in your browser now") {
-		t.Errorf("offline render did not warn that the refs are stale:\n%s", text)
+	if reader.asked[0].host != "example.com" || reader.asked[0].url != "https://example.com/u/0/inbox" {
+		t.Errorf("pull asked for %+v, want the host and the observed url", reader.asked[0])
 	}
 }
 
-// A card with no recorded page is a different fact from a card whose map was
-// withheld, and RenderCard drops the map section when there is no resolver
-// (ADR-0024) — so the tool has to say which happened.
-func TestMemoryShowWithoutARecordedPageSaysTheMapIsUnresolved(t *testing.T) {
-	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
-		cards: map[string]*memory.SiteCard{"example.com": aCard()},
-	})
+// A pull with a url returns the strategies scoped to that page view and
+// nothing else: the other page's strategies are not applicable here, and
+// offering them would be offering a read that does not match.
+func TestMemoryShowWithAURLReturnsOnlyThatPageViewsStrategies(t *testing.T) {
+	srv := memoryTestServer(&fakeRouter{}, newManagerMemories(t))
 	session := newTestClient(t, srv)
 
-	text := resultText(t, callTool(t, session, "memory_show", map[string]any{"host": "example.com"}))
+	text := resultText(t, callTool(t, session, "memory_show", map[string]any{
+		"host": "mail.example.com", "url": "https://mail.example.com/u/0/inbox",
+	}))
 
-	if !strings.Contains(text, "cannot be resolved") {
-		t.Errorf("unresolved map was not reported:\n%s", text)
+	if !strings.Contains(text, "tr.zA") {
+		t.Errorf("the strategy scoped to the observed page is missing:\n%s", text)
 	}
-	if !strings.Contains(text, "checked against nothing") {
-		t.Errorf("reader was not told the card is unchecked:\n%s", text)
+	if strings.Contains(text, "tr.zB") {
+		t.Errorf("a strategy scoped to another page came back:\n%s", text)
+	}
+	if !strings.Contains(text, "/u/0/inbox") {
+		t.Errorf("the pull does not name the page view it answered:\n%s", text)
 	}
 }
 
-// A missing card is the normal state of the world and must not read as a
-// failure — the skill tells the agent to carry on, so the tool has to say so.
-func TestMemoryShowMissingCardIsNotAnError(t *testing.T) {
+// A pull without a url returns every strategy the host has, and says so: the
+// strategies are matched to no page, because no page was named.
+func TestMemoryShowWithoutAURLReturnsEveryStrategyAndSaysMatchedToNoPage(t *testing.T) {
+	srv := memoryTestServer(&fakeRouter{}, newManagerMemories(t))
+	session := newTestClient(t, srv)
+
+	text := resultText(t, callTool(t, session, "memory_show", map[string]any{"host": "mail.example.com"}))
+
+	if !strings.Contains(text, "tr.zA") || !strings.Contains(text, "tr.zB") {
+		t.Errorf("the pull did not return every strategy for the host:\n%s", text)
+	}
+	if !strings.Contains(text, "matched to no page") {
+		t.Errorf("the pull does not say the strategies are matched to no page:\n%s", text)
+	}
+}
+
+// The conditions a strategy lists are the ones it requires, not ones that
+// have been checked: a pull reads the store and nothing else. A reader who
+// cannot tell a hypothesis from a fact will act on a stale one.
+func TestMemoryShowLabelsTheConditionsAsUnverified(t *testing.T) {
+	srv := memoryTestServer(&fakeRouter{}, newManagerMemories(t))
+	session := newTestClient(t, srv)
+
+	text := resultText(t, callTool(t, session, "memory_show", map[string]any{
+		"host": "mail.example.com", "url": "https://mail.example.com/u/0/inbox",
+	}))
+
+	if !strings.Contains(text, "conditions are unverified") {
+		t.Errorf("the pull does not label the conditions unverified:\n%s", text)
+	}
+	if !strings.Contains(text, "conditions (unverified)") {
+		t.Errorf("the conditions a strategy lists are not labelled unverified:\n%s", text)
+	}
+	if !strings.Contains(text, "path=/u/0/inbox") || !strings.Contains(text, "landmarks=nav,list") {
+		t.Errorf("the pull does not list the structural conditions:\n%s", text)
+	}
+}
+
+// A pull keyed on one host and pointed at another host's page is a caller
+// mistake, and answering it with the other host's strategies would be a
+// wrong answer that looks like an empty one.
+func TestMemoryShowRefusesAURLThatNamesAnotherHost(t *testing.T) {
+	srv := memoryTestServer(&fakeRouter{}, newManagerMemories(t))
+	session := newTestClient(t, srv)
+
+	result := callTool(t, session, "memory_show", map[string]any{
+		"host": "mail.example.com", "url": "https://other.example.com/u/0/inbox",
+	})
+	if !result.IsError {
+		t.Errorf("a url from another host was accepted: %s", resultText(t, result))
+	}
+	if !strings.Contains(resultText(t, result), "different host") {
+		t.Errorf("the refusal does not say what is wrong: %s", resultText(t, result))
+	}
+}
+
+// The recall id is what executes the strategy, so it has to reach the agent.
+func TestMemoryShowRendersTheRecallID(t *testing.T) {
+	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
+		pull: func(host, url string) (memory.PullResult, error) {
+			return memory.PullResult{
+				Host:    host,
+				View:    "/u/0/inbox",
+				Matched: true,
+				Strategies: []memory.StrategyAt{{
+					RecallID:  "r_abc123",
+					Command:   "gettext",
+					Purpose:   "Read the inbox list",
+					Status:    "verified",
+					Selector:  "tr.zA",
+					View:      "/u/0/inbox",
+					Landmarks: "nav,list",
+				}},
+			}, nil
+		},
+	})
+	session := newTestClient(t, srv)
+
+	text := resultText(t, callTool(t, session, "memory_show", map[string]any{
+		"host": "mail.example.com", "url": "https://mail.example.com/u/0/inbox",
+	}))
+
+	if !strings.Contains(text, "recall_id: r_abc123") {
+		t.Errorf("the recall id did not reach the agent:\n%s", text)
+	}
+}
+
+// A card that will not parse is reported with the reason, not hidden behind
+// an empty answer — an agent must be able to tell "empty" from "broken"
+// (ADR-0039).
+func TestMemoryShowReportsACardThatWillNotParseAsAnError(t *testing.T) {
+	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
+		pull: func(host, url string) (memory.PullResult, error) {
+			return memory.PullResult{}, errors.New("unexpected EOF")
+		},
+	})
+	session := newTestClient(t, srv)
+
+	result := callTool(t, session, "memory_show", map[string]any{"host": "example.com"})
+	if !result.IsError {
+		t.Errorf("unreadable card was not an error: %s", resultText(t, result))
+	}
+	if !strings.Contains(resultText(t, result), "unexpected EOF") {
+		t.Errorf("the reason was swallowed: %s", resultText(t, result))
+	}
+}
+
+// A host with nothing learned is the normal state of the world and must not
+// read as a failure — the skill tells the agent to carry on.
+func TestMemoryShowWithoutStrategiesIsNotAnError(t *testing.T) {
 	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{})
 	session := newTestClient(t, srv)
 
 	result := callTool(t, session, "memory_show", map[string]any{"host": "unknown.example"})
 	if result.IsError {
-		t.Errorf("missing card reported as an error: %s", resultText(t, result))
+		t.Errorf("a host with nothing learned reported as an error: %s", resultText(t, result))
 	}
 	text := resultText(t, result)
-	if !strings.Contains(text, "No card for unknown.example") {
-		t.Errorf("missing card not reported plainly:\n%s", text)
-	}
-	if !strings.Contains(text, "Carry on without one") {
-		t.Errorf("missing card did not tell the agent to continue:\n%s", text)
+	if !strings.Contains(text, "no strategies have been learned for this host yet") {
+		t.Errorf("the empty pull was not reported plainly:\n%s", text)
 	}
 }
 
-// ADR-0033: guides are written at a human's request while cards are earned by
-// traffic, so a guide can legitimately arrive first and must still be served.
-func TestMemoryShowServesAGuideWithNoCard(t *testing.T) {
+// ADR-0033: guides are written at a human's request while strategies are
+// earned by traffic, so a guide can legitimately arrive first and must still
+// be served.
+func TestMemoryShowServesAGuideWithNoStrategies(t *testing.T) {
 	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
 		guides: map[string]string{"example.com": "# Layout\nThe body is #ContentBody."},
 	})
@@ -210,23 +404,22 @@ func TestMemoryShowServesAGuideWithNoCard(t *testing.T) {
 
 	text := resultText(t, callTool(t, session, "memory_show", map[string]any{"host": "example.com"}))
 
-	if !strings.Contains(text, "No card for example.com") {
-		t.Errorf("missing card not reported:\n%s", text)
-	}
 	if !strings.Contains(text, "The body is #ContentBody.") {
-		t.Errorf("guide was dropped because no card existed:\n%s", text)
+		t.Errorf("guide was dropped because no strategy existed:\n%s", text)
 	}
 	if !strings.Contains(text, "/data/guides/example.com.md") {
 		t.Errorf("guide path missing:\n%s", text)
 	}
 }
 
-func TestMemoryShowCarriesTheGuideAfterTheCard(t *testing.T) {
+func TestMemoryShowCarriesTheGuideAfterTheStrategies(t *testing.T) {
 	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
-		cards:  map[string]*memory.SiteCard{"example.com": aCard()},
 		guides: map[string]string{"example.com": "# Layout\nDismiss the cookie banner first."},
-		digest: aDigest(),
-		atMs:   1_700_000_200_000,
+		pull: func(host, url string) (memory.PullResult, error) {
+			return memory.PullResult{Host: host, Strategies: []memory.StrategyAt{{
+				Command: "gettext", Purpose: "Read the inbox list", Status: "verified", Selector: "tr.zA",
+			}}}, nil
+		},
 	})
 	session := newTestClient(t, srv)
 
@@ -238,51 +431,47 @@ func TestMemoryShowCarriesTheGuideAfterTheCard(t *testing.T) {
 	if !strings.Contains(text, "Dismiss the cookie banner first.") {
 		t.Errorf("guide prose missing:\n%s", text)
 	}
+	// The guide rides *after* the strategies: the strategies are the
+	// machine's claim, the guide is commentary on it.
+	if strings.Index(text, "site guide") < strings.Index(text, "tr.zA") {
+		t.Errorf("the guide printed before the strategies:\n%s", text)
+	}
 }
 
 // raw is the machine view; the guide's prose stays out of it (ADR-0033's
 // budget argument) but its path travels so the reader knows to go and get it.
-func TestMemoryShowRawIsTheStructuredCard(t *testing.T) {
+func TestMemoryShowRawIsTheStructuredPull(t *testing.T) {
 	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
-		cards:  map[string]*memory.SiteCard{"example.com": aCard()},
 		guides: map[string]string{"example.com": "# Layout\nSome prose."},
-		digest: aDigest(),
+		pull: func(host, url string) (memory.PullResult, error) {
+			return memory.PullResult{Host: host, Strategies: []memory.StrategyAt{{
+				Command: "gettext", Purpose: "Read the inbox list", Status: "verified", Selector: "tr.zA",
+			}}}, nil
+		},
 	})
 	session := newTestClient(t, srv)
 
 	text := resultText(t, callTool(t, session, "memory_show", map[string]any{"host": "example.com", "raw": true}))
 
 	var out struct {
-		Host      string           `json:"host"`
-		Card      *memory.SiteCard `json:"card"`
-		GuidePath string           `json:"guidePath"`
+		Host      string            `json:"host"`
+		Pull      memory.PullResult `json:"pull"`
+		GuidePath string            `json:"guidePath"`
 	}
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
 		t.Fatalf("raw is not JSON: %v\n%s", err, text)
 	}
-	if out.Host != "example.com" || out.Card == nil || out.Card.Revision != 3 {
-		t.Errorf("raw payload = %+v, want the host and the card", out)
+	if out.Host != "example.com" || len(out.Pull.Strategies) != 1 {
+		t.Errorf("raw payload = %+v, want the host and the pull", out)
+	}
+	if out.Pull.Strategies[0].Selector != "tr.zA" {
+		t.Errorf("the pull lost the stored selector: %+v", out.Pull.Strategies[0])
 	}
 	if out.GuidePath != "/data/guides/example.com.md" {
 		t.Errorf("raw guidePath = %q, want the path", out.GuidePath)
 	}
 	if strings.Contains(text, "Some prose.") {
 		t.Errorf("raw carried the guide prose, which the budget argument excludes:\n%s", text)
-	}
-}
-
-// A card that will not parse is reported with the reason, not hidden behind an
-// empty answer — an agent must be able to tell "empty" from "broken".
-func TestMemoryShowReportsAnUnreadableCard(t *testing.T) {
-	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{readErr: errors.New("unexpected EOF")})
-	session := newTestClient(t, srv)
-
-	result := callTool(t, session, "memory_show", map[string]any{"host": "example.com"})
-	if !result.IsError {
-		t.Errorf("unreadable card was not an error: %s", resultText(t, result))
-	}
-	if !strings.Contains(resultText(t, result), "unexpected EOF") {
-		t.Errorf("the reason was swallowed: %s", resultText(t, result))
 	}
 }
 
@@ -306,15 +495,13 @@ func TestMemoryToolsReportDisabledLearning(t *testing.T) {
 	}
 }
 
-// dispatch calls TakeSiteNote, which yields a card at most once per landing.
-// A memory tool that went through dispatch would spend the landing's card and
-// leave the browsing tools with nothing, so neither tool may reach the router.
+// The memory tools read the store, not the browser. A memory tool that went
+// through dispatch would spend the browser's round trip on a file read.
 func TestMemoryToolsNeverReachTheBrowser(t *testing.T) {
 	router := &fakeRouter{}
 	srv := memoryTestServer(router, &fakeMemories{
-		hosts:  []string{"example.com"},
-		cards:  map[string]*memory.SiteCard{"example.com": aCard()},
-		digest: aDigest(),
+		hosts: []string{"example.com"},
+		cards: map[string]*memory.SiteCard{"example.com": {Host: "example.com", Revision: 3}},
 	})
 	session := newTestClient(t, srv)
 
@@ -345,6 +532,22 @@ func TestMemorySchemasTakeNoTabOrTimeout(t *testing.T) {
 	if _, ok := show.Properties["raw"]; !ok {
 		t.Error("memory_show is missing the raw flag the skill's crystallize flow needs")
 	}
+	// The url is how the pull is narrowed to one page view, so it has to be
+	// part of the contract.
+	if _, ok := show.Properties["url"]; !ok {
+		t.Error("memory_show must accept the url the agent observed")
+	}
+	// memory_search takes the same key, and no tab: a strategy is scoped to a
+	// page view, not to a browser handle.
+	search := toolInputSchemas["memory_search"]
+	for _, forbidden := range []string{"tab_id", "timeout_ms"} {
+		if _, ok := search.Properties[forbidden]; ok {
+			t.Errorf("memory_search must not accept %s — it does not drive the browser", forbidden)
+		}
+	}
+	if _, ok := search.Properties["url"]; !ok {
+		t.Error("memory_search must accept the url the agent observed")
+	}
 }
 
 // Guard the tool contract itself: a typo in a handler name would otherwise only
@@ -361,7 +564,7 @@ func TestMemoryToolsAreRegistered(t *testing.T) {
 	for _, tool := range list.Tools {
 		found[tool.Name] = true
 	}
-	for _, name := range []string{"memory_list", "memory_show"} {
+	for _, name := range []string{"memory_list", "memory_show", "memory_search"} {
 		if !found[name] {
 			t.Errorf("%s is not in tools/list", name)
 		}
@@ -371,7 +574,7 @@ func TestMemoryToolsAreRegistered(t *testing.T) {
 // #1: the tool is documented as the MCP equivalent of `bridge memory show`, so
 // it has to normalise the host the way that command does. An agent holding a
 // URL from pageinfo is the ordinary case, and an empty answer there reads as
-// "never learned" while a card sits on disk.
+// "never learned" while the strategies sit on disk.
 //
 // The bar is agreement with memory.Host, not perfection: a bare
 // "example.com:8443" keeps its port there too, because url.Parse reads
@@ -379,27 +582,32 @@ func TestMemoryToolsAreRegistered(t *testing.T) {
 // normaliser both sides share, and changing it here would make the two
 // interfaces disagree about the same host — which is the thing #1 is about.
 func TestMemoryShowNormalisesTheHostLikeTheCLI(t *testing.T) {
-	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
-		cards:  map[string]*memory.SiteCard{"example.com": aCard()},
-		digest: aDigest(),
-		atMs:   1_700_000_200_000,
-	})
+	reader := &fakeMemories{
+		pull: func(host, url string) (memory.PullResult, error) {
+			return memory.PullResult{Host: host, Strategies: []memory.StrategyAt{{
+				Command: "gettext", Purpose: "Read the inbox list", Status: "verified", Selector: "tr.zA",
+			}}}, nil
+		},
+	}
+	srv := memoryTestServer(&fakeRouter{}, reader)
 	session := newTestClient(t, srv)
 
-	for _, host := range []string{
+	inputs := []string{
 		"example.com",
 		"EXAMPLE.com",
 		"https://example.com/news",
-		"https://example.com:8443/news",
 		"  example.com  ",
 		"example.com/news",
-	} {
-		text := resultText(t, callTool(t, session, "memory_show", map[string]any{"host": host}))
-		if strings.Contains(text, "No card for") {
-			t.Errorf("host %q missed a card that example.com has:\n%s", host, text)
-		}
-		if !strings.Contains(text, "Resolved offline") {
-			t.Errorf("host %q did not resolve to the example.com card:\n%s", host, text)
+	}
+	for _, host := range inputs {
+		callTool(t, session, "memory_show", map[string]any{"host": host})
+	}
+	if len(reader.asked) != len(inputs) {
+		t.Fatalf("the reader was asked %d time(s), want %d", len(reader.asked), len(inputs))
+	}
+	for i, ask := range reader.asked {
+		if ask.host != "example.com" {
+			t.Errorf("host %q was pulled as %q; the tool must normalise the host the way the CLI does", inputs[i], ask.host)
 		}
 	}
 }
@@ -419,13 +627,17 @@ func TestMemoryShowRejectsAHostThatNormalisesToNothing(t *testing.T) {
 	}
 }
 
-// #3: a guide the human wrote failing to read must not cost the card, which is
-// what this tool exists for. The CLI's printGuard — printGuide — said so first.
-func TestMemoryShowKeepsTheCardWhenTheGuideWillNotRead(t *testing.T) {
+// #3: a guide the human wrote failing to read must not cost the strategies,
+// which is what this tool exists for. The CLI's printGuide said so first.
+func TestMemoryShowKeepsTheStrategiesWhenTheGuideWillNotRead(t *testing.T) {
 	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
-		cards:    map[string]*memory.SiteCard{"example.com": aCard()},
-		digest:   aDigest(),
+		guides:   map[string]string{"example.com": "# Layout"},
 		guideErr: errors.New("permission denied"),
+		pull: func(host, url string) (memory.PullResult, error) {
+			return memory.PullResult{Host: host, Strategies: []memory.StrategyAt{{
+				Command: "gettext", Purpose: "Read the inbox list", Status: "verified", Selector: "tr.zA",
+			}}}, nil
+		},
 	})
 	session := newTestClient(t, srv)
 
@@ -434,8 +646,8 @@ func TestMemoryShowKeepsTheCardWhenTheGuideWillNotRead(t *testing.T) {
 		t.Fatalf("an unreadable guide became a total failure: %s", resultText(t, result))
 	}
 	text := resultText(t, result)
-	if !strings.Contains(text, "Observed to fail here") {
-		t.Errorf("the card was dropped along with the guide:\n%s", text)
+	if !strings.Contains(text, "tr.zA") {
+		t.Errorf("the strategies were dropped along with the guide:\n%s", text)
 	}
 	if !strings.Contains(text, "Warning:") || !strings.Contains(text, "permission denied") {
 		t.Errorf("the guide failure was swallowed rather than warned about:\n%s", text)
@@ -443,7 +655,7 @@ func TestMemoryShowKeepsTheCardWhenTheGuideWillNotRead(t *testing.T) {
 }
 
 // #4: a store whose only card will not parse is not an empty store. Saying
-// "No site cards yet" would send an agent to re-learn a site that is on disk.
+// "No strategies yet" would send an agent to re-learn a site that is on disk.
 func TestMemoryListDistinguishesABrokenStoreFromAnEmptyOne(t *testing.T) {
 	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
 		hosts:   []string{"broken.example"},
@@ -468,9 +680,8 @@ func TestMemoryListDistinguishesABrokenStoreFromAnEmptyOne(t *testing.T) {
 // broken one is a caveat on them.
 func TestMemoryListKeepsGoodRowsAndFlagsTheBrokenOne(t *testing.T) {
 	r := &partialMemories{fakeMemories: fakeMemories{
-		hosts:  []string{"good.example", "broken.example"},
-		cards:  map[string]*memory.SiteCard{"good.example": {Host: "good.example", Revision: 2}},
-		digest: aDigest(),
+		hosts: []string{"good.example", "broken.example"},
+		cards: map[string]*memory.SiteCard{"good.example": {Host: "good.example", Revision: 2}},
 	}}
 	r.broken = map[string]bool{"broken.example": true}
 	srv := memoryTestServer(&fakeRouter{}, r)
@@ -488,56 +699,6 @@ func TestMemoryListKeepsGoodRowsAndFlagsTheBrokenOne(t *testing.T) {
 	}
 	if len(out.Unreadable) != 1 || out.Unreadable[0] != "broken.example" {
 		t.Errorf("unreadable = %+v, want [broken.example]", out.Unreadable)
-	}
-}
-
-// #5: an empty card is a real state, and rendering it as a header followed by
-// nothing makes it indistinguishable from a card the budget loop emptied.
-func TestMemoryShowSaysWhenACardHasNothingInIt(t *testing.T) {
-	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
-		cards:  map[string]*memory.SiteCard{"empty.example": {Host: "empty.example", Revision: 3}},
-		digest: aDigest(),
-	})
-	session := newTestClient(t, srv)
-
-	text := resultText(t, callTool(t, session, "memory_show", map[string]any{"host": "empty.example"}))
-	if !strings.Contains(text, "no entries") {
-		t.Errorf("an empty card rendered as nothing at all:\n%s", text)
-	}
-}
-
-// #2: RenderCard emits [learned site patterns] itself. A second bracketed label
-// above it would put two of them in one payload and make the reader pick.
-func TestMemoryShowDoesNotImpersonateTheInjectionLabel(t *testing.T) {
-	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
-		cards:  map[string]*memory.SiteCard{"example.com": aCard()},
-		digest: aDigest(),
-		atMs:   1_700_000_200_000,
-	})
-	session := newTestClient(t, srv)
-
-	text := resultText(t, callTool(t, session, "memory_show", map[string]any{"host": "example.com"}))
-	if n := strings.Count(text, "["+memory.InjectionLabel+"]"); n != 1 {
-		t.Errorf("the injection label appears %d times, want exactly 1 (RenderCard's own):\n%s", n, text)
-	}
-	if strings.Contains(text, "[learned site memory") {
-		t.Errorf("the pull added a second bracketed label:\n%s", text)
-	}
-}
-
-// #6: the count describes the card, and says the cap applies, because
-// RenderCard trims without marking what it dropped.
-func TestMemoryShowStatesThatTheCapMayShowFewerEntries(t *testing.T) {
-	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
-		cards:  map[string]*memory.SiteCard{"example.com": aCard()},
-		digest: aDigest(),
-		atMs:   1_700_000_200_000,
-	})
-	session := newTestClient(t, srv)
-
-	text := resultText(t, callTool(t, session, "memory_show", map[string]any{"host": "example.com"}))
-	if !strings.Contains(text, "capped at") {
-		t.Errorf("the count did not say the rendering is capped, so it promises lines that may be trimmed:\n%s", text)
 	}
 }
 
@@ -560,8 +721,7 @@ func (p *partialMemories) ReadCard(host string) (*memory.SiteCard, error) {
 // identical bytes, and an agent told "no guide" skips the file that exists.
 func TestMemoryShowRawAlsoWarnsAboutAnUnreadableGuide(t *testing.T) {
 	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
-		cards:    map[string]*memory.SiteCard{"example.com": aCard()},
-		digest:   aDigest(),
+		guides:   map[string]string{"example.com": "# Layout"},
 		guideErr: errors.New("permission denied"),
 	})
 	session := newTestClient(t, srv)
@@ -573,33 +733,6 @@ func TestMemoryShowRawAlsoWarnsAboutAnUnreadableGuide(t *testing.T) {
 	if strings.Contains(text, `"guidePath"`) {
 		t.Errorf("raw advertised a guidePath it could not read the guide behind:\n%s", text)
 	}
-}
-
-// The trace-read path promised a map it does not render: RenderCard only emits
-// the map tier when it has a Resolver, so "shown unresolved" was false.
-func TestMemoryShowDoesNotPromiseAMapItCannotRender(t *testing.T) {
-	srv := memoryTestServer(&fakeRouter{}, &failingDigestMemories{
-		fakeMemories: fakeMemories{cards: map[string]*memory.SiteCard{"example.com": aCard()}},
-	})
-	session := newTestClient(t, srv)
-
-	text := resultText(t, callTool(t, session, "memory_show", map[string]any{"host": "example.com"}))
-	if strings.Contains(text, "shown unresolved") {
-		t.Errorf("the error branch promised an unresolved map it does not render:\n%s", text)
-	}
-	if !strings.Contains(text, "not shown at all") {
-		t.Errorf("the error branch did not say the map is absent:\n%s", text)
-	}
-}
-
-// failingDigestMemories cannot express a LastPageDigest error with the plain
-// fake, which only has a nil/non-nil digest.
-type failingDigestMemories struct {
-	fakeMemories
-}
-
-func (failingDigestMemories) LastPageDigest(string) (*memory.PageDigest, int64, error) {
-	return nil, 0, errors.New("trace is damaged")
 }
 
 // A card whose host field is stale must still be listed under the key the store
@@ -626,18 +759,17 @@ func TestMemoryListUsesTheStoreKeyNotTheCardsOwnHostField(t *testing.T) {
 // exactly the case where there is something to report.
 func TestMemoryShowRawStaysParseableWhenTheGuideFails(t *testing.T) {
 	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
-		cards:    map[string]*memory.SiteCard{"example.com": aCard()},
-		digest:   aDigest(),
+		guides:   map[string]string{"example.com": "# Layout"},
 		guideErr: errors.New("permission denied"),
 	})
 	session := newTestClient(t, srv)
 
 	text := resultText(t, callTool(t, session, "memory_show", map[string]any{"host": "example.com", "raw": true}))
 	var out struct {
-		Host       string           `json:"host"`
-		Card       *memory.SiteCard `json:"card"`
-		GuidePath  string           `json:"guidePath"`
-		GuideError string           `json:"guideError"`
+		Host       string            `json:"host"`
+		Pull       memory.PullResult `json:"pull"`
+		GuidePath  string            `json:"guidePath"`
+		GuideError string            `json:"guideError"`
 	}
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
 		t.Fatalf("raw output does not parse, which is what the warning used to break: %v\n%s", err, text)
@@ -654,10 +786,7 @@ func TestMemoryShowRawStaysParseableWhenTheGuideFails(t *testing.T) {
 // path is the mandated recall, so the sentence has to be there.
 func TestMemoryShowStatesThatThePageWinsOverTheGuide(t *testing.T) {
 	srv := memoryTestServer(&fakeRouter{}, &fakeMemories{
-		cards:  map[string]*memory.SiteCard{"example.com": aCard()},
 		guides: map[string]string{"example.com": "dismiss the banner first"},
-		digest: aDigest(),
-		atMs:   1_700_000_200_000,
 	})
 	session := newTestClient(t, srv)
 

@@ -28,17 +28,20 @@ const (
 	KindRouterError  = "router_error"
 	KindCardRevision = "card_revision"
 	KindLearnRun     = "learn_run"
-	// KindCardShown records that a card was actually handed back to an agent,
+	// KindRecommendation records that a read strategy was handed to an agent,
 	// not merely that one existed. The difference is the whole question when
-	// asking whether recall is working: a card can be learned correctly, stored
-	// correctly, and still never reach an agent, and a measurement that cannot
-	// tell those apart reports "the card did not help" for what is really "the
-	// card was never offered". It is also the only part of the live benchmark
-	// the agent cannot report honestly about itself.
-	KindCardShown      = "card_shown"
+	// asking whether recall is working: a strategy can be learned correctly,
+	// stored correctly, and still never reach an agent, and a measurement that
+	// cannot tell those apart reports "the strategy did not help" for what is
+	// really "the strategy was never offered".
 	KindRecommendation = "knowledge_shown"
 	KindAdoption       = "knowledge_adopted"
 	KindFeedback       = "knowledge_feedback"
+	// KindMemoryPointer records that a landing carried the memory pointer
+	// (ADR-0064): the host has learned read strategies and the agent was told
+	// how to pull them. It records the pointer, never the strategies — the
+	// pointer is a fixed shape and the strategies are the payload of a pull.
+	KindMemoryPointer = "memory_pointer"
 	// KindCardStale records that a card was *observed* not to match the page
 	// it was verified against. It is deliberately not a KindCardRevision: the
 	// card did not change, so there is no new revision to number, and the
@@ -48,10 +51,6 @@ const (
 	// at before accepting an automatic update, and it showed two different
 	// contents under one number.
 	//
-	// The same reasoning as KindCardShown above: an observation and a change
-	// are different facts, and a ledger that cannot tell them apart is worse
-	// than one that records less.
-	KindCardStale = "card_stale"
 )
 
 // Outcome of a call. ADR-0018's rule is literal: a thrown error is a failure,
@@ -68,17 +67,6 @@ const (
 	// budget ran out before it was dispatched. Nothing was learned from
 	// it, so it is not a failure either.
 	OutcomeSkipped = "skipped"
-)
-
-// Tier is which part of the card an entry belongs to. The tiers exist because
-// the three kinds of knowledge are not equally reliable: the site map is read
-// off the page structure and needs no success signal, failures are the one
-// signal that cannot be misread, and procedures inherit every false positive
-// the "no error means success" rule produces.
-const (
-	TierMap       = "map"
-	TierFailure   = "failure"
-	TierProcedure = "procedure"
 )
 
 // SoftFailureThreshold is the size — in *characters of returned content* — at
@@ -166,74 +154,9 @@ type LearnRun struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// MapEntry is one row of the site map: "the thing that does X is this control".
-// Purpose is derived from what the agent actually did with it, never from what
-// the control appears to be — an entry exists because a call succeeded on it.
-// MapEntry is one line of a site map: a predicate, what the agent did with it,
-// and how well it has held up. There is deliberately no ref.
-//
-// ADR-0018 keeps a ref in the *trace*, where it is intrinsic — the digest is a
-// ref-keyed structure and resolving a predicate hands one back. A card is not a
-// trace: it is a long-lived claim about a site that is re-resolved against
-// whatever page the agent is looking at now, and a stored ref is the one value
-// in the file that cannot be. It used to be written "as evidence" and was read
-// by nothing, which is the worst of both — see ADR-0023.
-type MapEntry struct {
-	Purpose      string    `json:"purpose"`
-	Pred         Predicate `json:"pred"`
-	Browser      string    `json:"browser,omitempty"`
-	ObservedAtMs int64     `json:"at"`
-	Uses         int       `json:"uses,omitempty"`
-	// Value is roughly how many characters of content came back when this
-	// element was read. It is a count, never the content (ADR-0018), and it
-	// exists because "a call succeeded here" is not the same question as "this
-	// is the thing on the page worth reading": a folder sidebar, a toolbar and
-	// the message list all return text successfully, and an agent handed those
-	// three flat and unordered has been told nothing it could not have worked
-	// out by trying them. Ranking by this is what turns the map from a log into
-	// a shortlist.
-	Value int `json:"value,omitempty"`
-}
-
-// FailureEntry is one observed failure. The signature groups repeats of the
-// same mistake; Sel keeps the concrete guess because that is the part the agent
-// will otherwise make again.
-type FailureEntry struct {
-	Signature string `json:"sig"`
-	Command   string `json:"cmd,omitempty"`
-	Sel       string `json:"sel,omitempty"`
-	ErrCode   string `json:"err,omitempty"`
-	Count     int    `json:"n"`
-	Browser   string `json:"browser,omitempty"`
-	LastAtMs  int64  `json:"at"`
-}
-
-// Step is one call in a procedure.
-type Step struct {
-	Command string `json:"cmd"`
-	On      string `json:"on,omitempty"` // a ref from a snapshot, or a selector
-	Note    string `json:"note,omitempty"`
-}
-
-// ProcedureEntry is a call sequence observed to succeed on a host. Only ever
-// written after ProcedureCorroboration distinct successes, because the success
-// signal is the weakest one available.
-type ProcedureEntry struct {
-	Goal      string   `json:"goal"`
-	Steps     []Step   `json:"steps"`
-	Successes int      `json:"ok"`
-	Browser   string   `json:"browser,omitempty"`
-	Evidence  []string `json:"evidence,omitempty"`
-	LastAtMs  int64    `json:"at"`
-}
-
-// ProcedureCorroboration is how many distinct successful observations a
-// procedure needs before it is written. One success is a coincidence often
-// enough to be worth refusing.
-const ProcedureCorroboration = 2
-
-// KnowledgeEntry holds a reusable strategy (ADR-0057). Its version changes
-// with the strategy, independently of card revisions and feedback counts.
+// KnowledgeEntry holds a reusable read strategy (ADR-0057, ADR-0064). Its
+// version changes with the strategy, independently of card revisions and
+// feedback counts.
 type KnowledgeEntry struct {
 	ID      string          `json:"id"`
 	Version int             `json:"version"`
@@ -243,6 +166,12 @@ type KnowledgeEntry struct {
 	Applicability KnowledgeScope    `json:"applicability"`
 	Strategy      ReadStrategy      `json:"strategy"`
 	Evidence      KnowledgeEvidence `json:"evidence"`
+	// LastAdoptedAtMs is when this strategy was last recalled *and* adopted
+	// (ADR-0064's minimal aging). It is the only age the store keeps: the
+	// strategy is not demoted for silence, but it is what the cap evicts
+	// least-recently-adopted, and it is what a pull shows so a reader can
+	// see how stale a claim is.
+	LastAdoptedAtMs int64 `json:"lastAdoptedAt,omitempty"`
 }
 
 type KnowledgeStatus string
@@ -280,28 +209,32 @@ type KnowledgeEvidence struct {
 }
 
 // SiteCard is the Memory for one host (CONTEXT.md).
+//
+// It holds one kind of machine-learned content: read strategies scoped to a
+// Page View (ADR-0064). The site map, the failure lessons and the working
+// sequences it used to hold are gone — they had exactly one consumer, and it
+// was rendering them to an agent. A card written before that decision still
+// parses, its old entries read as empty, and they disappear the next time the
+// card is written. No migration deletes user data.
 type SiteCard struct {
 	Knowledge   []KnowledgeEntry `json:"knowledge,omitempty"`
 	Host        string           `json:"host"`
 	Revision    int              `json:"rev"`
 	UpdatedAtMs int64            `json:"updatedAt"`
 	CreatedAtMs int64            `json:"createdAt"`
-	Map         []MapEntry       `json:"map,omitempty"`
-	Failures    []FailureEntry   `json:"failures,omitempty"`
-	Procedures  []ProcedureEntry `json:"procedures,omitempty"`
-	// Compressed is the ADR-0022 optional model view. It is a cache of a
-	// rendering, never the truth: with no key it is simply absent, and every
-	// reader falls back to rendering the fields above.
-	Compressed     string `json:"compressed,omitempty"`
-	CompressedAtMs int64  `json:"compressedAt,omitempty"`
-	// CompressedRev is the card revision Compressed was built from. The
-	// revision rather than a timestamp, because two revisions can land inside
-	// one millisecond — which a fixture run produces routinely — and a
-	// timestamp comparison would then call a stale view current. A card written
-	// before this field existed has 0, which never equals Revision, so it falls
-	// back to the real render: the safe direction to be wrong in.
-	CompressedRev int `json:"compressedRev,omitempty"`
+	// Identity says which identity scheme this card's entries are scoped
+	// by. It is the version tag ADR-0064's Page View needs: a card written
+	// before that decision scoped its strategies by a digest of the whole
+	// url, and such a digest matches no page view, so those strategies can
+	// never be recalled. A card without the tag is one of those, and the
+	// store says so rather than counting knowledge it cannot serve.
+	Identity string `json:"identity,omitempty"`
 }
+
+// ViewIdentity is the identity scheme of the cards this version writes: the
+// strategies in them are scoped by Page View (ADR-0064). A card without it is
+// one written before that decision, and the store does not serve it.
+const ViewIdentity = "view-v1"
 
 // Host is the scope key (ADR-0019): one card per host, lowercased, port and
 // path dropped. Not a registrable domain — news.google.com and gmail.com are
@@ -346,6 +279,50 @@ func Host(raw string) string {
 // HostFromURL is Host with the parse failure folded in, for call sites that
 // already have a URL and only care whether it named a site.
 func HostFromURL(raw string) string { return Host(raw) }
+
+// ViewKey reduces a URL to its Page View identity: the host plus the path,
+// with the query string and the fragment dropped (ADR-0064).
+//
+// A Page View is what a read strategy is scoped to, and it is deliberately
+// coarser than a URL. Three reasons, all of them about a URL being too
+// particular to serve as an identity:
+//
+//   - A query string is a search term, a session token or a filter. It changes
+//     without the page changing, so a strategy that only applied to one
+//     ordering of the same list was never reusable.
+//   - A fragment never reaches the server, so on a hash-routed site every
+//     route is the same URL to anything that only saw the address bar.
+//   - ID-shaped path segments are *not* collapsed: /orders/12345 and
+//     /orders/12346 are different views and learn separately. The cost is
+//     real — the same list under many record ids is explored once per id —
+//     and it is accepted until real sites justify a rule.
+//
+// The host is normalised by the same rule every other host in this package
+// goes through, and the path keeps its escaping: /a%2Fb and /a/b are
+// different paths on the wire and stay different views here.
+func ViewKey(raw string) (host, path string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", "", false
+	}
+	h := Host(u.Hostname())
+	if h == "" {
+		return "", "", false
+	}
+	p := u.EscapedPath()
+	if p == "" {
+		p = "/"
+	}
+	return h, p, true
+}
+
+// ViewDigest is the stored identity of a Page View: a digest of the host and
+// the path. Two URLs with the same host and path are the same view, whatever
+// their query and fragment said, and no path value reaches disk
+// (ADR-0018, ADR-0025, ADR-0030).
+func ViewDigest(host, path string) string {
+	return fingerprint(host + "\n" + path)
+}
 
 // redactArgs reduces a command's params to the structural facts worth
 // recording. This is the other half of ADR-0018: what the user typed never
@@ -720,18 +697,6 @@ func isErrorCode(s string) bool {
 		return false
 	}
 	return true
-}
-
-// selectorOf returns the element address a command was aimed at, preferring a
-// ref (which is what a snapshot-respecting agent sends) over a raw selector.
-func selectorOf(args map[string]any) string {
-	if args == nil {
-		return ""
-	}
-	if s, ok := args["selector"].(string); ok {
-		return s
-	}
-	return ""
 }
 
 func nowMs() int64 { return time.Now().UnixMilli() }

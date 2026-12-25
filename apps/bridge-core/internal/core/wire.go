@@ -169,7 +169,6 @@ type GethtmlResult struct {
 // MCP layer renders the document ID and tree statistics; the CLI needs a subset, and decoding
 // the rest is free.
 type SnapshotResult struct {
-	Mode         string `json:"mode,omitempty"`
 	Title        string `json:"title,omitempty"`
 	URL          string `json:"url,omitempty"`
 	DocumentID   string `json:"documentId,omitempty"`

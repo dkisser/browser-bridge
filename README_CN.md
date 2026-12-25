@@ -40,7 +40,7 @@
 - 🔒 **本地会话，本地控制** —— 复用你已登录的浏览器，无需云端浏览器或同步 Cookie。
 - 🔗 **MCP server** —— Streamable HTTP MCP server，向 Claude Desktop、Cursor 等 MCP 客户端暴露浏览器控制工具。
 - 🎯 **省 token 的读取** —— 观测先行的 snapshot、定向容器读取与硬上限，把页面噪声挡在 Agent 的上下文之外。
-- 🧠 **会记住每个站点的样子** —— 控制层按 host 保存一张*站点卡片*，内容来自你的 Agent 实际做过的事；下次落到同一个站点时交还给它：哪个容器装着内容、哪些调用在这个站点上已经失败过、哪些顺序是走通过的。不需要额外工具调用，也不需要新工具——它搭在你本来就要拿的那个返回值上顺带回来。见 [自我学习](#-自我学习)。
+- 🧠 **会记住每个站点的样子** —— 控制层按 host 保存一组**读取策略**，内容来自你的 Agent 实际做过的事：一条有范围的、可复用的读取，它服务的用途，以及它成立所需的结构条件。落地时只告诉 Agent *这个* host 有策略、以及怎么把它们拉出来；Agent 自己去拉——所以一条存下来的断言永远不会伪装成观察结果混进上下文。见 [自我学习](#-自我学习)。
 
 ---
 
@@ -119,7 +119,7 @@ curl 一键安装默认**不会**安装 skill；如需安装，请使用 `--with
 
 DOM 操作和所有 Ref 读取必须携带原快照的 **documentId**（CLI `--document-id`、MCP `document_id`、Batch `params.documentId`）。跳转后先重新观察。请同步升级客户端和扩展。
 
-1. **观测先行**。`snapshot` 用 3K–8K 字符给出交互元素与标题的预算化结构视图，带稳定的 `@eN` 引用，让后续每次读取都有目标。
+1. **观测先行，或者直接用你已经知道的东西**。`snapshot` 只返回观察结果：默认是交互树（`--filter interactive`），`--filter full` 则带上文本段与结构容器。而一条已被验证的读取策略可以直接执行——按 recall id，或按策略存下来的结构化选择器——不必先观察页面。
 2. **定向读容器**。跟随 `@eN` 引用，或错误信息里给出的候选容器，只对装着信号的那一小块 `get_text`；渲染文本还会跳过隐藏子树和脚本样式。
 3. **上限兜底**。超过十万字符的结果在进入上下文前就被拒绝，拒绝信息附带精确字符数——失败的 dump 本身也在教模型读得更窄。
 
@@ -178,6 +178,11 @@ bridge --browser <browser-id> --tab <tab-id> --document-id <snapshot-id> type "i
 bridge --browser <browser-id> --tab <tab-id> gettext "h1"
 bridge --browser <browser-id> --tab <tab-id> snapshot
 bridge --browser <browser-id> --tab <tab-id> screenshot
+
+# 已学习的读取策略
+bridge memory list
+bridge memory show <host> [url]
+bridge memory search <host> [url] [query]
 ```
 
 ### 批量命令：一次往返，多条命令
@@ -225,45 +230,50 @@ bridge --browser <browser-id> --tab 12345 wait:navigation
 
 Agent 会在同一个站点上反复踩同样的坑。促成这个功能的失败是真实发生的：一个 Agent 操作 Gmail 时，猜了一堆并不存在的选择器，耗掉几十个来回，下次再来还会重来一遍。这个功能让第二次访问比第一次更便宜。
 
-一切发生在控制层。当 Agent 落到一个此前见过的 host 上，它会拿到一张简短的有标注卡片——在 MCP 路径上注入 `navigate` 的返回值，在 CLI 路径上通过 `bridge memory show <host>` 拉取（ADR-0027）：
+一切发生在控制层。它学到的东西只有一种：**读取策略**——一条有范围的、可复用的读取（要跑的命令、它服务的用途、以及它成立所需的结构条件），归属于一个**页面视图**：host 加 path，查询串与 fragment 都被丢掉。`/orders/12345` 与 `/orders/12346` 是两个不同的视图，各自学习。
+
+记忆**只按需拉取**。Agent 落到一个此前学过的 host 上时，落地结果只带一行指针——绝不携带知识本身：
 
 ```
-[learned site patterns] mail.example.com
-Observed to fail here (do not repeat):
-  - element_not_found on gettext with "[data-message-subject=\"…\"]" (4x)
+memory: mail.example.com has 2 learned read strategies — pull them with memory_show(host="mail.example.com"). The conditions they list are unverified until they match the page.
 ```
 
-紧随其后的第一次 `snapshot` 会带上站点地图——*这个*页面上哪个容器装着内容，引用已对着手里的页面解析过：
+Agent 再用自己观察到的 url 去拉：
+
+```bash
+bridge memory show mail.example.com https://mail.example.com/mail/u/0/#inbox
+```
+
+拿回每条策略的用途、状态、结构条件、最后一次被采用的时间，以及要跑的命令：
 
 ```
-Site map (checked against this page):
-  - text container · list [Inbox] → @e12 (6x)
-  - text container · toolbar [Mailbox actions] → @e7 (6x)
+learned read strategies for /mail/u/0 (host mail.example.com) — conditions are unverified: nothing here was checked against a page.
+  - [verified] Read the first email's subject. snapshot tr[role="row"]
+      conditions (unverified): path=/mail/u/0 landmarks=list,row
+      last adopted: 2026-09-15 08:41:02
 ```
 
 在依赖它之前，有几件事值得知道：
 
-- **它是建议，不是命令。** 卡片永远不会取代 Agent 自己阅读页面。站点改版会让卡片过期，Agent 会被告知这一点并退回去自己看——过期的卡片只会浪费调用，绝不会影响正确性。
-- **你的浏览内容不会被明文记录。** 记录是结构化的：命令、结果，以及页面的形状（role、截断后的 label、每个节点一个属性和一个 ref）。没有页面文本，没有页面标题，没有输入内容，查询串也没有——URL 只保留 scheme、host 和 path，选择器只保留其形状，所以
+- **它是假设，不是命令。** 拉取只读存储，不拿页面做任何核对。如果条件不成立，这次读取会被拒绝——而且绝不退化成整页读取。观察页面才是兜底。
+- **你的浏览内容不会被明文记录。** 记录是结构化的：命令、用途，以及页面的形状（path 与 landmark 掩码）。没有页面文本，没有页面标题，没有输入内容，查询串也没有——URL 只保留 scheme、host 和 path，选择器只保留其形状，所以
   `[data-message-subject="Standup notes"]` 被记录为
   `[data-message-subject=…]`。这是一个真实的取舍，而且方向是对的：
-  「data-message-subject 选择器在这里解析不了」才是那条经验，而它对下一封邮件同样成立，字面量却不会。每次读取新增的数字是返回了多少字符，正是它让卡片能按「值不值得读」给容器排序。
-- **卡片只由证据生成。** 没有观察到失败、也没有确认读取的 host 不会得到卡片，所以逛过二十个站点只会得到零张卡片。
-- **卡片会自我更新，且每次修订都留痕。** `bridge memory history <host>` 显示改了什么、以及是什么证据导致的。
-- **删掉卡片或整个 `data/` 目录即可退出。** 存储是 `~/.browser-bridge/data/` 下的纯文件，永远不上传——只有一个明确的 opt-in 例外：设置 `BRIDGE_MEMORY_API_KEY` 会启用卡片压缩，把渲染后的卡片（站点结构，绝不含 trace）发往你配置的 OpenAI 兼容端点（ADR-0022）。该端点必须是 `https://`；本地代理是唯一需要 `BRIDGE_MEMORY_ALLOW_INSECURE=1` 明确表态的情况。试图回传 ref、冒充卡片章节或自行开启新章节的回复会被丢弃而非存储——即使由你亲自选择，该端点也仍被视为不可信。
+  「data-message-subject 选择器在这里解析不了」才是那条经验，而它对下一封邮件同样成立，字面量却不会。
+- **策略只由证据生成。** 它需要一次显式的读取结果上报——
+  `bridge memory feedback <operation-id> success --purpose "Read the first email's subject."`——所以没人上报过成功的 host 不会有策略。
+- **策略只做最小的老化。** 每条都记着自己最后一次被召回并采用的时间，拉取时会显示。某个 host 达到上限时，淘汰的是最久没被采用的那条，而不是拒绝新的策略。沉默不会降级一条已验证的策略：没人用，并不等于它是错的。
+- **删掉该 host 的存储文件或整个 `data/` 目录即可退出。** 存储是 `~/.browser-bridge/data/` 下的纯文件，永远不上传。
 
 ```bash
-bridge memory list                    # 有卡片的全部 host
-bridge memory show mail.example.com   # Agent 到底被告知了什么
-bridge memory show mail.example.com --resolve  # ……以及解析后的站点地图
+bridge memory list                    # 有策略的全部 host
+bridge memory show mail.example.com   # 拉取：Agent 在这里能学到什么
+bridge memory show mail.example.com --raw   # 同一次拉取，JSON 形式
 bridge memory history mail.example.com # 改了什么，为什么
-bridge memory learn                   # 现在就跑学习器，不用等空闲
 bridge memory rm mail.example.com     # 忘掉一个站点
 ```
 
-`--resolve` 之所以存在，是因为单纯的 `show` 无法打印站点地图：地图里的 ref 只有对着它们被解析时的那个页面才有意义，而裸 `show` 没有页面。`--resolve` 会从 trace 里读出最后那个页面，所以即使服务已停止也能用——并且它会标注自己做了这件事。它打印的 ref 是真实的，但**对你浏览器当前的内容无效**（ADR-0026）。
-
-整理过的知识与机器的卡片并存：`browser-bridge-memory` skill 让 Agent 记录卡片学不到的东西——*为什么*这些步骤要按这个顺序、哪个横幅要先关掉——以每 host 的**站点指南**形式存在（`~/.browser-bridge/data/guides/<host>.md`），并把已经固定的流程固化成可重放的**例程**
+整理过的知识与机器的策略并存：`browser-bridge-memory` skill 让 Agent 记录策略学不到的东西——*为什么*这些步骤要按这个顺序、哪个横幅要先关掉——以每 host 的**站点指南**形式存在（`~/.browser-bridge/data/guides/<host>.md`），并把已经固定的流程固化成可重放的**例程**
 （`~/.browser-bridge/data/routines/<host>/`）。指南和例程只在人类明确要求时写入，绝不自动生成（ADR-0028）。
 
 ### 它真的有用吗？
@@ -271,23 +281,24 @@ bridge memory rm mail.example.com     # 忘掉一个站点
 `bridge memory bench` 用两半来度量，各自回答不同的问题。
 
 ```bash
-# 确定性：一个与真实页面难度相当的合成页面，跑真实的学习器。每次结果相同。
+# 确定性：一个与真实页面难度相当的合成页面，跑真实的控制层。每次结果相同。
 bridge memory bench run
 
 # 实测：你在 Agent 里跑一个任务，回填一行。调用数与失败数
 # 从 trace 里读出——不是手工数的。
 bridge memory bench record --host news.google.com \
-  --task "find todays top story" --ok --card used
+  --task "find todays top story" --ok --strategy used
 bridge memory bench report
 ```
 
-在四个像样容器的页面上，fixture 跑出来大约每个任务省两次调用，外加失败列表挡掉一次被拒的调用。这不是一个大的数字，也是诚实的那个：伪树已经能告诉 Agent 如何找到*具名控件*，所以卡片增加的是知道*一页里几个可读容器中哪个才值得读*。表里最小的节省是控件查找那个任务，这是刻意放进去的——为了不让结论超出实测范围。这些决策见 [ADR-0018](docs/adr/0018-structural-trace.md) 至
+历史上 fixture 的基线——在四个像样容器的页面上，每个任务省下大约两次调用，外加失败列表挡掉一次被拒的调用——度量的是已经不复存在的卡片分层，所以作为数字它已经作废（ADR-0064）。fixture 仍然能回答的是机制本身是否成立；策略这条路另有自己的证据，在 `docs/evidence/memory/` 下的 Gmail 盲测里，那份证据并不覆盖被删掉的那些分层。今天它打印出的任何数字，都应当当作机制检查，而不是对你 Agent 的承诺。这些决策见 [ADR-0018](docs/adr/0018-structural-trace.md) 至
 [ADR-0022](docs/adr/0022-optional-model-call-for-compression.md)，构建与度量它们所带来的改变见
 [ADR-0023](docs/adr/0023-a-card-carries-no-handles.md)、
 [ADR-0024](docs/adr/0024-site-card-as-implemented.md) 和
-[ADR-0025](docs/adr/0025-what-the-baseline-taught.md)；recall 如何抵达 CLI 路径、以及整理过的知识如何与卡片并存见
+[ADR-0025](docs/adr/0025-what-the-baseline-taught.md)；recall 如何抵达 CLI 路径、以及整理过的知识如何与机器的策略并存见
 [ADR-0027](docs/adr/0027-the-cli-recalls-by-pull.md) 至
-[ADR-0029](docs/adr/0029-crystallization-starts-as-cli-scripts.md)——此处的决策记录只增不改，修正会落到新文件，而不是被它修正的那个文件里。
+[ADR-0029](docs/adr/0029-crystallization-starts-as-cli-scripts.md)；而今天成立的形态——快照只负责观察，记忆只按需拉取，机器学到的东西只剩读取策略这一种——见
+[ADR-0064](docs/adr/0064-snapshot-observes-and-memory-is-pulled.md)——此处的决策记录只增不改，修正会落到新文件，而不是被它修正的那个文件里。
 [docs/adr/README.md](docs/adr/README.md) 有完整索引。
 
 ---

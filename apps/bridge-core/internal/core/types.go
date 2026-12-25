@@ -54,13 +54,6 @@ type ResponsePayload struct {
 	Reason   string             `json:"reason,omitempty"`
 	Denied   *Denial            `json:"denied,omitempty"`
 	Memory   *MemoryErrorDetail `json:"memory,omitempty"`
-	// SiteNote is the learned site card the Memory hook wants appended to this
-	// result (ADR-0019). It is deliberately NOT on the wire (`json:"-"`): the
-	// card is presentation, and each adapter composes its own text, so putting
-	// it in the payload would either change the frozen envelope (ADR-0012) or
-	// be dropped by the field-by-field renderers. It rides in-process and is
-	// appended by whichever executor builds the string the agent reads.
-	SiteNote string `json:"-"`
 }
 
 // TextSender is the fire-and-forget text-frame sink used to route a response
@@ -111,16 +104,4 @@ type MemoryHook interface {
 	// error *code*; this carries it in the record kind as well, so the trace
 	// keeps the diagnostics and the card keeps only what is about the site.
 	RecordRouterError(envelopeID, command, host string, tabID int, payload ResponsePayload)
-
-	// TakeSiteNote returns the text an adapter should append to the result it
-	// is about to show, or "" for nothing. It yields a card at most once per
-	// landing, so a second call for the same landing returns "" rather than
-	// repeating it.
-	//
-	// host is supplied rather than derived. The control plane owns where a tab
-	// is; the learning store owns what a page looked like. A store that also
-	// tracked tabs would be a second, independently-updated copy of browser
-	// state, and the two would drift the first time a tab was closed, renamed
-	// or grouped (ADR-0014).
-	TakeSiteNote(command, host string, tabID int) string
 }

@@ -22,8 +22,9 @@ import (
 	"browser-bridge/internal/memory/bench"
 )
 
-// `bridge memory bench` exists because "the card is injected" and "the card
-// helps" are different claims, and only the second one is worth anything.
+// `bridge memory bench` exists because "the strategy is offered" and "the
+// strategy helps" are different claims, and only the second one is worth
+// anything.
 //
 // It has two halves, and they are deliberately different in kind.
 //
@@ -36,10 +37,10 @@ import (
 //
 // The live half is that other half. You run the task in a real agent against a
 // real site, then report one line back. Everything expensive — how many calls
-// it took, how many the browser refused, whether a card was even on offer — is
-// read out of the trace the daemon already wrote, not taken on trust. The only
-// thing you supply is the part the trace cannot know: whether the task
-// succeeded, and whether the agent actually used the card it was given.
+// it took, how many the browser refused, whether a strategy was even on offer —
+// is read out of the trace the daemon already wrote, not taken on trust. The
+// only thing you supply is the part the trace cannot know: whether the task
+// succeeded, and whether the agent actually used the strategy it was handed.
 //
 // That split is the whole design. Asking a human to count calls is how a
 // baseline ends up being a guess, and a guessed baseline cannot show a
@@ -53,9 +54,9 @@ const benchLogName = "bench.jsonl"
 func newMemoryBenchCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "bench",
-		Short: "Measure whether learned site cards actually change what an agent does",
-		Long: "Measure whether the learned site card changes what an agent does on a site it\n" +
-			"has already used.\n\n" +
+		Short: "Measure whether learned read strategies actually change what an agent does",
+		Long: "Measure whether the learned read strategies change what an agent does on a site\n" +
+			"it has already used.\n\n" +
 			"Two halves, and they answer different questions:\n\n" +
 			"  (default)          a deterministic fixture site driven through the real\n" +
 			"                     learner. Same numbers every run, so a change in the trend\n" +
@@ -102,11 +103,11 @@ func newBenchRunCommand() *cobra.Command {
 			"unnamed, and four different containers all accept a read — and it is driven\n" +
 			"through the real Manager, so capture, learning and recall all run exactly as\n" +
 			"they do in the daemon. Only the browser is replaced.\n\n" +
-			"By default the site is redesigned underneath the card partway through, which\n" +
-			"is the only way to see whether a stale card costs calls or costs\n" +
+			"By default the site is redesigned underneath the strategy partway through, which\n" +
+			"is the only way to see whether a stale strategy costs calls or costs\n" +
 			"correctness. Pass --stale 0 --rebuild 0 for the single-phase run.\n\n" +
 			"The benchmark's own store is a throwaway directory. It never touches the real\n" +
-			"cards, so this cannot corrupt what the daemon has learned.",
+			"strategies, so this cannot corrupt what the daemon has learned.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if train+stale+rebuild == 0 {
@@ -151,11 +152,11 @@ func newBenchRunCommand() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().IntVar(&train, "train", 3, "repetitions against the original site, to build a card")
-	cmd.Flags().IntVar(&stale, "stale", 1, "repetitions with the site redesigned underneath the card")
-	cmd.Flags().IntVar(&rebuild, "rebuild", 3, "further repetitions on the new site, to rebuild the card")
+	cmd.Flags().IntVar(&train, "train", 3, "repetitions against the original site, to build a strategy")
+	cmd.Flags().IntVar(&stale, "stale", 1, "repetitions with the site redesigned underneath the strategy")
+	cmd.Flags().IntVar(&rebuild, "rebuild", 3, "further repetitions on the new site, to rebuild the strategy")
 	cmd.Flags().StringVar(&out, "out", "", "append results here instead of the data dir (default "+benchLogName+")")
-	cmd.Flags().BoolVar(&keep, "keep-store", false, "keep the throwaway store so its cards can be read with `bridge memory show`")
+	cmd.Flags().BoolVar(&keep, "keep-store", false, "keep the throwaway store so its strategies can be read with `bridge memory show`")
 	return cmd
 }
 
@@ -166,7 +167,7 @@ func newBenchRecordCommand() *cobra.Command {
 		host     string
 		task     string
 		ok       bool
-		card     string
+		strategy string
 		since    time.Duration
 		calls    int
 		failures int
@@ -177,29 +178,29 @@ func newBenchRecordCommand() *cobra.Command {
 		Short: "Report one real task back, after running it in your agent",
 		Long: "Report one real task back, after running it in an agent against a live site.\n\n" +
 			"You supply only what the trace cannot know — whether the task succeeded and\n" +
-			"whether the agent used the card it was shown. The call and failure counts are\n" +
-			"read out of the recorded trace for the last --since window, so a baseline is\n" +
-			"not a number you counted by hand.\n\n" +
+			"whether the agent used the strategy it was handed. The call and failure counts\n" +
+			"are read out of the recorded trace for the last --since window, so a baseline\n" +
+			"is not a number you counted by hand.\n\n" +
 			"Pass --calls or --failures as well and the two are cross-checked: a mismatch\n" +
 			"means the window covered the wrong stretch of session, which is the most\n" +
 			"common way a hand-rolled baseline quietly becomes wrong.\n\n" +
 			"Example:\n" +
 			"  bridge memory bench record --host news.google.com \\\n" +
-			"    --task 'find todays top story' --ok --card used",
+			"    --task 'find todays top story' --ok --strategy used",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if task == "" {
 				return fmt.Errorf("bench: --task is required; the name has to be stable or the trend cannot group it")
 			}
-			if card == "" {
-				return fmt.Errorf("bench: --card is required (used, ignored or none); " +
+			if strategy == "" {
+				return fmt.Errorf("bench: --strategy is required (used, ignored or none); " +
 					"it is the arm a run belongs to, and an omitted flag used to be scored " +
-					"as \"none\" — which files a run under the no-card arm even when the " +
-					"trace shows a card was handed over, and reports crossCheck: true while " +
-					"doing it, because unstated is not the same claim as none")
+					"as \"none\" — which files a run under the no-strategy arm even when the " +
+					"trace shows a strategy was handed over, and reports crossCheck: true " +
+					"while doing it, because unstated is not the same claim as none")
 			}
-			if card != "used" && card != "ignored" && card != "none" {
-				return fmt.Errorf("bench: --card must be one of used, ignored, none")
+			if strategy != "used" && strategy != "ignored" && strategy != "none" {
+				return fmt.Errorf("bench: --strategy must be one of used, ignored, none")
 			}
 			if host != "" {
 				h := memory.Host(host)
@@ -244,29 +245,28 @@ func newBenchRecordCommand() *cobra.Command {
 			if window.Recommended+window.Adopted+window.Validated+window.Invalid > 0 {
 				fmt.Fprintf(outw, "Read strategies: %d recommended, %d attempts, %d executed successfully, %d confirmed, %d invalid.\n", window.Recommended, window.Adopted, window.Executed, window.Validated, window.Invalid)
 			}
-			if card != "none" {
-				fmt.Fprintf(outw, "Card was %s; the trace shows it was handed over %d time(s), %d entries in total.\n",
-					card, window.WithCard, window.CardLines)
+			if strategy != "none" {
+				fmt.Fprintf(outw, "Strategy was %s; the trace shows %d pull(s) handing one over and %d execution(s).\n",
+					strategy, window.Recommended, window.Adopted)
 			}
 			rec := map[string]any{
-				"at":              time.Now().UnixMilli(),
-				"mode":            "live",
-				"task":            task,
-				"host":            host,
-				"ok":              ok,
-				"memory":          card == "used",
-				"cardSeen":        window.WithCard > 0,
-				"recommendations": window.Recommended,
-				"adoptions":       window.Adopted,
-				"executions":      window.Executed,
-				"validations":     window.Validated,
-				"invalid":         window.Invalid,
-				"cardsShown":      window.WithCard,
-				"cardLines":       window.CardLines,
-				"cardUsed":        card == "used",
-				"calls":           window.Calls,
-				"failures":        window.Failures,
-				"soft":            window.Soft,
+				"at":                time.Now().UnixMilli(),
+				"mode":              "live",
+				"task":              task,
+				"host":              host,
+				"ok":                ok,
+				"memory":            strategy == "used",
+				"strategyOffered":   window.Recommended > 0,
+				"recommendations":   window.Recommended,
+				"adoptions":         window.Adopted,
+				"executions":        window.Executed,
+				"validations":       window.Validated,
+				"invalid":           window.Invalid,
+				"strategiesOffered": window.Recommended,
+				"strategyUsed":      strategy == "used",
+				"calls":             window.Calls,
+				"failures":          window.Failures,
+				"soft":              window.Soft,
 				// Same unit as the fixture half: every call, and the budget on
 				// top when the attempt failed. A live run whose every call was
 				// rejected used to record cost 0 — the cheapest possible run, and
@@ -285,11 +285,23 @@ func newBenchRecordCommand() *cobra.Command {
 			if failures > 0 && failures != window.Failures {
 				mismatches = append(mismatches, fmt.Sprintf("you reported %d failures, the trace shows %d", failures, window.Failures))
 			}
-			if card == "used" && window.WithCard == 0 {
-				mismatches = append(mismatches, "you said the card was used but no card was injected in this window")
-			}
-			if card == "none" && window.WithCard > 0 {
-				mismatches = append(mismatches, "you said no card was offered but the trace window contains injected cards")
+			// Only one half of the arm is cross-checkable, and the reason
+			// is worth stating rather than papering over.
+			//
+			// A pull that hands a strategy over is recorded in the trace
+			// only when the daemon did the pulling. `bridge memory show` reads the
+			// store in the CLI's own process — it cannot write the trace,
+			// because the daemon holds the one writer lock on the data
+			// directory — so a run that pulled with the CLI and then read
+			// the stored structural selector leaves no pull record at all.
+			// Checking "used" against the trace would file that run, which
+			// ADR-0064 blesses, as a measurement of the wrong stretch of
+			// session.
+			//
+			// The other half stays: a daemon-side pull that handed a
+			// strategy over contradicts "none" whatever the agent says.
+			if strategy == "none" && window.Recommended > 0 {
+				mismatches = append(mismatches, "you said no strategy was offered but the trace window contains a pull that handed one over")
 			}
 			rec["crossCheck"] = len(mismatches) == 0
 			if len(mismatches) > 0 {
@@ -317,7 +329,7 @@ func newBenchRecordCommand() *cobra.Command {
 	cmd.Flags().StringVar(&host, "host", "", "restrict the trace window to this host (default: all)")
 	cmd.Flags().StringVar(&task, "task", "", "stable name for the task, so results group into a trend")
 	cmd.Flags().BoolVar(&ok, "ok", false, "the task succeeded; omit for a failure")
-	cmd.Flags().StringVar(&card, "card", "", "what the agent did with the card: used, ignored, or none")
+	cmd.Flags().StringVar(&strategy, "strategy", "", "what the agent did with the strategy: used, ignored, or none")
 	cmd.Flags().DurationVar(&since, "since", 10*time.Minute, "how far back to read the trace for")
 	cmd.Flags().IntVar(&calls, "calls", 0, "cross-check: the call count you counted yourself")
 	cmd.Flags().IntVar(&failures, "failures", 0, "cross-check: the failure count you counted yourself")
@@ -337,12 +349,8 @@ type traceCounts struct {
 	// (OutcomeSoft) is not one: the browser returned it, and an agent spent a
 	// call getting a page of chrome back. It is counted in Calls, which is
 	// where its cost lives.
-	Failures int
-	Soft     int
-	// WithCard is how many times a card was actually handed to an agent, and
-	// CardLines how many entries those cards carried between them.
-	WithCard  int
-	CardLines int
+	Failures  int
+	Soft      int
 	Commands  int
 	ByCommand map[string]int
 }
@@ -352,11 +360,11 @@ type traceCounts struct {
 // cursor is the *learner's* position and using it here would mean counting
 // nothing on a machine where the learner has already caught up.
 //
-// CardShown is counted from the stream rather than asked of the agent, and that
-// is the one number an agent genuinely cannot report about itself. An agent that
-// did not notice the card, or that ignored it, will happily say the card was
-// never there — and a baseline built on that says recall is broken when the
-// recall was fine and the agent was not.
+// A recommendation is counted from the stream rather than asked of the agent,
+// and that is the one number an agent genuinely cannot report about itself. An
+// agent that did not notice the strategy, or that ignored it, will happily say
+// there was never one — and a baseline built on that says recall is broken when
+// the recall was fine and the agent was not.
 func hostSuffix(host string) string {
 	if host == "" {
 		return " on any host"
@@ -375,7 +383,7 @@ func hostHint(host string) string {
 // the same column: every call, plus the budget on top when it failed.
 //
 // It exists because an earlier version charged only the calls the browser
-// accepted, so a run where a card was offered and every call was rejected came
+// accepted, so a run where a strategy was offered and every call was rejected came
 // out at cost 0 — the cheapest possible run, recorded as the best one in the
 // trend, for the exact situation this half exists to detect. bench.Score() had
 // already made this call for the fixture; the live half was the outlier.
@@ -417,9 +425,6 @@ func traceWindow(stream *memory.Stream, host string, since time.Duration) (trace
 				case "invalid":
 					out.Invalid++
 				}
-			case memory.KindCardShown:
-				out.WithCard++
-				out.CardLines += r.Entries
 			case memory.KindResponse:
 				out.Commands++
 				out.Calls++
@@ -450,9 +455,9 @@ func newBenchReportCommand() *cobra.Command {
 		Short: "Aggregate what has been recorded so far",
 		Long: "Aggregate the recorded results into a trend.\n\n" +
 			"Groups by mode, task and arm, and reports the mean call cost, the success\n" +
-			"rate, and how often a card was offered at all. The last of those matters\n" +
-			"most: a cost improvement alongside a collapse in cards offered is a\n" +
-			"different regression from the card simply not helping.\n\n" +
+			"rate, and how often a strategy was offered at all. The last of those matters\n" +
+			"most: a cost improvement alongside a collapse in strategies offered is a\n" +
+			"different regression from the strategy simply not helping.\n\n" +
 			"Mode is part of the group key and never a column averaged across. A fixture\n" +
 			"run and a live run of the same task are two different experiments — a\n" +
 			"script on a synthetic page, and an agent on a real site — and one number\n" +
@@ -481,14 +486,14 @@ func newBenchReportCommand() *cobra.Command {
 			}
 
 			type group struct {
-				task     string
-				mode     string
-				memory   bool
-				runs     int
-				ok       int
-				calls    int
-				withCard int
-				bad      int
+				task         string
+				mode         string
+				memory       bool
+				runs         int
+				ok           int
+				calls        int
+				withStrategy int
+				bad          int
 			}
 			groups := map[string]*group{}
 			var order []string
@@ -502,7 +507,7 @@ func newBenchReportCommand() *cobra.Command {
 				if task == "" {
 					continue
 				}
-				withCard, _ := r["memory"].(bool)
+				withStrategy, _ := r["memory"].(bool)
 				// A live record whose window contained no calls at all is not
 				// a measurement of anything — the window missed the task,
 				// which is exactly what the cross-check exists to catch.
@@ -510,8 +515,8 @@ func newBenchReportCommand() *cobra.Command {
 				// no agent ever spent, so it is counted and left out.
 				//
 				// The test is deliberately "no calls", not "no successful
-				// calls": an agent offered a card and rejected on every single
-				// call is a data point, and it is the worst one there is. It
+				// calls": an agent offered a strategy and rejected on every
+				// single call is a data point, and it is the worst one there is. It
 				// used to read as 0 calls here, be skipped as a mis-windowed
 				// run, and cost 0 on the way into the trend.
 				if m == "live" {
@@ -529,10 +534,10 @@ func newBenchReportCommand() *cobra.Command {
 				// version of this report grouped on (task, arm) and blended them
 				// into one number, which is the whole mistake the two halves of
 				// this command exist to keep apart.
-				key := m + "\x00" + task + "\x00" + strconv.FormatBool(withCard)
+				key := m + "\x00" + task + "\x00" + strconv.FormatBool(withStrategy)
 				g := groups[key]
 				if g == nil {
-					g = &group{task: task, mode: m, memory: withCard}
+					g = &group{task: task, mode: m, memory: withStrategy}
 					groups[key] = g
 					order = append(order, key)
 				}
@@ -543,8 +548,8 @@ func newBenchReportCommand() *cobra.Command {
 				if n, ok := r["calls"].(float64); ok {
 					g.calls += int(n)
 				}
-				if b, _ := r["cardSeen"].(bool); b {
-					g.withCard++
+				if b, _ := r["strategyOffered"].(bool); b {
+					g.withStrategy++
 				}
 				if mms, ok := r["mismatches"].([]any); ok && len(mms) > 0 {
 					g.bad++
@@ -558,17 +563,17 @@ func newBenchReportCommand() *cobra.Command {
 					continue
 				}
 				kept++
-				arm := "no card"
+				arm := "no strategy"
 				if g.memory {
-					arm = "card  "
+					arm = "strategy  "
 				}
 				mean := float64(g.calls) / float64(g.runs)
 				note := ""
 				if g.bad > 0 {
 					note = fmt.Sprintf("  ! %d record(s) failed cross-check", g.bad)
 				}
-				fmt.Fprintf(outw, "%-8s %-34s %-8s runs %-4d ok %-8s mean calls %6.2f  card offered %d/%d%s\n",
-					g.mode, g.task, arm, g.runs, fmt.Sprintf("%d/%d", g.ok, g.runs), mean, g.withCard, g.runs, note)
+				fmt.Fprintf(outw, "%-8s %-34s %-8s runs %-4d ok %-8s mean calls %6.2f  strategy offered %d/%d%s\n",
+					g.mode, g.task, arm, g.runs, fmt.Sprintf("%d/%d", g.ok, g.runs), mean, g.withStrategy, g.runs, note)
 			}
 			if kept == 0 {
 				fmt.Fprintf(outw, "No records matched --mode %s (with at least %d run(s) per group).\n", mode, min)

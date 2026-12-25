@@ -45,10 +45,9 @@ const maxAttrValLen = 60
 // content.ts): a link's href and a form control's name. href is a URL and gets
 // safeURL — the same channel safeURL already closes for the navigate argument
 // and the snapshot URL. A link's query string is a session token or a document
-// id as readily as it is a search term, and a card file outlives the visit;
+// id as readily as it is a search term, and the store outlives the visit;
 // `Predicate.AttrVal` carried the raw value through to `cards/<host>.json`,
-// where it was rendered to the agent and, with BRIDGE_MEMORY_API_KEY set,
-// posted off-machine by compress.go.
+// where it was rendered to the agent.
 //
 // name is kept whole. A form field's identifier is exactly the lesson that
 // saves a call next time — "this site calls the box q" — and it is a name the
@@ -57,8 +56,7 @@ func attrValue(key, val string) string {
 	if key == "href" {
 		// Still bounded after being reduced. safeURL drops the query, not the
 		// path, and a path can be arbitrarily long and can carry an identifier
-		// of its own — a card is read by future agents and, with
-		// BRIDGE_MEMORY_API_KEY set, sent to a model endpoint, so an unbounded
+		// of its own — the store is read by future agents, so an unbounded
 		// value is a channel whatever it happens to contain today.
 		return truncate(safeURL(val), maxAttrValLen)
 	}

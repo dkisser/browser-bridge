@@ -278,3 +278,25 @@ func TestRedactArgsDropsWhatItDoesNotRecognise(t *testing.T) {
 		t.Errorf("the URL was not reduced: %s", out)
 	}
 }
+
+// A page view is an http page and nothing else. A URL that carries
+// credentials is not one: the userinfo would otherwise become part of the
+// identity a strategy is scoped to.
+func TestViewKeyRefusesWhatIsNotAnHTTPPage(t *testing.T) {
+	for _, in := range []string{
+		"",
+		"about:blank",
+		"chrome://extensions",
+		"file:///etc/passwd",
+		"https://user:pass@mail.example.com/inbox",
+		"not a url",
+	} {
+		if host, path, ok := ViewKey(in); ok {
+			t.Errorf("ViewKey(%q) = %q %q, want it refused", in, host, path)
+		}
+	}
+	// A bare host is the root page view.
+	if host, path, ok := ViewKey("https://mail.example.com"); !ok || host != "mail.example.com" || path != "/" {
+		t.Errorf("ViewKey of a bare host = %q %q %v, want mail.example.com / true", host, path, ok)
+	}
+}

@@ -236,6 +236,10 @@ func (s *Store) load(host string) (*SiteCard, error) {
 func (s *Store) Put(card *SiteCard) error {
 	s.editMu.Lock()
 	defer s.editMu.Unlock()
+	// One rule for the store's two write paths: a card without the identity
+	// tag is one written before the Page View identity, and its strategies
+	// are retired rather than served (see upgradeIdentity).
+	upgradeIdentity(card)
 	return s.put(card)
 }
 
@@ -250,7 +254,9 @@ func (s *Store) update(host string, edit func(*SiteCard, bool) bool) (*SiteCard,
 	}
 	created := card == nil
 	if created {
-		card = &SiteCard{Host: host, CreatedAtMs: nowMs()}
+		card = &SiteCard{Host: host, CreatedAtMs: nowMs(), Identity: ViewIdentity}
+	} else {
+		upgradeIdentity(card)
 	}
 	if !edit(card, created) {
 		return nil, nil
@@ -263,18 +269,24 @@ func (s *Store) update(host string, edit func(*SiteCard, bool) bool) (*SiteCard,
 	return card, nil
 }
 
-// A compression request can outlive its source revision or even the card.
-func (s *Store) cacheCompression(source *SiteCard, text string) error {
-	s.editMu.Lock()
-	defer s.editMu.Unlock()
-	card, err := s.Read(source.Host)
-	if err != nil || card == nil || card.Revision != source.Revision || card.CreatedAtMs != source.CreatedAtMs {
-		return err
+// upgradeIdentity marks a card written before the Page View identity and
+// retires the strategies in it.
+//
+// Their scope is a digest of the whole url, and no page view produces that
+// digest, so no pull could ever return one of them as a recallable strategy —
+// the store would be counting knowledge it cannot serve. They are retired
+// rather than deleted: the file keeps them and the store stops serving them,
+// and the cap drops them once the card fills up.
+func upgradeIdentity(card *SiteCard) {
+	if card == nil || card.Identity == ViewIdentity {
+		return
 	}
-	card.Compressed = truncate(text, 2000)
-	card.CompressedAtMs = nowMs()
-	card.CompressedRev = card.Revision
-	return s.put(card)
+	for i := range card.Knowledge {
+		if card.Knowledge[i].Status != KnowledgeRetired {
+			card.Knowledge[i].Status = KnowledgeRetired
+		}
+	}
+	card.Identity = ViewIdentity
 }
 
 func (s *Store) put(card *SiteCard) error {
@@ -380,14 +392,6 @@ func (s *Store) Hosts() []string {
 	}
 	sort.Strings(cached)
 	return cached
-}
-
-// Staleness returns the card_stale observations for a host, newest first. They
-// are kept out of Revisions because they are not changes: a card_stale record
-// says a revision stopped matching the page, and numbering it as a new
-// revision is what made the history show two contents under one number.
-func (s *Stream) Staleness(host string, limit int) ([]CardRevision, error) {
-	return s.revisionsOfKinds(host, limit, KindCardStale)
 }
 
 // Revisions returns the card_revision records for a host, newest first, read

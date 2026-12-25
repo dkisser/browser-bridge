@@ -105,7 +105,6 @@ type Router struct {
 
 // pendingCall is the part of a command a response needs to be understood.
 type pendingCall struct {
-	probe        bool
 	continuation bool
 	routeTTL     time.Duration
 	read         *CommandPayload
@@ -351,19 +350,13 @@ func (r *Router) HandleBrowserResponse(envelope Envelope) {
 			payload = transformed
 		}
 	} else if r.mem != nil {
-		var fallbackDoc string
-		payload, fallbackDoc = r.withKnowledge(envelope.Payload, call)
-		if fallbackDoc != "" {
-			// One logical read, one trace pair. Re-enter the regular dispatch
-			// path (including policy checks), forcing a tree to prevent loops.
-			cmd := *call.read
-			cmd.Params["filter"] = "interactive"
-			cmd.Params["documentId"] = fallbackDoc
-			envelope.Type = TypeCommand
-			envelope.Payload, _ = json.Marshal(cmd)
-			r.HandleInboundCommand(envelope, target, WithRouteDeadline(call.routeTTL), func(o *inboundOptions) { o.continuation = true })
-			return
-		}
+		// withKnowledge returns the payload to send. It has to land in
+		// the local copy as well: the envelope is what gets recorded, and
+		// the local copy is what gets encoded and sent back. Assigning
+		// only to the envelope silently dropped the learning info from
+		// every read result — the operation id, the eligibility and the
+		// landing's memory pointer all went missing at once.
+		payload = r.withKnowledge(envelope.Payload, call)
 		envelope.Payload = payload
 		r.recordResult(envelope, call)
 	}
@@ -450,6 +443,35 @@ func (r *Router) finalizeBatch(envelope Envelope) (json.RawMessage, bool) {
 		out.Error = payload.Error
 		out.Message = payload.Message
 		out.Denied = payload.Denied
+	}
+	// A landing inside a batch carries the memory pointer, the same one a
+	// single landing carries (ADR-0064).
+	//
+	// The batch's response is the control plane's to finish, so the pointer
+	// has to be attached here: the batch branch never goes through
+	// withKnowledge, and a batch that opens a page — the flow the tool
+	// description recommends — would otherwise land on a known host and say
+	// nothing about the knowledge that host holds.
+	//
+	// Only a batch that succeeded announces anything, the same rule a single
+	// landing follows: a batch that failed says why it failed, and nothing
+	// else.
+	if r.mem != nil && out.Status == "ok" {
+		if hook, ok := r.mem.(KnowledgeHook); ok {
+			for i := len(result.Results) - 1; i >= 0; i-- {
+				member := result.Results[i]
+				if !IsLandingCommand(member.Command) {
+					continue
+				}
+				// The last landing member, and the host that member left
+				// the tab on — the same host the router resolved for the
+				// member's own result.
+				if pointer := hook.LandingPointer(member.Command, hosts[i], member.TabID); pointer != nil {
+					out.Learning = &LearningInfo{Memory: pointer}
+				}
+				break
+			}
+		}
 	}
 	encoded, err := json.Marshal(out)
 	if err != nil {

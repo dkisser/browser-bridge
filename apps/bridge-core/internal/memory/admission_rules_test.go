@@ -324,19 +324,22 @@ func TestWaitElementTimeoutCountsAsAttempted(t *testing.T) {
 		t.Fatalf("candidate creation failed: %v", err)
 	}
 
-	search, err := m.MemoryRequest(core.CommandPayload{Command: "memory:search", TabID: 1, Params: map[string]any{"host": "mail.example.com"}})
+	// The search is a pull: it names the host and the page view, and it
+	// hands out a recall id for the strategy it returns (ADR-0064).
+	search, err := m.MemoryRequest(core.CommandPayload{Command: "memory:search", TabID: 1, Params: map[string]any{
+		"host": "mail.example.com", "url": "https://mail.example.com/",
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	searchInfo, ok := search.(core.LearningInfo)
+	pull, ok := search.(PullResult)
 	if !ok {
 		t.Fatalf("unexpected search result %T", search)
 	}
-	tips := searchInfo.Recommendations
-	if len(tips) != 1 {
-		t.Fatalf("tips = %+v", tips)
+	if len(pull.Strategies) != 1 {
+		t.Fatalf("strategies = %+v", pull.Strategies)
 	}
-	recallCmd := core.CommandPayload{Command: "gethtml", TabID: 1, Params: map[string]any{"recallId": tips[0].ID}}
+	recallCmd := core.CommandPayload{Command: "gethtml", TabID: 1, Params: map[string]any{"recallId": pull.Strategies[0].RecallID}}
 	if err = m.ResolveRead(&recallCmd); err != nil {
 		t.Fatal(err)
 	}
@@ -353,9 +356,9 @@ func TestWaitElementTimeoutCountsAsAttempted(t *testing.T) {
 
 // TestAdmissionParity checks that the admission rules have one answer.
 //
-// safeRead decides whether a stored strategy may still be recommended or
-// recalled, and classifyRead decides whether a fresh read may become one.
-// They used to be two copies of the same rules (ADR-0065).
+// admitStrategy decides whether a stored strategy may still be served, and
+// classifyRead decides whether a fresh read may become one. They used to be
+// two copies of the same rules (ADR-0065).
 func TestAdmissionParity(t *testing.T) {
 	strategies := []struct {
 		name     string
@@ -377,7 +380,10 @@ func TestAdmissionParity(t *testing.T) {
 		{"bad max_chars", ReadStrategy{"gethtml", ReadParams{Selector: "tr.zA", MaxChars: 200000}}, "unsupported_max_chars"},
 		{"not a read", ReadStrategy{"click", ReadParams{Selector: "tr.zA"}}, "unsupported_command"},
 	}
-	scope := pageScope{host: "mail.example.com", document: "d1", view: "v1"}
+	// The landmarks are a precondition of learning now (ADR-0064), so the
+	// observation carries them: without them every read would be refused
+	// before the selector was ever looked at.
+	scope := pageScope{host: "mail.example.com", document: "d1", view: "v1", landmarks: "10001"}
 	for _, tc := range strategies {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := admitStrategy(tc.strategy); got != tc.want {

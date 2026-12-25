@@ -70,11 +70,11 @@ func TestParseSnapshotKeepsAddressableStructure(t *testing.T) {
 	}
 }
 
-// A link's href is a URL, and it is the third channel that reaches a card file
+// A link's href is a URL, and it is the third channel that reaches the store
 // with a token in it — safeURL already closed the navigate argument and the
 // snapshot URL, and this is the one Predicate.AttrVal carried raw. It mattered
-// twice over: the value is rendered to the agent from the card, and with
-// BRIDGE_MEMORY_API_KEY set compress.go posts the rendered card off-machine.
+// twice over: the value is rendered to the agent from the card, and the card
+// outlives the visit.
 func TestParseSnapshotReducesLinkHref(t *testing.T) {
 	const page = `Page: Mail | https://mail.example.com/
 link [Inbox] href="/u/0/?token=SECRET123&q=private+meditation" @e1
@@ -102,9 +102,8 @@ link [Inbox] href="/u/0/?token=SECRET123&q=private+meditation" @e1
 }
 
 // The bound has to survive the reduction. safeURL drops the query, not the
-// path, and a card outlives the visit and — with BRIDGE_MEMORY_API_KEY set — is
-// sent to a model endpoint, so an unbounded path is a channel whatever it
-// happens to contain today.
+// path, and the store outlives the visit, so an unbounded path is a channel
+// whatever it happens to contain today.
 func TestParseSnapshotBoundsALongHref(t *testing.T) {
 	long := "https://x.test/" + strings.Repeat("segment/", 80) + "end"
 	d := digestOfText(t, `Page: X | https://x.test/

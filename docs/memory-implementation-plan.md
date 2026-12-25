@@ -1,39 +1,21 @@
-# Memory 首版实施计划
+# Memory 首版实施计划（已作废）
 
-[首版测试实证与复现步骤](evidence/memory/README.md)
+> **本计划已作废。** [ADR-0064](adr/0064-snapshot-observes-and-memory-is-pulled.md) 取代了它：快照只负责观察，记忆只按需拉取，机器学到的东西只剩「按页面视图划分的读取策略」一种。本页保留下来只为不让指向它的链接失效。
 
-**第一个里程碑是让 Agent 在第二次访问收件箱时，用一次局部 Snapshot 读对第一封邮件，并能解释这条知识为什么晋升。** 首先在模拟邮件站点验收，随后在已授权的 Gmail 收件箱中只读复核。设计依据见[改造评估](memory-reuse-assessment.md)和 [ADR-0051 至 0060](adr/README.md#document-identity-and-knowledge-reuse)。
+## 为什么作废
 
-## 交付顺序
+计划里的每一步都围绕当时的设计展开——把可复用知识增量写进 Site Card、让 Snapshot 自动推荐、在卡片里维护 Map / Failures / Procedures 三个分层——而 ADR-0064 把这些前提全部换掉了：
 
-每步保留普通浏览能力。前四步完成最小闭环，第五步补齐首版范围。表中路径相对 [Go 控制面](../apps/bridge-core/internal/)。
+- **快照不再携带站点知识。** `snapshot` 只返回观察结果（伪树或其上下文字段、引用、文档 ID、标题、URL、截断统计），`auto` 过滤器被移除，默认回到 `interactive`，只有 `interactive` 与 `full` 两个取值。学习相关的管道仍然随结果返回：`operation_id`、`learning_eligibility`、`learning_reason`、`learningOpportunity`。
+- **进入读操作不再以快照为先。** 已验证的策略可以直接执行——按 Recall ID，或按策略存下来的结构化选择器——不必先观察页面。执行时的复核依旧生效：host、path 与 landmark 掩码必须同时匹配，否则拒绝这次读取，且绝不把它扩大成整页读取。
+- **记忆只按拉取交付。** `memory_show(host, url?)` 与 `memory_search(host, url?, query?)`（MCP）、`bridge memory show <host> [url]` 与 `bridge memory search <host> [url] [query]`（CLI）读的是存储，不碰浏览器，因此没有 `tab_id`，也没有 `timeout_ms`。落地结果只携带一条固定形状的记忆指针，绝不携带知识本身。
+- **学习只有一条路径。** 一次操作签发 `operation_id`；显式的 `memory_feedback` 带上用途创建候选；通过 Recall ID 显式采用并给出语义上的 `success` 才把它转为已验证；`invalid` 让它转为可疑，两次连续失败则淘汰。
+- **Map / Failures / Procedures 三层不再被学习或写入。** 旧卡片仍能解析，它们的旧条目读作空，并在该卡片下一次被写入时消失；没有迁移会删除用户数据。站点地图不再离线解析，因此 `bridge memory show --resolve` 与 `mode: context` 的快照回复都已移除。
+- **被动学习器停止。** 没有后台学习器，也没有 `bridge memory learn`。`bridge memory list` / `show` / `history` / `rm` / `bench` 保留；`search` 与 `feedback` 需要运行中的服务。
 
-| 步骤 | 开发内容 | 合并前验证 |
-| --- | --- | --- |
-| 1. 保存知识 | 在 `memory/types.go` 的 SiteCard 增加可选知识列表。复用 Store 和写锁，统一反馈与后台学习的读改写入口 | 旧卡读写兼容。并发更新不丢 Map 或知识。重启保留候选，删除站点后不可恢复旧引用 |
-| 2. 从操作生成候选 | 在 `core/router.go` 关联操作和响应，Manager 短期保存符合要求的证据。同步接通 CLI 和 MCP 的 Snapshot 与反馈入口 | 普通输出和 JSON 默认显示可用的操作 ID，执行失败也覆盖。无提示也能提交。重复反馈不重复创建。过期、伪造、参数不安全或没有真实操作的反馈无法创建策略。未开启 Memory 时普通 Snapshot 仍可用 |
-| 3. 推荐并执行 | 扩展 `memory/manager.go` 与 `recall.go` 的两阶段推荐，签发 Recall ID。路由解析为普通 Snapshot，执行前复核页面范围 | 仅有新知识且 Map 为空时仍能推荐。换站、换文档、单页切换视图、策略换版均不得误读。解析失败不扩大读取范围 |
-| 4. 验证与淘汰 | 在同一反馈入口关联 Operation 与 Recall，按知识版本累计证据。扩展 `memory/endtoend_test.go` 和 `memory/bench` | 发现时不晋升。后续显式采用并确认成功才晋升。重复反馈只计一次。模拟错误目标、恢复、淘汰及无结论反馈 |
-| 5. 补齐入口 | 接入 gettext、gethtml、主动学习提示和按需搜索。更新 MCP schema、CLI 输出、Skill 与契约测试 | 三种读取均能反馈成功与可判断的执行失败。CLI 和 MCP 共用状态。旧客户端继续读取原结果。自动推荐不超过三条且符合字符预算 |
+## 现在该看哪里
 
-## 第一个端到端用例
-
-1. 在隔离数据目录加载旧卡和模拟收件箱。全页观察取得第一行的预期字段，再执行 `snapshot --filter full --selector 'tr:has([data-thread-id])'`。选择器仅用于夹具和实测，生产规则不包含 Gmail 特例。
-2. 用局部读取返回的 `operationId` 提交 `success` 和用途。检查生成一条 Candidate。站点卡不得保留邮件内容、具体会话 ID、历史 Ref 或文档 ID。
-3. 重新进入收件箱，调整邮件顺序。根据当前页面给出推荐。Agent 使用 `snapshot --recall-id r_001`，得到新操作 ID。按本轮夹具的预期结果核对发件人、主题、时间和星标。
-4. 仅凭调用成功不能晋升。用新操作 ID 确认语义成功后，检查状态为 Verified。重放反馈、重复展示或手动执行相同 Selector 都不得增加独立验证次数。
-5. 模拟改版后命中错误对象。确认 `invalid` 暂停推荐，`unknown` 与 `not_applicable` 不计失败。另测修复后恢复和确认失效后淘汰。
-
-## [已确认的执行边界](adr/0060-visible-feedback-and-recall-scope.md)
-
-- **重复召回。** 同一浏览器、标签页、文档和知识版本内合并验证证据。重复展示和 ID 换发不增加次数。无法确认文档身份时允许展示提示，暂缓晋升。这样可能低估长期不刷新的单页应用中的复用次数。
-- **视图变化。** 执行时在扩展的当前页面核对必要条件。仅有 Host 或旧摘要时不推断当前视图。先以结构条件验证“邮件列表第一行”，无法区分收件箱和已发送时，收件箱专属策略只展示建议。
-- **CLI 兼容。** 普通输出默认展示可用的操作 ID、推荐和反馈提示。`--json` 保留原字段并直接增加学习信息，可反馈的执行失败也要返回操作 ID。无需新增开关。在线搜索签发可用的 Recall ID，离线 `memory show` 继续只读。CLI 与 MCP 的反馈都交由运行中服务写入。
-
-## 验收口径
-
-分别记录展示、显式采用、执行成功、语义成功。比较旧卡、首次学习和后续复用三组的任务正确率、调用次数与总返回字符，包含提示和反馈开销。优先检查目标正确性，任一错误目标都需定位。模拟基准和真实 Gmail 分开报告。
-
-现有模拟基准每组 28 次任务全部完成，关闭和开启旧卡分别平均 6.75 和 4.75 次调用。它用于检查旧能力回归。此前 Gmail 的 640 字符仅代表一次局部读取，不能作为端到端成本承诺。
-
-每步运行受影响包的测试。合并前执行 `bun run check`，并在隔离的 BB_HOME 中运行带 bench 标签的模拟基准。检查 Trace、卡片、推荐及可选压缩器输入中没有新增私有数据。
+- 决策：[ADR-0064](adr/0064-snapshot-observes-and-memory-is-pulled.md)，以及完整的 [ADR 索引](adr/README.md)。
+- Agent 侧怎么用：[skills/browser-bridge](../skills/browser-bridge/SKILL.md) 与 [skills/browser-bridge-memory](../skills/browser-bridge-memory/SKILL.md)。
+- 手工验收：[verifying-self-learning.md](verifying-self-learning.md)。
+- 改造评估：[memory-reuse-assessment.md](memory-reuse-assessment.md)。

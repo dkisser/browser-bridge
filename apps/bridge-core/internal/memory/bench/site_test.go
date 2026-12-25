@@ -49,7 +49,7 @@ func TestEverySnapshotRefResolves(t *testing.T) {
 	// same refs. They were not, for one run of this harness, because the page
 	// was renumbered in the renderer and Resolve read an unnumbered tree: every
 	// call came back "element not found", every task failed in both arms, and
-	// the report said the card made no difference.
+	// the report said the recall made no difference.
 	for _, s := range []*Site{NewFixture(), v2site()} {
 		snap, _, _ := s.Snapshot()
 		for _, n := range parseNodes(snap) {
@@ -71,24 +71,82 @@ func TestRenderingIsStable(t *testing.T) {
 	}
 }
 
+func TestEveryContainerHasAStructuralSelector(t *testing.T) {
+	// The property the whole strategy tier rests on. A read strategy is only
+	// saved when its selector is compound structural CSS (ADR-0063), so a
+	// fixture whose containers are reachable only by ref could never produce
+	// a strategy and the tier would go unmeasured.
+	//
+	// A class-only selector is what the agent writes: the snapshot shows the
+	// ARIA role, not the tag, so the class is the only structural handle the
+	// agent can read off the page.
+	for _, s := range []*Site{NewFixture(), v2site()} {
+		snap, _, _ := s.Snapshot()
+		seen := 0
+		for _, n := range parseNodes(snap) {
+			switch n.role {
+			case "list", "toolbar", "region", "complementary", "navigation", "contentinfo", "generic":
+			default:
+				continue
+			}
+			if n.class == "" {
+				t.Errorf("v%d: container %s [%s] carries no class; it cannot be addressed by a structural selector", s.Version, n.ref, n.name)
+				continue
+			}
+			ok, text := s.Resolve("." + n.class)
+			if !ok {
+				t.Errorf("v%d: the class selector .%s does not resolve", s.Version, n.class)
+				continue
+			}
+			if text == "" {
+				t.Errorf("v%d: .%s resolves to nothing", s.Version, n.class)
+			}
+			seen++
+		}
+		if seen == 0 {
+			t.Errorf("v%d: no container was found at all", s.Version)
+		}
+	}
+}
+
 func TestGuessSelectorsNeverResolve(t *testing.T) {
+	// A guess that carries a value names one business object, not a shape, and
+	// the fixture refuses it the way the extension's fail-closed resolver
+	// does. If one of these worked, the failure tier would not be measured.
 	s := NewFixture()
 	for _, sel := range []string{
 		`[data-message-subject="Standup notes"]`,
 		"div.inbox",
-		"[role=list]",
 		".gmail-list",
+		"#message-list",
+		`[data-thread-id="4471"]`,
+		`ul[data-subject="Quarterly report"]`,
 	} {
 		if ok, _ := s.Resolve(sel); ok {
-			t.Errorf("selector %q resolved; guessed selectors are supposed to be useless here, and if one works the failure tier is not being measured", sel)
+			t.Errorf("selector %q resolved; guessed selectors are supposed to be useless here, and if one works the rediscovery path is not being measured", sel)
 		}
+	}
+}
+
+func TestARoleSelectorFindsTheWrongContainer(t *testing.T) {
+	// A structural guess is not useless in the sense of being refused — it
+	// resolves to *something*. [role=list] finds the folder list, not the
+	// message list, which is exactly why a guess cannot stand in for a
+	// strategy: a strategy knows which container it means.
+	s := NewFixture()
+	ok, text := s.Resolve("[role=list]")
+	if !ok {
+		t.Fatal("[role=list] did not resolve; the fixture no longer answers role selectors")
+	}
+	if strings.Contains(text, "Quarterly report") {
+		t.Error("[role=list] returned the messages; a role selector cannot say which list is meant")
 	}
 }
 
 func TestRedeployBreaksEveryContainerPredicate(t *testing.T) {
 	// This is the property the self-update half rests on. If a redesign left
-	// the card's predicates resolving, the stale-card phase would measure
-	// nothing and "the card goes stale" would be an untested claim.
+	// the stored selectors resolving, the stale-strategy phase would measure
+	// nothing and "a strategy goes stale" would be an untested claim.
 	v1, v2 := NewFixture(), v2site()
 	for _, name := range []string{v1.ListName, v1.folderName(), v1.toolbarName()} {
 		if resolveOn(t, v2, "list", name) {
@@ -99,13 +157,45 @@ func TestRedeployBreaksEveryContainerPredicate(t *testing.T) {
 		}
 	}
 	// The navigation keeps its name, and that is deliberate rather than an
-	// oversight: a card that is *partly* valid is the harder case, and the
+	// oversight: a page that is *partly* unchanged is the harder case, and the
 	// entry that survives must not be the one holding the mail.
 	if !resolveOn(t, v2, "navigation", "Mailbox") {
-		t.Error("v2 dropped the navigation's name too; a partially-stale card is the case worth testing")
+		t.Error("v2 dropped the navigation's name too; a partially-stale page is the case worth testing")
 	}
 	if _, got := v2.Resolve("@" + firstRefOf(t, v2, "navigation", "Mailbox")); strings.Contains(got, "Quarterly report") {
-		t.Error("the surviving navigation entry now returns the mail, so the stale card would still be right by accident")
+		t.Error("the surviving navigation entry now returns the mail, so the stale strategy would still be right by accident")
+	}
+}
+
+func TestTheRedesignBreaksTheStoredSelector(t *testing.T) {
+	// The specific failure the stale phase measures: the class the strategy
+	// was learned under is gone, so the stored selector resolves to nothing
+	// while the page itself is perfectly readable.
+	v1, v2 := NewFixture(), v2site()
+	stored := "." + v1.ListClass
+	if ok, _ := v1.Resolve(stored); !ok {
+		t.Fatalf("the v1 selector %q does not resolve on v1", stored)
+	}
+	if ok, _ := v2.Resolve(stored); ok {
+		t.Errorf("the v1 selector %q still resolves on v2; the redesign is supposed to break it", stored)
+	}
+	if ok, _ := v2.Resolve("." + v2.ListClass); !ok {
+		t.Errorf("the v2 selector %q does not resolve on v2", "."+v2.ListClass)
+	}
+}
+
+func TestTheLandmarksSurviveTheRedesign(t *testing.T) {
+	// The coarse conditions a strategy carries do not change, only the
+	// selector does. That is what makes the stale case interesting: the
+	// strategy's conditions still hold, the agent tries it, and the read fails
+	// — which is the failure the store's invalid feedback exists for.
+	v1, v2 := NewFixture(), v2site()
+	if v1.Landmarks() != v2.Landmarks() {
+		t.Errorf("the landmark mask changed with the redesign (%q -> %q); the stale case is meant to be detected by the selector failing, not by the conditions",
+			v1.Landmarks(), v2.Landmarks())
+	}
+	if v1.Landmarks() == "" {
+		t.Error("the landmark mask is empty; the store's applicability test could never hold")
 	}
 }
 
@@ -167,17 +257,10 @@ func firstRefOf(t *testing.T, s *Site, role, name string) string {
 // A task's success check has to be able to fail, or the row measures nothing.
 //
 // "mark a named message as read" asked for "Welcome aboard", which is row 3 —
-// and the fixture's unread set is {0, 2, 4}. The check is `!Unread[idx]`, so it
+// and the fixture's unread set is {0, 2, 4}. The check is "!Unread[idx]", so it
 // was already true before the click: any run that reached the click scored a
 // success, and one of the numbers in the baseline table measured nothing at
-// all.
-// A task's success check has to be able to fail, or the row measures nothing.
-//
-// "mark a named message as read" asked for "Welcome aboard", which is row 3 —
-// and the fixture's unread set is {0, 2, 4}. The check is `!Unread[idx]`, so it
-// was already true before the click: any run that reached the click scored a
-// success, and one of the numbers in the baseline table measured nothing at
-// all, the way that flatters a card.
+// all, the way that flatters the memory.
 //
 // Asserted by running the task and requiring it to change the state, not by
 // repeating the subject literal — a test that asserted against its own copy of
@@ -205,7 +288,6 @@ func TestTheMarkReadTaskActuallyMarksSomethingRead(t *testing.T) {
 	sess := &Session{
 		Site:    site,
 		TabID:   1,
-		Note:    func(string, string, int) string { return "" },
 		Record:  func(string, string, bool, string) {},
 		pending: snap,
 	}

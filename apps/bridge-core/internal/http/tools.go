@@ -4,7 +4,6 @@ package http
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -76,7 +75,7 @@ func (s *MCPServer) dispatch(ctx context.Context, req *mcp.CallToolRequest, tool
 	if result.Status != "ok" {
 		// A failed call still got recorded by the router; there is no card to
 		// add to an error, and ADR-0003's recovery text already says what to do.
-		fail := toolError(toolName, appendSiteNote(commandErrorMessage(result, errFallback), result))
+		fail := toolError(toolName, appendLearning(commandErrorMessage(result, errFallback), result))
 		if result.Memory != nil {
 			fail.StructuredContent = map[string]any{
 				"status":  "error",
@@ -88,44 +87,25 @@ func (s *MCPServer) dispatch(ctx context.Context, req *mcp.CallToolRequest, tool
 		}
 		return core.ResponsePayload{}, fail
 	}
-	// Ask for the card *after* the call succeeded, so the hook's view of where
-	// the tab is (recorded on the result) is already up to date. The note rides
-	// on the payload in-process; the executors below decide whether to render it.
-	if s.memory != nil {
-		if spec.name == "snapshot" && result.Learning != nil && len(result.Learning.Recommendations) > 0 {
-			var meta struct {
-				Mode string `json:"mode"`
-			}
-			if json.Unmarshal(result.Data, &meta) == nil && meta.Mode == "context" {
-				return result, nil
-			}
-		}
-		// The same tab the router keyed the result on. tab:new is addressed to
-		// no tab and lands on one, so asking with spec.tabID here would ask
-		// about tab 0 — a key nothing ever holds a host for — and the landing
-		// would silently inject nothing while the tab that was actually opened
-		// waits a snapshot to learn anything.
-		tab := core.LandedTabID(spec.name, result, spec.tabID)
-		result.SiteNote = s.memory.TakeSiteNote(spec.name, s.router.HostForTab(tab), tab)
-	}
 	return result, nil
 }
 
-// appendSiteNote puts the learned site card after a tool's own output. The card
-// is separated by a blank line and carries its own label so the agent can tell
-// "what this site looked like last time" from "what this call just said" — the
-// first may be out of date, the second cannot be.
-func appendSiteNote(text string, result core.ResponsePayload) string {
-	if note := learningText(result.Learning); note != "" {
-		text += "\n\n" + note
-	}
-	if result.SiteNote == "" {
+// appendLearning puts the learning plumbing and the landing's memory pointer
+// after a tool's own output.
+//
+// What it adds is never a claim about the site: an operation id and whether
+// the read could be remembered, or — on a landing — the pointer saying this
+// host has learned read strategies and here is how to pull them (ADR-0064).
+// The knowledge itself is never pushed.
+func appendLearning(text string, result core.ResponsePayload) string {
+	note := learningText(result.Learning)
+	if note == "" {
 		return text
 	}
 	if text == "" {
-		return result.SiteNote
+		return note
 	}
-	return text + "\n\n" + result.SiteNote
+	return text + "\n\n" + note
 }
 
 // runMessageTool is the shared shape of tools whose success output is
@@ -136,9 +116,9 @@ func (s *MCPServer) runMessageTool(ctx context.Context, req *mcp.CallToolRequest
 		return fail, nil, nil
 	}
 	if result.Message != "" {
-		return toolText(appendSiteNote(result.Message, result)), nil, nil
+		return toolText(appendLearning(result.Message, result)), nil, nil
 	}
-	return toolText(appendSiteNote(okFallback, result)), nil, nil
+	return toolText(appendLearning(okFallback, result)), nil, nil
 }
 
 // channelSender is the core.TextSender half of the in-process
@@ -252,13 +232,16 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 			"elements (links, buttons, text boxes, checkboxes, combos) and " +
 			"headings, with stable @eN refs you can pass to other tools as " +
 			"selectors (e.g. \"@e12\"). Use this to see what you can ACT ON. " +
-			"Start with default auto. Verified page matches return context and recall IDs without a tree. Otherwise auto returns interactive. Force interactive for refs or unrelated tasks; pass filter=\"full\" for the " +
+			"The default filter is interactive; pass filter=\"full\" for the " +
 			"complete pseudo-tree including text runs, images and structural " +
 			"containers. To READ page content (article body, email subjects, " +
 			"feed items), use get_text instead — it returns plain text and is " +
 			"the right tool for reading. When output is truncated, text runs " +
 			"may be replaced by placeholders (full filter) or dropped " +
 			"(interactive filter); narrow with selector or raise max_chars. " +
+			"A snapshot returns what the page says and nothing else: no site " +
+			"knowledge rides on it, and the learned read strategies for this " +
+			"host are pulled with memory_show. " +
 			tabIDGuidance,
 		InputSchema: toolInputSchemas["snapshot"],
 	}, s.executeSnapshot)
@@ -289,22 +272,24 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 	// moment to say when is the description.
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "memory_list",
-		Description: "List every host Browser Bridge has a learned site card for. Read-only, and it does not touch the browser. Call memory_show with a host from this list to see what was learned.",
+		Description: "List every host Browser Bridge has learned read strategies for. Read-only, and it does not touch the browser. Call memory_show with a host from this list to pull the strategies.",
 		InputSchema: toolInputSchemas["memory_list"],
 	}, s.executeMemoryList)
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name: "memory_show",
-		Description: "Show what Browser Bridge has learned about one host: the site card (which selectors " +
-			"failed there, which call sequences worked, and the landmark map resolved against the last " +
-			"page recorded) followed by any human-written site guide for that host. " +
-			"Call this when you land on a host, and always before writing or rehearsing a routine for it — " +
-			"at coding time nothing has been injected yet, because injection only happens on a landing. " +
-			"The refs it prints were resolved offline against a recorded page, NOT the page in the browser " +
-			"now, so treat them as a place to start looking rather than something to click. " +
-			"\"no card for <host>\" is a normal answer, not a failure — carry on without one. " +
-			"Pass raw=true for the structured card instead of the rendering. " +
-			"Read-only: cards are machine-owned and guides are written at a human's request, so neither is " +
-			"editable from here.",
+		Description: "Pull the read strategies Browser Bridge has learned for one host. Pass the url you observed — " +
+			"the url a snapshot reports — to get the strategies scoped to that page view, each with its " +
+			"purpose, its status, the structural conditions it requires, the last time it was adopted and " +
+			"the recall_id that executes it. Pass no url to get every strategy for the host, labelled as " +
+			"matched to no page. " +
+			"The conditions are UNVERIFIED: a pull reads the store and checks nothing against a page, so a " +
+			"strategy is a hypothesis until it matches. Execute one by its recall_id or by its stored " +
+			"structural selector; either way the read is checked against the page before it reads anything. " +
+			"Any human-written site guide for the host follows the strategies. " +
+			"\"no strategies for <host>\" is a normal answer, not a failure — carry on without one. " +
+			"Pass raw=true for the structured pull instead of the rendering. " +
+			"Read-only: strategies are machine-owned and guides are written at a human's request, so neither " +
+			"is editable from here.",
 		InputSchema: toolInputSchemas["memory_show"],
 	}, s.executeMemoryShow)
 	mcp.AddTool(mcpServer, &mcp.Tool{
@@ -318,7 +303,7 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 			"and follow its hint — a purpose error can be retried with the same operation_id.",
 		InputSchema: toolInputSchemas["memory_feedback"],
 	}, s.executeFeedback)
-	mcp.AddTool(mcpServer, &mcp.Tool{Name: "memory_search", Description: "Search knowledge by host and optional query. Supply tab_id after observing a page to receive executable recommendations.", InputSchema: toolInputSchemas["memory_search"]}, s.executeSearch)
+	mcp.AddTool(mcpServer, &mcp.Tool{Name: "memory_search", Description: "Search the read strategies learned for one host. Takes the same key as memory_show — the host and the url you observed — plus an optional query. Returns the matching strategies with their recall_ids.", InputSchema: toolInputSchemas["memory_search"]}, s.executeSearch)
 	// The batch tool runs several commands in one round trip. It is the one
 	// tool here that is about the shape of a task rather than about the
 	// browser: it exists to cut the number of agent turns, and its

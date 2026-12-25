@@ -100,15 +100,15 @@ func (s *MCPServer) executeGettext(ctx context.Context, req *mcp.CallToolRequest
 		text = *data.Text
 	}
 	if jsTrimSpace(text) == "" {
-		return toolText(appendSiteNote(selectorMatchedButEmptyMessage(args.Selector), result)), nil, nil
+		return toolText(appendLearning(selectorMatchedButEmptyMessage(args.Selector), result)), nil, nil
 	}
 	if n := core.UTF16Length(text); n > maxReadResultChars {
-		return toolError("get_text", appendSiteNote(fmt.Sprintf("get_text matched %d chars — almost certainly "+
+		return toolError("get_text", appendLearning(fmt.Sprintf("get_text matched %d chars — almost certainly "+
 			"whole-page text (nav, ads, sidebars included), not the "+
 			"content you want. Take a snapshot to find the content "+
 			"container, then narrow with a selector.", n), result)), nil, nil
 	}
-	return toolText(appendSiteNote(text, result)), nil, nil
+	return toolText(appendLearning(text, result)), nil, nil
 }
 
 // executeGethtml is executeGethtml in src/mcp/tools/get-html.ts. Where the TS
@@ -128,12 +128,12 @@ func (s *MCPServer) executeGethtml(ctx context.Context, req *mcp.CallToolRequest
 	var data gethtmlResult
 	_ = json.Unmarshal(result.Data, &data)
 	if n := core.UTF16Length(data.HTML); n > maxReadResultChars {
-		return toolError("get_html", appendSiteNote(fmt.Sprintf("get_html matched %d chars — almost certainly "+
+		return toolError("get_html", appendLearning(fmt.Sprintf("get_html matched %d chars — almost certainly "+
 			"whole-page chrome (nav, ads, sidebars), not the content you "+
 			"want. Take a snapshot to find the content container, then "+
 			"narrow with a selector.", n), result)), nil, nil
 	}
-	return toolText(appendSiteNote(data.HTML, result)), nil, nil
+	return toolText(appendLearning(data.HTML, result)), nil, nil
 }
 
 type snapshotArgs struct {
@@ -148,7 +148,7 @@ type snapshotArgs struct {
 
 // executeSnapshot is executeSnapshot in src/mcp/tools/snapshot.ts.
 func (s *MCPServer) executeSnapshot(ctx context.Context, req *mcp.CallToolRequest, args snapshotArgs) (*mcp.CallToolResult, any, error) {
-	filter := "auto"
+	filter := "interactive"
 	if args.Filter != nil {
 		filter = *args.Filter
 	}
@@ -173,21 +173,19 @@ func (s *MCPServer) executeSnapshot(ctx context.Context, req *mcp.CallToolReques
 	}
 	var data snapshotResult
 	_ = json.Unmarshal(result.Data, &data)
-	if data.Mode == "context" {
-		return toolText(fmt.Sprintf("mode: context\ndocument_id: %s\nPage: %s | %s\nUse a relevant recall_id or request filter=interactive for refs.\n%s", data.DocumentID, data.Title, data.URL, learningText(result.Learning))), nil, nil
-	}
 	truncated := ""
 	if data.Truncated {
 		truncated = " | truncated"
 	}
 	stats := fmt.Sprintf("[%d/%d nodes | tier=%d%s]", data.NodesEmitted, data.NodesTotal, data.Tier, truncated)
-	// The snapshot is the second injection point (ADR-0019): the card's
-	// predicates are checked against exactly this page, on a call that was
-	// going to happen anyway.
+	// A snapshot returns observation and nothing else (ADR-0064): the
+	// tree, the refs and the document id. Nothing about the site is attached
+	// to it, because a stored claim about a site is not an observation of the
+	// page and an agent reading both would not be able to tell them apart.
 	if data.DocumentID != "" {
 		data.Snapshot = "document_id: " + data.DocumentID + "\n" + data.Snapshot
 	}
-	return toolText(appendSiteNote(data.Snapshot+"\n\n"+stats, result)), nil, nil
+	return toolText(appendLearning(data.Snapshot+"\n\n"+stats, result)), nil, nil
 }
 
 type screenshotArgs struct {

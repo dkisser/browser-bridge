@@ -5,10 +5,8 @@ package memory
 import (
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -26,10 +24,21 @@ import (
 const leaseDuration = 15 * time.Minute
 const maxStrategies = 64
 
+// pageScope is where a read happened, or where a strategy is allowed to
+// apply.
+//
+// The fields that decide applicability are host, page and landmarks: the host
+// names the site, page is the digest of the Page View (host plus path, query
+// and fragment dropped — ADR-0064), and landmarks are the structural presence
+// mask the strategy was learned under. document and view are the extension's
+// per-document and per-URL identities; they are what the *observation* side
+// carries and what a pull-issued recall cannot know, so they are deliberately
+// not part of the applicability test.
 type pageScope struct {
-	host, page, document, view, landmarks string
-	tab                                   int
+	host, page, path, document, view, landmarks string
+	tab                                         int
 }
+
 type readEvidence struct {
 	scope                   pageScope
 	strategy                ReadStrategy
@@ -41,14 +50,22 @@ type readEvidence struct {
 	status                  KnowledgeStatus
 	result                  *feedbackResult
 	expires                 int64
+	// recallScope is the scope a recalled strategy was issued for, set even
+	// when the observation did not fall inside it. It is what lets the
+	// failure say "the strategy does not apply here" instead of "unknown
+	// recall" (ADR-0064).
+	recallScope pageScope
+	hasRecall   bool
 }
+
 type livePage struct {
-	scope         pageScope
-	expires       int64
-	size          int
-	failed, shown bool
-	prompted      map[ReadStrategy]bool
+	scope    pageScope
+	expires  int64
+	size     int
+	failed   bool
+	prompted map[ReadStrategy]bool
 }
+
 type liveKnowledge struct {
 	mu                  sync.Mutex
 	operations, recalls map[string]*readEvidence
@@ -78,6 +95,7 @@ func (l *liveKnowledge) begin() {
 		}
 	}
 }
+
 func issue(pool map[string]*readEvidence, prefix string, e readEvidence) string {
 	if len(pool) >= 2048 {
 		var oldest string
@@ -95,14 +113,31 @@ func issue(pool map[string]*readEvidence, prefix string, e readEvidence) string 
 }
 
 func fingerprint(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+
+// scopeOf is the observation's scope. The Page View is the host plus the path
+// with the query and the fragment dropped (ADR-0064): the full-URL digest
+// stops being identity, because a changed query string only ever cost recall
+// and a fragment was never distinguishable from another fragment anyway.
 func scopeOf(tab int, o core.Observation) pageScope {
-	u, err := url.Parse(o.URL)
-	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || o.Document == "" || o.View == "" || tab <= 0 {
+	if o.Document == "" || o.View == "" || tab <= 0 {
 		return pageScope{}
 	}
-	// Match conservatively across visits, including hash routes. Never persist
-	// the URL or use the host alone to authorize a scoped read.
-	return pageScope{Host(o.URL), fingerprint(o.URL), o.Document, o.View, o.Landmarks, tab}
+	h, path, ok := ViewKey(o.URL)
+	if !ok {
+		return pageScope{}
+	}
+	return pageScope{host: h, page: ViewDigest(h, path), path: path, document: o.Document, view: o.View, landmarks: o.Landmarks, tab: tab}
+}
+
+// scopeMatches reports whether an observation falls inside the scope a recall
+// was issued for: the same host, the same Page View and the same structural
+// landmarks.
+//
+// The document and view ids are not part of the test, and that is the whole
+// point of ADR-0064's "entry is no longer snapshot-first": a recall now comes
+// from a pull of the store, which has never seen this tab's document.
+func scopeMatches(rec, obs pageScope) bool {
+	return rec.host != "" && rec.host == obs.host && rec.page == obs.page && rec.landmarks == obs.landmarks
 }
 
 // ariaRoles is the vocabulary a role attribute value may take: every concrete
@@ -372,8 +407,9 @@ var (
 	hostCandidate = regexp.MustCompile(`(?i)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+`)
 	ipv4Candidate = regexp.MustCompile(`[0-9]{1,3}(\.[0-9]{1,3}){3}`)
 	// Ordinary sentence punctuation in English and Chinese. Deliberately
-	// excludes @ (accounts), # (IDs / CSS IDs), = < > [ ] ` \ { } | (markup,
-	// selectors, templates) and control characters such as newlines.
+	// excludes @ (accounts), # (IDs and CSS ids), = < > [ ] backtick, backslash,
+	// braces, pipe (markup, selectors, templates) and control characters such
+	// as newlines.
 	purposePunctuation = map[rune]bool{
 		'_': true, '-': true, '.': true, ',': true, '\'': true, '’': true,
 		'"': true, '“': true, '”': true, '‘': true, '?': true, '!': true,
@@ -648,8 +684,6 @@ func purposeIssue(purpose string) string {
 	return ""
 }
 
-func validPurpose(purpose string) bool { return purposeIssue(purpose) == "" }
-
 // noteSkipped records that a stored strategy no longer passes the admission
 // rules.
 //
@@ -760,6 +794,9 @@ func classifyRead(cmd core.CommandPayload, obs core.Observation, e readEvidence)
 		if e.knowledge != "" {
 			return core.EligibilityRecallOnly, "recall"
 		}
+		if e.hasRecall {
+			return core.EligibilityNone, "recall_scope_mismatch"
+		}
 		return core.EligibilityNone, "unknown_recall"
 	}
 	if !e.ok {
@@ -767,6 +804,13 @@ func classifyRead(cmd core.CommandPayload, obs core.Observation, e readEvidence)
 	}
 	if e.scope.host == "" || e.scope.document == "" || e.scope.view == "" {
 		return core.EligibilityNone, "unsupported_scope"
+	}
+	// The landmarks are a necessary condition now, not a supporting one
+	// (ADR-0064). A strategy without them could never be applied: the
+	// execution check compares the stored mask against the page's own, and
+	// an empty mask never matches a page that has one.
+	if e.scope.landmarks == "" {
+		return core.EligibilityNone, "landmarks_required"
 	}
 	if cmd.Params["expected"] != nil {
 		return core.EligibilityNone, "expected_guard"
@@ -793,18 +837,6 @@ func (m *Manager) FinishRead(cmd core.CommandPayload, obs core.Observation, p co
 	l.begin()
 	defer l.mu.Unlock()
 	page := scopeOf(cmd.TabID, obs)
-	var contextTips []core.Recommendation
-	// Do not allocate an operation or consume the first recommendation
-	// on a miss. The interactive continuation finishes the same read.
-	if obs.Probe {
-		if page.host == "" || page.view == "" || page.landmarks == "" {
-			return nil
-		}
-		contextTips = m.recommend(page.host, &livePage{scope: page}, "", verifiedContext)
-		if len(contextTips) == 0 {
-			return nil
-		}
-	}
 	strategy, strategyIssue := readStrategy(cmd)
 	e := readEvidence{scope: page, strategy: strategy, strategyIssue: strategyIssue, ok: p.Status == "ok" && p.Error == ""}
 	// A not-found error is still an attempt. The wording is classified the
@@ -815,18 +847,21 @@ func (m *Manager) FinishRead(cmd core.CommandPayload, obs core.Observation, p co
 	e.attempted = e.ok || errCode(p.Error) == "no_element" || errCode(p.Message) == "no_element"
 	id, _ := cmd.Params["recallId"].(string)
 	if rec := l.recalls[id]; rec != nil {
-		if !e.ok {
-			e.scope = rec.scope
-		}
-		if e.scope == rec.scope && (!e.ok || obs.Matched) {
+		e.hasRecall = true
+		e.recallScope = rec.scope
+		// A recall is only adopted inside the scope it was issued for. A
+		// pull-issued recall names a Page View and a landmark mask, never a
+		// document, so the test is the one scopeMatches defines.
+		if !e.ok || scopeMatches(rec.scope, page) {
 			e.knowledge = rec.knowledge
 			e.version = rec.version
+			e.status = rec.status
 			if e.attempted {
 				outcome := OutcomeError
 				if e.ok {
 					outcome = OutcomeOK
 				}
-				m.recordKnowledge(KindAdoption, e.scope, e.knowledge, outcome)
+				m.recordKnowledge(KindAdoption, page, e.knowledge, outcome)
 			}
 		}
 	}
@@ -842,7 +877,11 @@ func (m *Manager) FinishRead(cmd core.CommandPayload, obs core.Observation, p co
 	}
 	prev := l.pages[cmd.TabID]
 	if !e.ok {
-		if strings.Contains(p.Error+p.Message, "Stale recall view") || strings.Contains(p.Error+p.Message, "stale documentId") {
+		// A stale document means the page moved under the read, so the
+		// tab's last observation is worthless. The "stale recall view"
+		// half that used to sit here went with the recall-view
+		// parameters (ADR-0064): nothing produces that error any more.
+		if strings.Contains(p.Error+p.Message, "stale documentId") {
 			delete(l.pages, cmd.TabID)
 			return info
 		}
@@ -882,107 +921,412 @@ func (m *Manager) FinishRead(cmd core.CommandPayload, obs core.Observation, p co
 	}
 	prev.failed = false
 	prev.size = size
-	if len(contextTips) > 0 {
-		info.Recommendations = contextTips
-		prev.shown = true
-	} else if (!prev.shown || obs.Fallback) && cmd.Command == "snapshot" {
-		info.Recommendations = m.recommend(page.host, prev, "", automaticTips)
-		prev.shown = true
-	}
 	return info
 }
 
-// At landing the current content script has not attested a document yet.
-func (m *Manager) LandingAdvice(host string, tab int, rawURL string) []core.Recommendation {
+// LandingPointer is the memory pointer a landing carries.
+//
+// It is one fixed shape (ADR-0064): this host has learned read strategies,
+// and here is how to pull them. It never carries the strategies themselves —
+// the knowledge is pulled, and a landing that handed it over would be handing
+// a claim about the site over inside an observation (ADR-0064's first rule).
+//
+// The strategies are counted rather than listed, because a count is the only
+// part of the answer that cannot be wrong in a way that matters: the agent
+// still has to pull to learn what they are.
+func (m *Manager) LandingPointer(command, host string, tabID int) *core.MemoryPointer {
+	l := &m.live
+	l.begin()
+	// A landing invalidates the tab's last observation: the page behind the
+	// strategies is a different one now.
+	delete(l.pages, tabID)
+	l.mu.Unlock()
+	if host == "" || !core.IsLandingCommand(command) {
+		return nil
+	}
+	// The store read is deliberately off the lock. l.mu serialises every read
+	// on the command path — FinishRead, ResolveRead and MemoryRequest all
+	// hold it — and a landing happens on every navigate, so a JSON parse
+	// taken under the lock would stall every read on the browser's path.
+	card, ok := m.store.Get(host)
+	if !ok || card == nil {
+		return nil
+	}
+	m.noteUnadmissible(card)
+	n := StrategyCount(card)
+	if n == 0 {
+		return nil
+	}
+	return &core.MemoryPointer{
+		Host:       host,
+		Strategies: n,
+		Pull:       fmt.Sprintf("memory_show(host=%q)", host),
+		Guide:      GuideExists(m.dataDir, host),
+	}
+}
+
+// PullResult is what a pull answers: the host's read strategies for one Page
+// View, each with its purpose, status, structural conditions, last-adopted
+// time and command.
+type PullResult struct {
+	Host string `json:"host"`
+	// View is the path the supplied URL named. Empty when the pull named no
+	// page, in which case every strategy for the host is returned and
+	// Matched is false.
+	View string `json:"view,omitempty"`
+	// Matched says whether the pull named a page at all. A pull without a
+	// URL returns every strategy for the host, labelled as matched to no
+	// page (ADR-0026's offline labelling, applied to strategies).
+	Matched    bool         `json:"matched"`
+	Strategies []StrategyAt `json:"strategies"`
+	Note       string       `json:"note,omitempty"`
+}
+
+// StrategyAt is one read strategy as a pull shows it.
+type StrategyAt struct {
+	// RecallID executes this strategy. Empty for a store-only pull: the CLI
+	// reads the store in its own process and cannot mint a lease the daemon
+	// would accept, so it shows the stored structural selector instead
+	// (ADR-0064's "or by its stored structural selector").
+	RecallID string `json:"recallId,omitempty"`
+	Command  string `json:"command"`
+	Purpose  string `json:"purpose"`
+	Status   string `json:"status"`
+	Selector string `json:"selector"`
+	Filter   string `json:"filter,omitempty"`
+	MaxChars int    `json:"max_chars,omitempty"`
+	// View is the path this strategy is scoped to, empty when the pull named
+	// no page.
+	View string `json:"view,omitempty"`
+	// Landmarks is the structural presence mask the strategy was learned
+	// under: a shape, never content.
+	Landmarks string `json:"landmarks,omitempty"`
+	// ConditionsVerified is always false. A pull checks nothing against a
+	// page — it reads the store — so the conditions it lists are the ones
+	// the strategy requires, not ones that have been confirmed.
+	ConditionsVerified bool `json:"conditionsVerified"`
+	// LastAdoptedAtMs is when the strategy was last recalled and adopted.
+	LastAdoptedAtMs int64 `json:"lastAdoptedAt,omitempty"`
+}
+
+// pullView reduces the URL a caller supplied to the Page View it names.
+//
+// The host and the URL have to agree. A pull keyed on one host and pointed at
+// another host's page is a caller mistake, and answering it with the other
+// host's strategies would be a wrong answer that looks like an empty one.
+func pullView(host, rawURL string) (view, path string, hasPage bool, err error) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return "", "", false, nil
+	}
+	h, p, ok := ViewKey(rawURL)
+	if !ok {
+		return "", "", false, &core.MemoryError{
+			Code:    "invalid_url",
+			Message: "the url does not name an http page",
+			Hint:    "Pass the url a snapshot reported, including the scheme.",
+		}
+	}
+	if h != host {
+		return "", "", false, &core.MemoryError{
+			Code:    "host_mismatch",
+			Message: "the url names a different host than the one asked for",
+			Hint:    "Pull with the host the url belongs to.",
+		}
+	}
+	return ViewDigest(host, p), p, true, nil
+}
+
+// usableStrategy reports whether an entry is one the store can serve.
+//
+// One predicate, so the pull and the landing pointer cannot drift: a pointer
+// that counts strategies the pull would never return would announce
+// knowledge the agent cannot reach, and ADR-0064's rule is that a strategy
+// which is not applicable produces no signal at all.
+//
+// A strategy with no landmark condition is not usable. The landmarks are a
+// necessary condition now (ADR-0064), and the execution check compares the
+// stored mask against the page's own — an empty mask never matches a page
+// that has one, so such an entry could never be applied.
+//
+// The admission rules are ADR-0065's, the same ones a candidate has to pass:
+// a card learned under older rules can stop being admissible, and the reason
+// is reported rather than swallowed.
+//
+// A card from before the Page View identity is not usable either: its
+// strategies are scoped by a digest of the whole url, which matches no page
+// view, so no pull could ever return one of them as a recallable strategy.
+func usableStrategy(card *SiteCard, k KnowledgeEntry) bool {
+	if card == nil || card.Identity != ViewIdentity {
+		return false
+	}
+	if k.Status == KnowledgeRetired {
+		return false
+	}
+	return admissionReason(k) == "" && k.Applicability.Landmarks != ""
+}
+
+// admissionReason is why a stored strategy no longer passes the admission
+// rules, or "" when it does.
+//
+// The rules move, the cards do not, so a strategy learned under an older
+// version can stop being admissible (ADR-0065).
+func admissionReason(k KnowledgeEntry) string {
+	if reason := admitStrategy(k.Strategy); reason != "" {
+		return reason
+	}
+	if reason := purposeIssue(k.Purpose); reason != "" {
+		return "purpose_" + reason
+	}
+	return ""
+}
+
+// StrategyCount is how many of a host's strategies are usable. It is what the
+// landing's memory pointer counts.
+func StrategyCount(card *SiteCard) int {
+	if card == nil {
+		return 0
+	}
+	n := 0
+	for _, k := range card.Knowledge {
+		if usableStrategy(card, k) {
+			n++
+		}
+	}
+	return n
+}
+
+// PointerNote is the fixed-shape pointer line a landing carries when the host
+// has learned read strategies (ADR-0064).
+//
+// It is the CLI's rendering of the same pointer the MCP landing carries
+// structurally: one shape, saying the host has learned something and how to
+// pull it, and never carrying the strategies themselves.
+func PointerNote(host string, strategies int, pull string) string {
+	return fmt.Sprintf("[memory pointer] %s has %d learned read strategies — pull them with %s. The conditions they list are unverified until they match the page.",
+		host, strategies, pull)
+}
+
+// strategiesFor is the host's usable read strategies, narrowed to one Page
+// View when the pull named one.
+func strategiesFor(card *SiteCard, view string, hasPage bool) []KnowledgeEntry {
+	if card == nil {
+		return nil
+	}
+	var out []KnowledgeEntry
+	for _, k := range card.Knowledge {
+		if !usableStrategy(card, k) {
+			continue
+		}
+		if hasPage && k.Applicability.Page != view {
+			continue
+		}
+		out = append(out, k)
+	}
+	return out
+}
+
+func strategyAt(k KnowledgeEntry, path string, hasPage bool) StrategyAt {
+	at := StrategyAt{
+		Command:            k.Strategy.Command,
+		Purpose:            k.Purpose,
+		Status:             string(k.Status),
+		Selector:           k.Strategy.Params.Selector,
+		Filter:             k.Strategy.Params.Filter,
+		MaxChars:           k.Strategy.Params.MaxChars,
+		Landmarks:          k.Applicability.Landmarks,
+		ConditionsVerified: false,
+		LastAdoptedAtMs:    k.LastAdoptedAtMs,
+	}
+	if hasPage {
+		at.View = path
+	}
+	return at
+}
+
+// noteUnadmissible says, once per strategy, why a stored strategy is no
+// longer served.
+//
+// The rules move, the cards do not: a strategy learned under an older version
+// can stop being admissible, and a strategy that silently disappears leaves
+// "why did my strategy stop showing up" with no answer (ADR-0065).
+func (m *Manager) noteUnadmissible(card *SiteCard) {
+	if card == nil {
+		return
+	}
+	for _, k := range card.Knowledge {
+		if reason := admissionReason(k); reason != "" {
+			m.noteSkipped(card.Host, k, reason)
+		}
+	}
+}
+
+// Pull is the pull: the store's strategies for a host, and for one Page View
+// when the caller names a URL.
+//
+// It is the only way memory reaches an agent (ADR-0064). The recall ids it
+// mints are leases in this process, so they work for a read issued against
+// any tab: the entry point is no longer snapshot-first, and a strategy whose
+// scope is a Page View does not need an observation of that tab to be tried.
+func (m *Manager) Pull(host, rawURL string) (PullResult, error) {
+	return m.pull(host, rawURL, "")
+}
+
+// pull is the pull with an optional query filter.
+//
+// The store read is deliberately off the lock. l.mu serialises every read on
+// the command path — FinishRead, ResolveRead and MemoryRequest all hold it —
+// so a JSON parse taken under it would stall every read on the browser's
+// path. Only the recall-id minting needs the lock, and that is a map write.
+func (m *Manager) pull(host, rawURL, query string) (PullResult, error) {
+	host = Host(strings.TrimSpace(host))
+	if host == "" {
+		return PullResult{}, &core.MemoryError{
+			Code:    "host_required",
+			Message: "provide a host",
+			Hint:    "Pass the host the page belongs to, e.g. example.com.",
+		}
+	}
+	view, path, hasPage, err := pullView(host, rawURL)
+	if err != nil {
+		return PullResult{}, err
+	}
+	res := PullResult{Host: host, View: path, Matched: hasPage}
+	// Read, not Get: Get swallows the parse error, and a card that will not
+	// parse then answers "nothing has been learned here" — the exact
+	// confusion ADR-0039 records for memory_list, and the reason the CLI's
+	// store-only pull and this one must not disagree.
+	card, err := m.store.Read(host)
+	if err != nil {
+		return PullResult{}, err
+	}
+	if card == nil {
+		res.Note = "no strategies have been learned for this host yet"
+		return res, nil
+	}
+	m.noteUnadmissible(card)
+	entries := strategiesFor(card, view, hasPage)
+	// The query narrows the pull before anything is recorded. Filtering
+	// afterwards would record a strategy the pull then discarded, and
+	// "a strategy was handed to the agent" would be true of an entry the
+	// agent never saw (ADR-0064).
+	q := strings.TrimSpace(query)
+	if q != "" {
+		kept := make([]KnowledgeEntry, 0, len(entries))
+		for _, k := range entries {
+			if strategyMatchesQuery(k, q) {
+				kept = append(kept, k)
+			}
+		}
+		entries = kept
+	}
 	l := &m.live
 	l.begin()
 	defer l.mu.Unlock()
-	delete(l.pages, tab)
+	for _, k := range entries {
+		at := strategyAt(k, path, hasPage)
+		// Every strategy the pull hands over is recorded, whether or not
+		// the pull named a page: "a strategy was handed to the agent" is
+		// true either way, and it is the one number in the trace that
+		// tells a run that pulled from one that did not (ADR-0064).
+		//
+		// The recall id is minted only for a page-scoped pull: a recall
+		// is checked against a page, and without one there is nothing to
+		// check against. The entry by the stored structural selector has
+		// no recall id either, which is why the trace cannot count an
+		// execution by recall id alone.
+		scope := pageScope{host: host}
+		if hasPage {
+			scope = pageScope{host: host, page: view, path: path, landmarks: k.Applicability.Landmarks}
+			at.RecallID = issue(l.recalls, "r_", readEvidence{
+				scope:     scope,
+				strategy:  k.Strategy,
+				knowledge: k.ID,
+				version:   k.Version,
+				status:    k.Status,
+			})
+		}
+		m.recordKnowledge(KindRecommendation, scope, k.ID, "")
+		res.Strategies = append(res.Strategies, at)
+	}
+	if q != "" && len(res.Strategies) == 0 {
+		res.Note = "no strategy matches that query"
+		return res, nil
+	}
+	if len(res.Strategies) == 0 {
+		if hasPage {
+			res.Note = "no strategy is scoped to this page; observe the page and read it directly"
+		} else {
+			res.Note = "no strategies have been learned for this host yet"
+		}
+	}
+	return res, nil
+}
+
+// PullStore is the store-only half of a pull.
+//
+// The CLI reads the store in its own process and has to work with the service
+// stopped (ADR-0039, ADR-0026), so it cannot mint a lease the daemon would
+// accept. It shows the stored structural selector instead, which is the other
+// half of ADR-0064's entry rule: a read whose strategy is already verified
+// may be issued by Recall ID or by its stored structural selector.
+func PullStore(store *Store, host, rawURL string) (PullResult, error) {
+	host = Host(strings.TrimSpace(host))
 	if host == "" {
-		return nil
-	}
-	if rawURL != "" {
-		return m.recommend(host, &livePage{scope: pageScope{page: fingerprint(rawURL)}}, "", automaticTips)
-	}
-	return m.recommend(host, nil, "", automaticTips)
-}
-
-type recommendationMode int
-
-const (
-	automaticTips recommendationMode = iota
-	verifiedContext
-	manualSearch
-)
-
-func (m *Manager) recommend(host string, p *livePage, q string, mode recommendationMode) []core.Recommendation {
-	manual := mode == manualSearch
-	card, ok := m.store.Get(host)
-	if !ok {
-		return nil
-	}
-	var result []core.Recommendation
-	budget := 1200
-	for _, status := range []KnowledgeStatus{KnowledgeVerified, KnowledgeCandidate, KnowledgeSuspect} {
-		if mode == verifiedContext && status != KnowledgeVerified {
-			break
-		}
-		for _, k := range card.Knowledge {
-			if k.Status != status || status == KnowledgeSuspect && !manual {
-				continue
-			}
-			// A card learned under older rules can stop being admissible:
-			// the rules moved, the card did not. Say so instead of letting
-			// the recommendation disappear without a trace (ADR-0065).
-			if reason := admitStrategy(k.Strategy); reason != "" {
-				m.noteSkipped(card.Host, k, reason)
-				continue
-			}
-			if reason := purposeIssue(k.Purpose); reason != "" {
-				m.noteSkipped(card.Host, k, "purpose_"+reason)
-				continue
-			}
-			if !strings.Contains(strings.ToLower(k.Purpose+" "+k.Strategy.Params.Selector), strings.ToLower(q)) {
-				continue
-			}
-			if p != nil && (k.Applicability.Page != p.scope.page || p.scope.view != "" && p.scope.landmarks != k.Applicability.Landmarks) {
-				continue
-			}
-			tip := core.Recommendation{Command: k.Strategy.Command, Purpose: k.Purpose, Status: string(k.Status), Selector: k.Strategy.Params.Selector}
-			if p != nil && p.scope.view != "" {
-				tip.ID = issue(m.live.recalls, "r_", readEvidence{scope: p.scope, strategy: k.Strategy, knowledge: k.ID, version: k.Version, status: k.Status})
-			}
-			raw, _ := json.Marshal(tip)
-			if !manual {
-				budget -= utf8.RuneCount(raw)
-				if budget < 0 {
-					return result
-				}
-			}
-			if tip.ID != "" {
-				m.recordKnowledge(KindRecommendation, p.scope, k.ID, "")
-			}
-			result = append(result, tip)
-			if !manual && len(result) == 3 {
-				return result
-			}
+		return PullResult{}, &core.MemoryError{
+			Code:    "host_required",
+			Message: "provide a host",
+			Hint:    "Pass the host the page belongs to, e.g. example.com.",
 		}
 	}
-	return result
+	view, path, hasPage, err := pullView(host, rawURL)
+	if err != nil {
+		return PullResult{}, err
+	}
+	res := PullResult{Host: host, View: path, Matched: hasPage}
+	card, err := store.Read(host)
+	if err != nil {
+		return res, err
+	}
+	for _, k := range strategiesFor(card, view, hasPage) {
+		res.Strategies = append(res.Strategies, strategyAt(k, path, hasPage))
+	}
+	if len(res.Strategies) == 0 {
+		if hasPage {
+			res.Note = "no strategy is scoped to this page; observe the page and read it directly"
+		} else {
+			res.Note = "no strategies have been learned for this host yet"
+		}
+	}
+	return res, nil
 }
 
+// ResolveRead binds a recalled strategy to the call that will execute it.
+//
+// The recall no longer needs an observation of the tab first (ADR-0064's
+// "entry is no longer snapshot-first"): it names a Page View and a landmark
+// mask, and the extension checks those against the page in hand before it
+// reads anything (ADR-0055). What it still refuses is a caller overriding
+// the target, and a strategy that has been retired or superseded since the
+// pull.
 func (m *Manager) ResolveRead(cmd *core.CommandPayload) error {
 	l := &m.live
 	l.begin()
 	defer l.mu.Unlock()
 	id, _ := cmd.Params["recallId"].(string)
 	rec := l.recalls[id]
-	page := l.pages[cmd.TabID]
-	if rec == nil || page == nil || page.scope != rec.scope || rec.strategy.Command != cmd.Command {
+	if rec == nil {
 		return &core.MemoryError{
 			Code:    "unknown_recall",
 			Message: "unknown or stale recall",
-			Hint:    "Observe the target tab again with snapshot to get fresh recommendations.",
+			Hint:    "Pull the host's strategies again to get a fresh recall id.",
+		}
+	}
+	if rec.strategy.Command != cmd.Command {
+		return &core.MemoryError{
+			Code:    "recall_command_mismatch",
+			Message: "this recall belongs to a different command",
+			Hint:    "Run the command the pull listed for this strategy.",
 		}
 	}
 	for _, key := range []string{"selector", "filter", "expected"} {
@@ -994,17 +1338,14 @@ func (m *Manager) ResolveRead(cmd *core.CommandPayload) error {
 			}
 		}
 	}
-	if doc := cmd.Params["documentId"]; doc != nil && doc != rec.scope.document {
-		return &core.MemoryError{
-			Code:    "recall_document_mismatch",
-			Message: "recall document mismatch",
-			Hint:    "Observe the tab again before recalling.",
-		}
-	}
 	c, ok := m.store.Get(rec.scope.host)
 	if ok {
 		for _, k := range c.Knowledge {
-			if k.ID != rec.knowledge || k.Version != rec.version || k.Strategy != rec.strategy || k.Applicability.Page != rec.scope.page || k.Status == KnowledgeRetired || (k.Status == KnowledgeSuspect && rec.status != KnowledgeSuspect) {
+			// A strategy that has become suspect is still served: the pull
+			// is the only way in, and it hands out a lease for a suspect
+			// strategy too. Refusing an older lease but accepting a newer
+			// one for the same strategy would be arbitrary (ADR-0064).
+			if k.ID != rec.knowledge || k.Version != rec.version || k.Strategy != rec.strategy || k.Applicability.Page != rec.scope.page || k.Status == KnowledgeRetired {
 				continue
 			}
 			// The knowledge is still there. If it no longer passes the
@@ -1029,9 +1370,6 @@ func (m *Manager) ResolveRead(cmd *core.CommandPayload) error {
 				}
 			}
 			p := k.Strategy.Params
-			cmd.Params["documentId"] = rec.scope.document
-			cmd.Params["_view"] = rec.scope.view
-			cmd.Params["_landmarks"] = rec.scope.landmarks
 			cmd.Params["selector"] = p.Selector
 			if p.Filter != "" {
 				cmd.Params["filter"] = p.Filter
@@ -1039,13 +1377,21 @@ func (m *Manager) ResolveRead(cmd *core.CommandPayload) error {
 			if _, set := cmd.Params["max_chars"]; !set && p.MaxChars > 0 {
 				cmd.Params["max_chars"] = p.MaxChars
 			}
+			// The applicability conditions travel with the call, and the
+			// extension checks them before it reads anything: same host,
+			// same path, same landmarks. Nothing here widens the read — the
+			// selector is always present, so a scoped read stays scoped.
+			cmd.Params["_recall"] = true
+			cmd.Params["_landmarks"] = rec.scope.landmarks
+			cmd.Params["_scope_host"] = rec.scope.host
+			cmd.Params["_scope_path"] = rec.scope.path
 			return nil
 		}
 	}
 	return &core.MemoryError{
 		Code:    "knowledge_superseded",
 		Message: "knowledge deleted or superseded",
-		Hint:    "Observe the tab again to get the current recommendation.",
+		Hint:    "Pull the host's strategies again.",
 	}
 }
 
@@ -1056,22 +1402,18 @@ type feedbackResult struct {
 }
 
 func (m *Manager) MemoryRequest(cmd core.CommandPayload) (any, error) {
+	// The search is a pull, and a pull reads the store — so it runs before
+	// the lock is taken, for the same reason the landing pointer's store read
+	// does.
+	if cmd.Command == "memory:search" {
+		host, _ := cmd.Params["host"].(string)
+		url, _ := cmd.Params["url"].(string)
+		query, _ := cmd.Params["query"].(string)
+		return m.pull(host, url, query)
+	}
 	l := &m.live
 	l.begin()
 	defer l.mu.Unlock()
-	if cmd.Command == "memory:search" {
-		host, _ := cmd.Params["host"].(string)
-		query, _ := cmd.Params["query"].(string)
-		host = Host(strings.TrimSpace(host))
-		if host == "" {
-			return nil, errors.New("provide a host")
-		}
-		page := l.pages[cmd.TabID]
-		if page != nil && page.scope.host != host {
-			page = nil
-		}
-		return core.LearningInfo{Recommendations: m.recommend(host, page, query, manualSearch)}, nil
-	}
 	id, _ := cmd.Params["operationId"].(string)
 	e := l.operations[id]
 	if e == nil {
@@ -1123,6 +1465,17 @@ func (m *Manager) MemoryRequest(cmd core.CommandPayload) (any, error) {
 		}
 	}
 	return m.applyFeedback(e, outcome, purpose)
+}
+
+// strategyMatchesQuery is the predicate a pull's query filters on: the
+// strategy's purpose or its selector mentions it.
+//
+// It is stated on the stored entry rather than on the rendered strategy so
+// the pull can decide what it hands over *before* it records anything. A
+// filter that ran afterwards would record entries the pull then dropped.
+func strategyMatchesQuery(k KnowledgeEntry, query string) bool {
+	q := strings.ToLower(query)
+	return strings.Contains(strings.ToLower(k.Purpose+" "+k.Strategy.Params.Selector), q)
 }
 
 // notLearnableError explains why a read cannot become a reusable strategy.
@@ -1183,6 +1536,10 @@ func notLearnableError(reason string) *core.MemoryError {
 	case "expected_guard":
 		msg = "reads guarded by expected target semantics cannot be saved as reusable strategies"
 		hint = "Read the same target without an expected guard, then submit success with that operationId."
+	case "recall_scope_mismatch":
+		msg = "this recalled strategy does not apply to the page it was executed on"
+	case "landmarks_required":
+		msg = "this read observed no page structure, so there is nothing to scope a strategy to"
 	case "unknown_recall":
 		msg = "this recall is unknown or expired"
 		hint = "Observe the target tab again with snapshot to get fresh recommendations."
@@ -1274,20 +1631,28 @@ func (m *Manager) applyFeedback(e *readEvidence, outcome, purpose string) (any, 
 			problem = &core.MemoryError{
 				Code:    "knowledge_superseded",
 				Message: "knowledge deleted or superseded",
-				Hint:    "Observe the tab again to get the current recommendation.",
+				Hint:    "Pull the host's strategies again.",
 			}
 			return false
 		}
+		// The cap evicts rather than refuses (ADR-0064). A host that reaches
+		// its cap loses the least recently adopted strategy, and the new
+		// candidate is admitted. Refusing the candidate instead would make a
+		// busy host permanently unlearnable, and the whole cap exists to
+		// bound what a pull can return.
 		if len(c.Knowledge) >= maxStrategies {
 			c.Knowledge = slices.DeleteFunc(c.Knowledge, func(k KnowledgeEntry) bool { return k.Status == KnowledgeRetired })
 		}
 		if len(c.Knowledge) >= maxStrategies {
-			problem = &core.MemoryError{
-				Code:    "knowledge_limit",
-				Message: "site knowledge limit reached",
-				Hint:    "Retire unused strategies or remove the host card before adding more.",
+			oldest := -1
+			for i := range c.Knowledge {
+				if oldest < 0 || c.Knowledge[i].LastAdoptedAtMs < c.Knowledge[oldest].LastAdoptedAtMs {
+					oldest = i
+				}
 			}
-			return false
+			if oldest >= 0 {
+				c.Knowledge = slices.Delete(c.Knowledge, oldest, oldest+1)
+			}
 		}
 		k := KnowledgeEntry{ID: "k_" + core.NewID(), Version: 1, Status: KnowledgeCandidate, Purpose: purpose, Strategy: e.strategy, Applicability: KnowledgeScope{Page: e.scope.page, Landmarks: e.scope.landmarks}}
 		c.Knowledge = append(c.Knowledge, k)
@@ -1323,6 +1688,11 @@ func (m *Manager) validate(k *KnowledgeEntry, e *readEvidence, outcome string) b
 		v.ConsecutiveFailures = 0
 		v.LastVerifiedAtMs = nowMs()
 		k.Status = KnowledgeVerified
+		// The minimal age ADR-0064 asks for: when this strategy was last
+		// recalled and adopted. It is what a pull shows and what the cap
+		// evicts by — and it is not a demotion, because silence never
+		// changes a status.
+		k.LastAdoptedAtMs = nowMs()
 	} else {
 		v.Failures++
 		v.ConsecutiveFailures++

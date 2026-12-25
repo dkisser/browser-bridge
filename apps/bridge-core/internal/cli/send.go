@@ -214,21 +214,44 @@ func dispatch(cmd *cobra.Command, g *globals, command string, params map[string]
 	if !g.json {
 		showLearning(cmd, g.learning)
 	}
-	printGuideHint(cmd, g, command, params, data)
+	printMemoryPointer(cmd, g, command, params, data)
 	return nil
 }
 
-// printGuideHint adds the guide's pointer after a landing command's own
-// output (ADR-0034). The CLI gets no in-band injection — the note is not on
-// the wire — so the landing itself announces the one curated file worth
-// reading, the same pointer the MCP landing carries. Human mode only:
-// --json output is a structured contract and a prose line would break it.
-func printGuideHint(cmd *cobra.Command, g *globals, command string, params map[string]any, data json.RawMessage) {
-	if g.json || (command != "navigate" && command != "tab:new") {
+// printMemoryPointer adds the memory pointer after a landing command's own
+// output (ADR-0064). One fixed shape: this host has learned read strategies,
+// and here is how to pull them. It never carries the strategies themselves —
+// the CLI counts what the store holds and names the pull, and the agent has
+// to pull to learn what they are.
+//
+// The CLI gets no in-band injection — the pointer is not on the wire — so the
+// landing itself announces it, the same pointer the MCP landing carries.
+// Human mode only: --json output is a structured contract and a prose line
+// would break it.
+func printMemoryPointer(cmd *cobra.Command, g *globals, command string, params map[string]any, data json.RawMessage) {
+	if g.json {
+		return
+	}
+	// Every landing carries the pointer, not just the two that navigate:
+	// goBack, goForward, refresh, tab:switch and wait:navigation all end
+	// the agent on a page, and a page is where a learned strategy might
+	// apply (ADR-0064).
+	if !core.IsLandingCommand(command) {
+		// A batch is not a landing itself, but it can land: the control
+		// plane attaches the pointer to the batch's answer, and the CLI's
+		// own line cannot be computed from a command that is not a
+		// landing. The pointer it attached is the one to print.
+		printAttachedPointer(cmd, g)
 		return
 	}
 	url := guideHintURL(params, data)
 	host := memory.HostFromURL(url)
+	if host == "" {
+		// A tab landing answers with the tab it landed on rather than
+		// with a url, so the host comes from the control plane's own
+		// answer for this payload.
+		host = memory.Host(core.LandingHost(core.ResponsePayload{Data: data}))
+	}
 	if host == "" {
 		return
 	}
@@ -236,8 +259,48 @@ func printGuideHint(cmd *cobra.Command, g *globals, command string, params map[s
 	if err != nil {
 		return
 	}
-	if note := memory.GuideNote(env.DataDir(), host); note != "" {
-		fmt.Fprintln(cmd.OutOrStdout(), note)
+	store, err := memory.OpenStore(env.DataDir())
+	if err != nil {
+		return
+	}
+	card, err := store.Read(host)
+	if err != nil || card == nil {
+		return
+	}
+	n := memory.StrategyCount(card)
+	if n == 0 {
+		return
+	}
+	// The pull the pointer names is the one the agent can run from here: the
+	// host, and the url the landing ended on when there is one.
+	pull := fmt.Sprintf("bridge memory show %s", host)
+	if url != "" {
+		pull = fmt.Sprintf("bridge memory show %s %s", host, url)
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), memory.PointerNote(host, n, pull))
+	if memory.GuideExists(env.DataDir(), host) {
+		fmt.Fprintf(cmd.OutOrStdout(), "memory: %s also has a human-written site guide; the pull returns it.\n", host)
+	}
+}
+
+// printAttachedPointer prints the memory pointer the control plane attached to
+// a result.
+//
+// It is the batch's path: a batch is not a landing command, so the CLI's own
+// pointer cannot be computed from it — but the batch can land, and the
+// control plane attaches the pointer to the answer it finishes. The pull
+// command is the CLI's, because this is a CLI reader.
+//
+// The pointer is printed once. A landing prints the CLI's own line and not
+// this one; a batch prints this one and has no line of its own.
+func printAttachedPointer(cmd *cobra.Command, g *globals) {
+	if g == nil || g.learning == nil || g.learning.Memory == nil {
+		return
+	}
+	p := g.learning.Memory
+	fmt.Fprintln(cmd.OutOrStdout(), memory.PointerNote(p.Host, p.Strategies, fmt.Sprintf("bridge memory show %s", p.Host)))
+	if p.Guide {
+		fmt.Fprintf(cmd.OutOrStdout(), "memory: %s also has a human-written site guide; the pull returns it.\n", p.Host)
 	}
 }
 
@@ -247,10 +310,27 @@ func printGuideHint(cmd *cobra.Command, g *globals, command string, params map[s
 func guideHintURL(params map[string]any, data json.RawMessage) string {
 	url, _ := params["url"].(string)
 	var result struct {
-		URL string `json:"url"`
+		URL   string `json:"url"`
+		URLs  []any  `json:"urls"`
+		Items []struct {
+			URL string `json:"url"`
+		} `json:"items"`
 	}
-	if err := json.Unmarshal(data, &result); err == nil && result.URL != "" {
-		url = result.URL
+	if err := json.Unmarshal(data, &result); err == nil {
+		if result.URL != "" {
+			url = result.URL
+		}
+		// A tab landing answers with the tab it landed on.
+		for _, it := range result.Items {
+			if it.URL != "" {
+				return it.URL
+			}
+		}
+		if len(result.URLs) > 0 {
+			if u, ok := result.URLs[0].(string); ok && u != "" {
+				return u
+			}
+		}
 	}
 	return url
 }
@@ -507,7 +587,7 @@ func newSnapshotCommand(g *globals) *cobra.Command {
 	var maxChars int
 	cmd := &cobra.Command{
 		Use:   "snapshot",
-		Short: "Take a compact snapshot of the page (default: verified recommendations or interactive tree; use --filter interactive for refs)",
+		Short: "Take a compact snapshot of the page (default: the interactive tree; use --filter full for the whole pseudo-tree)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			params := map[string]any{}
@@ -518,8 +598,8 @@ func newSnapshotCommand(g *globals) *cobra.Command {
 				params["selector"] = selector
 			}
 			if filter != "" {
-				if filter != "full" && filter != "interactive" && filter != "auto" {
-					return fail(cmd, g, "invalid_filter", "expected auto, interactive or full")
+				if filter != "full" && filter != "interactive" {
+					return fail(cmd, g, "invalid_filter", "expected interactive or full")
 				}
 				params["filter"] = filter
 			}
@@ -541,10 +621,6 @@ func newSnapshotCommand(g *globals) *cobra.Command {
 			if result.DocumentID != "" {
 				fmt.Fprintln(cmd.OutOrStdout(), "documentId:", result.DocumentID)
 			}
-			if result.Mode == "context" {
-				fmt.Fprintf(cmd.OutOrStdout(), "mode: context\nPage: %s | %s\nUse a relevant recall ID or request --filter interactive for refs.\n", result.Title, result.URL)
-				return nil
-			}
 			fmt.Fprintln(cmd.OutOrStdout(), result.Snapshot)
 			fmt.Fprintf(cmd.OutOrStdout(), "[nodes: %d/%d | tier: %d | truncated: %t]\n",
 				result.NodesEmitted, result.NodesTotal, result.Tier, result.Truncated)
@@ -553,7 +629,7 @@ func newSnapshotCommand(g *globals) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&recall, "recall-id", "", "Use a recommended snapshot strategy")
 	cmd.Flags().StringVar(&selector, "selector", "", "Limit snapshot to this selector (default: whole page)")
-	cmd.Flags().StringVar(&filter, "filter", "", "auto (default), interactive or full — full includes text runs, images and structural containers")
+	cmd.Flags().StringVar(&filter, "filter", "", "interactive (default) or full — full includes text runs, images and structural containers")
 	cmd.Flags().IntVar(&maxChars, "max-chars", 0, "Maximum snapshot size in characters (default: 8000 interactive, 3000 full)")
 	return cmd
 }

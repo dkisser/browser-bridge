@@ -4,7 +4,6 @@ package http
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -20,26 +19,23 @@ type feedbackArgs struct {
 }
 type searchArgs struct {
 	Host  string `json:"host"`
+	URL   string `json:"url,omitempty"`
 	Query string `json:"query,omitempty"`
-	TabID int    `json:"tab_id,omitempty"`
 }
 
 func (s *MCPServer) executeFeedback(ctx context.Context, req *mcp.CallToolRequest, a feedbackArgs) (*mcp.CallToolResult, any, error) {
 	return s.onlineMemory(ctx, req, "memory_feedback", commandSpec{name: "memory:feedback", params: map[string]any{"operationId": a.OperationID, "outcome": a.Outcome, "purpose": a.Purpose}})
 }
 func (s *MCPServer) executeSearch(ctx context.Context, req *mcp.CallToolRequest, a searchArgs) (*mcp.CallToolResult, any, error) {
-	return s.onlineMemory(ctx, req, "memory_search", commandSpec{name: "memory:search", tabID: a.TabID, params: map[string]any{"host": a.Host, "query": a.Query}})
+	// The same key as memory_show: the host and the url the agent observed.
+	// The tab is not part of it — a strategy is scoped to a Page View, not to
+	// a browser handle (ADR-0064).
+	return s.onlineMemory(ctx, req, "memory_search", commandSpec{name: "memory:search", params: map[string]any{"host": a.Host, "url": a.URL, "query": a.Query}})
 }
 func (s *MCPServer) onlineMemory(ctx context.Context, req *mcp.CallToolRequest, name string, spec commandSpec) (*mcp.CallToolResult, any, error) {
 	result, fail := s.dispatch(ctx, req, name, spec, nil, "memory request failed")
 	if fail != nil {
 		return fail, nil, nil
-	}
-	if name == "memory_search" {
-		var info core.LearningInfo
-		if json.Unmarshal(result.Data, &info) == nil && len(info.Recommendations) > 0 {
-			return toolText(learningText(&info)), nil, nil
-		}
 	}
 	return toolText(string(result.Data)), nil, nil
 }
@@ -61,6 +57,16 @@ func learningText(info *core.LearningInfo) string {
 		return ""
 	}
 	var b strings.Builder
+	if info.Memory != nil {
+		// The landing's memory pointer: this host has learned read strategies,
+		// and here is how to pull them. It never carries the strategies
+		// themselves (ADR-0064).
+		fmt.Fprintf(&b, "memory: %s has %d learned read strategies — pull them with %s. The conditions they list are unverified until they match the page.\n",
+			info.Memory.Host, info.Memory.Strategies, info.Memory.Pull)
+		if info.Memory.Guide {
+			fmt.Fprintf(&b, "memory: %s also has a human-written site guide; the pull returns it.\n", info.Memory.Host)
+		}
+	}
 	if info.OperationID != "" {
 		fmt.Fprintf(&b, "operation_id: %s\n", info.OperationID)
 	}
@@ -69,14 +75,6 @@ func learningText(info *core.LearningInfo) string {
 	}
 	if info.Opportunity != "" {
 		fmt.Fprintf(&b, "%s Use memory_feedback if useful.\n", info.Opportunity)
-	}
-	for _, tip := range info.Recommendations {
-		fmt.Fprintf(&b, "[%s] %s (%s)", tip.Status, tip.Purpose, tip.Selector)
-		if tip.ID != "" {
-			name := map[string]string{"snapshot": "snapshot", "gettext": "get_text", "gethtml": "get_html"}[tip.Command]
-			fmt.Fprintf(&b, " %s recall_id=%s", name, tip.ID)
-		}
-		b.WriteByte('\n')
 	}
 	return strings.TrimSpace(b.String())
 }

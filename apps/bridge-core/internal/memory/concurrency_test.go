@@ -12,10 +12,10 @@ import (
 	"browser-bridge/internal/core"
 )
 
-// The router records from every command goroutine at once, so the tab state is
-// shared mutable state touched by all of them. These tests exist to run under
-// -race: driving the manager sequentially (as the behavioural tests do) cannot
-// see a race at all.
+// The router records from every command goroutine at once, so the live state
+// is shared mutable state touched by all of them. These tests exist to run
+// under -race: driving the manager sequentially (as the behavioural tests do)
+// cannot see a race at all.
 func TestConcurrentRecordingIsRaceFree(t *testing.T) {
 	m := newTestManager(t, "b-1")
 	seedCard(t, m, "news.example.com")
@@ -38,19 +38,28 @@ func TestConcurrentRecordingIsRaceFree(t *testing.T) {
 				sEnv := fmt.Sprintf("t%d-s%d", tab, i)
 				m.RecordCommand(sEnv, "snapshot", host, tab, nil)
 				m.RecordResult(sEnv, "snapshot", host, tab, okPayload(snapshotJSON(testSnapshot)))
-				// Ask for the note on the same tab, concurrently with the
-				// other tabs' notes: this is the read side of the same state.
-				_ = m.TakeSiteNote("navigate", host, tab)
-				_ = m.TakeSiteNote("snapshot", host, tab)
+				// The read side of the same state: the landing pointer, the
+				// pull and the learning path all touch the manager at once.
+				_ = m.LandingPointer("navigate", host, tab)
+				_, _ = m.Pull(host, "https://"+host+"/")
+				info := m.FinishRead(
+					core.CommandPayload{Command: "gettext", TabID: tab, Params: map[string]any{"selector": "tr.zA"}},
+					core.Observation{URL: "https://" + host + "/", Document: "d1", View: "v1", Landmarks: "10001", Matched: true},
+					core.ResponsePayload{Status: "ok"})
+				if info != nil {
+					_, _ = m.MemoryRequest(core.CommandPayload{Command: "memory:feedback", Params: map[string]any{
+						"operationId": info.OperationID, "outcome": "success", "purpose": "Read the first entry"}})
+				}
 			}
 		}(tab)
 	}
 	wg.Wait()
 }
 
-// TakeSiteNote and RecordResult racing on the same tab is the exact shape of
-// "the agent asked for its card while the next command was landing".
-func TestTakeNoteRacesWithLanding(t *testing.T) {
+// The landing pointer and the recording of a landing racing on the same tab
+// is the exact shape of "the agent asked for its pointer while the next
+// command was landing".
+func TestTheLandingPointerRacesWithRecording(t *testing.T) {
 	m := newTestManager(t, "b-1")
 	seedCard(t, m, "news.example.com")
 
@@ -68,15 +77,16 @@ func TestTakeNoteRacesWithLanding(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			_ = m.TakeSiteNote("navigate", "news.example.com", 1)
+			_ = m.LandingPointer("navigate", "news.example.com", 1)
 		}()
 	}
 	wg.Wait()
 }
 
-// The learner runs on its own goroutine while the router keeps writing, which is
-// the arrangement the background loop actually has.
-func TestLearnerRunsWhileRecordingContinues(t *testing.T) {
+// Learning runs while the router keeps writing, which is the arrangement the
+// daemon actually has: a feedback writes a card while commands are being
+// recorded.
+func TestLearningRunsWhileRecordingContinues(t *testing.T) {
 	m := newTestManager(t, "b-1")
 	seedCard(t, m, "news.example.com")
 
@@ -92,20 +102,22 @@ func TestLearnerRunsWhileRecordingContinues(t *testing.T) {
 		}
 	}()
 	for i := 0; i < 10; i++ {
-		if err := m.LearnNow(); err != nil {
-			t.Fatalf("LearnNow: %v", err)
+		info := m.FinishRead(
+			core.CommandPayload{Command: "gettext", TabID: 1, Params: map[string]any{"selector": "tr.zA"}},
+			core.Observation{URL: "https://news.example.com/", Document: "d1", View: "v1", Landmarks: "10001", Matched: true},
+			core.ResponsePayload{Status: "ok"})
+		if _, err := m.MemoryRequest(core.CommandPayload{Command: "memory:feedback", Params: map[string]any{
+			"operationId": info.OperationID, "outcome": "success", "purpose": "Read the first entry"}}); err != nil {
+			t.Fatalf("feedback: %v", err)
 		}
 	}
 	<-done
-	if err := m.LearnNow(); err != nil {
-		t.Fatalf("LearnNow: %v", err)
-	}
 }
 
 // Three router paths drop a command without ever producing a result: the send
 // to the extension fails, the MCP sendCommand timeout calls RemoveRoute, and
-// the client disconnects. Each one strands an inflight entry for as long as the
-// daemon lives, and the timeout path makes it routine rather than exotic.
+// the client disconnects. Each one strands an inflight entry for as long as
+// the daemon lives, and the timeout path makes it routine rather than exotic.
 func TestInflightIsBoundedWhenResultsNeverLand(t *testing.T) {
 	m := newTestManager(t, "b-leak")
 	for i := 0; i < maxInflight*2; i++ {

@@ -119,10 +119,9 @@ func Run(ctx context.Context, cfg Config) error {
 	// logged and the control plane comes up without it: a learning system that
 	// can stop the browser from being driven is worse than no learning.
 	mem, memErr := memory.New(memory.Options{
-		DataDir:    st.DataDir(),
-		BrowserID:  st.BrowserID(),
-		Compressor: memory.NewCompressorFromEnv(),
-		Logf:       logger.Printf,
+		DataDir:   st.DataDir(),
+		BrowserID: st.BrowserID(),
+		Logf:      logger.Printf,
 	})
 	if memErr != nil {
 		logger.Printf("self-learning disabled: %v", memErr)
@@ -151,7 +150,6 @@ func Run(ctx context.Context, cfg Config) error {
 		DefaultTimeout: cfg.MCPTimeout,
 		Version:        cfg.Version,
 		Logger:         logger,
-		Memory:         memoryHook(mem),
 		Memories:       memoryReader(mem, st.DataDir()),
 		DataDir:        st.DataDir(),
 	})
@@ -186,11 +184,11 @@ func Run(ctx context.Context, cfg Config) error {
 
 	logger.Printf("bridge-core ready: inbound=%d, browser=%d, mcp=%d", cfg.InboundPort, cfg.BrowserPort, cfg.MCPPort)
 
-	// The background learner. Started last so it never competes with the
-	// three servers coming up, and stopped by the same ctx that shuts them
-	// down (ADR-0020).
+	// The learning store. There is no background learner any more
+	// (ADR-0064 stopped the passive one): the store is written by explicit
+	// feedback and read by pulls, and the trace is still recorded. What
+	// remains here is the handle's lifetime.
 	if mem != nil {
-		mem.Start(ctx)
 		defer func() {
 			if err := mem.Close(); err != nil {
 				logger.Printf("memory close: %v", err)
@@ -214,16 +212,6 @@ func Run(ctx context.Context, cfg Config) error {
 	// and tracked connections to the process exit.
 	shutdownOne("mcp", mcpSrv.Shutdown)
 	return nil
-}
-
-// memoryHook adapts the concrete store to the interface the router and the MCP
-// server hold. A nil *memory.Manager becomes a nil interface here on purpose —
-// a typed nil in an interface would pass the != nil checks and panic on use.
-func memoryHook(m *memory.Manager) core.MemoryHook {
-	if m == nil {
-		return nil
-	}
-	return m
 }
 
 // memoryReader adapts the same Manager to the read half the memory tools call
@@ -265,8 +253,11 @@ func (r *managerReader) GuidePath(host string) string {
 	return memory.GuidePath(r.dir, host)
 }
 
-func (r *managerReader) LastPageDigest(host string) (*memory.PageDigest, int64, error) {
-	return r.m.LastPageDigest(host)
+// Pull is the pull (ADR-0064). It runs in the daemon's own process, so
+// the recall ids it mints are leases the daemon will accept — which is what
+// the CLI's store-only pull cannot do.
+func (r *managerReader) Pull(host, url string) (memory.PullResult, error) {
+	return r.m.Pull(host, url)
 }
 
 // authorizer picks the auth provider the way index.ts does: no BRIDGE_API_KEYS

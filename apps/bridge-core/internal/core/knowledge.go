@@ -16,12 +16,38 @@ const (
 )
 
 // LearningInfo travels to adapters only. It is never accepted from page data.
+//
+// It carries the learning plumbing and nothing else (ADR-0064): an
+// operation id, whether the read could be remembered, why, and the prompt
+// that asks. It does not carry recommendations — a snapshot returns
+// observation, and site knowledge is pulled, never pushed.
 type LearningInfo struct {
-	OperationID     string           `json:"operationId,omitempty"`
-	Eligibility     string           `json:"learningEligibility,omitempty"`
-	Reason          string           `json:"learningReason,omitempty"`
-	Opportunity     string           `json:"learningOpportunity,omitempty"`
-	Recommendations []Recommendation `json:"recommendations,omitempty"`
+	OperationID string `json:"operationId,omitempty"`
+	Eligibility string `json:"learningEligibility,omitempty"`
+	Reason      string `json:"learningReason,omitempty"`
+	Opportunity string `json:"learningOpportunity,omitempty"`
+	// Memory is the landing's memory pointer (ADR-0064): this host has
+	// learned read strategies, and here is how to pull them. It is a pointer
+	// to a pull, never the strategies themselves.
+	Memory *MemoryPointer `json:"memory,omitempty"`
+}
+
+// MemoryPointer is the fixed-shape pointer a landing carries when the host has
+// learned read strategies.
+//
+// It says two things and holds nothing else: the host has learned something,
+// and this is how to pull it. It generalises ADR-0034's guide pointer from
+// guides to all memory. The strategies themselves are never carried here — a
+// landing that handed them over would be handing a claim about the site over
+// inside a result the agent was about to trust as an observation.
+type MemoryPointer struct {
+	Host string `json:"host"`
+	// Strategies is how many read strategies the host has.
+	Strategies int `json:"strategies"`
+	// Pull is the call that fetches them.
+	Pull string `json:"pull"`
+	// Guide is true when a human-written site guide exists for the host.
+	Guide bool `json:"guide,omitempty"`
 }
 
 // MemoryErrorDetail is the structured half of a memory failure on the wire,
@@ -53,14 +79,6 @@ func (e *MemoryError) detail() *MemoryErrorDetail {
 	return &MemoryErrorDetail{Code: e.Code, Reason: e.Reason, Hint: e.Hint}
 }
 
-type Recommendation struct {
-	ID       string `json:"recallId,omitempty"`
-	Command  string `json:"command"`
-	Purpose  string `json:"purpose"`
-	Status   string `json:"status"`
-	Selector string `json:"selector"`
-}
-
 type Observation struct {
 	// Only the router can identify the first and second legs of auto.
 	Probe     bool   `json:"-"`
@@ -71,11 +89,15 @@ type Observation struct {
 	URL       string `json:"url"`
 	Matched   bool   `json:"matched"`
 }
+
 type KnowledgeHook interface {
 	MemoryRequest(CommandPayload) (any, error)
 	ResolveRead(*CommandPayload) error
 	FinishRead(CommandPayload, Observation, ResponsePayload) *LearningInfo
-	LandingAdvice(string, int, string) []Recommendation
+	// LandingPointer is the memory pointer a landing carries. It is nil when
+	// the host has nothing learned, so a landing that says nothing is the
+	// normal case rather than an empty section.
+	LandingPointer(command, host string, tabID int) *MemoryPointer
 }
 
 func IsReadCommand(name string) bool {
@@ -112,13 +134,12 @@ func (r *Router) prepareKnowledge(e *Envelope, call *pendingCall, sender TextSen
 	case local:
 		out, err = hook.MemoryRequest(cmd)
 	default:
-		delete(cmd.Params, "_view")
 		delete(cmd.Params, "_landmarks")
 		delete(cmd.Params, "_observe")
 		delete(cmd.Params, "_context")
-		if !recall && cmd.Command == "snapshot" && cmd.Params["filter"] == "auto" {
-			delete(cmd.Params, "filter")
-		}
+		delete(cmd.Params, "_recall")
+		delete(cmd.Params, "_scope_host")
+		delete(cmd.Params, "_scope_path")
 		if recall {
 			err = hook.ResolveRead(&cmd)
 		}
@@ -131,11 +152,10 @@ func (r *Router) prepareKnowledge(e *Envelope, call *pendingCall, sender TextSen
 					forwarded.Params[k] = v
 				}
 			}
+			// The observation the read reports back. It says where the tab
+			// is and whether the target matched, and it is the evidence the
+			// learning path and the recall's applicability both rest on.
 			forwarded.Params["_observe"] = true
-			if cmd.Command == "snapshot" && !recall && cmd.Params["selector"] == nil && cmd.Params["filter"] == nil {
-				forwarded.Params["_context"] = true
-				call.probe = true
-			}
 			e.Payload, err = json.Marshal(forwarded)
 			if err == nil {
 				return false
@@ -161,14 +181,14 @@ func (r *Router) prepareKnowledge(e *Envelope, call *pendingCall, sender TextSen
 	return true
 }
 
-func (r *Router) withKnowledge(raw json.RawMessage, call pendingCall) (json.RawMessage, string) {
+func (r *Router) withKnowledge(raw json.RawMessage, call pendingCall) json.RawMessage {
 	hook, ok := r.mem.(KnowledgeHook)
 	if !ok {
-		return raw, ""
+		return raw
 	}
 	var p ResponsePayload
 	if json.Unmarshal(raw, &p) != nil {
-		return raw, ""
+		return raw
 	}
 	p.Learning = nil
 	if call.read != nil {
@@ -179,34 +199,20 @@ func (r *Router) withKnowledge(raw json.RawMessage, call pendingCall) (json.RawM
 			delete(fields, "_memory")
 			p.Data, _ = json.Marshal(fields)
 		}
-		obs.Probe = call.probe && p.Status == "ok" && string(fields["mode"]) == `"context"`
 		obs.Fallback = call.continuation
-		if obs.Probe {
-			var meta SnapshotResult
-			if json.Unmarshal(p.Data, &meta) != nil || meta.DocumentID == "" || meta.DocumentID != obs.Document || meta.URL != obs.URL {
-				data, _ := json.Marshal(ResponsePayload{Status: "error", Error: "invalid_context", Message: "Inconsistent snapshot document identity"})
-				return data, ""
-			}
-		}
 		p.Learning = hook.FinishRead(*call.read, obs, p)
-		// Older extensions answer with a tree directly. A successful probe
-		// without a verified match needs one document-bound tree request.
-		if obs.Probe && p.Learning == nil {
-			return nil, obs.Document
-		}
 	} else if IsLandingCommand(call.command) && p.Status == "ok" {
+		// The landing carries the memory pointer: one fixed shape saying
+		// this host has learned read strategies and how to pull them. It
+		// never carries the strategies (ADR-0064).
 		tab := LandedTabID(call.command, p, call.tabID)
-		var landing struct {
-			URL string `json:"url"`
-		}
-		_ = json.Unmarshal(p.Data, &landing)
-		if tips := hook.LandingAdvice(LandingHost(p), tab, landing.URL); len(tips) > 0 {
-			p.Learning = &LearningInfo{Recommendations: tips}
+		if pointer := hook.LandingPointer(call.command, LandingHost(p), tab); pointer != nil {
+			p.Learning = &LearningInfo{Memory: pointer}
 		}
 	}
 	if p.Learning == nil && call.read == nil {
-		return raw, ""
+		return raw
 	}
 	data, _ := json.Marshal(p)
-	return data, ""
+	return data
 }
