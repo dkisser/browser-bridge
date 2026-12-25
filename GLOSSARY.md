@@ -2,6 +2,15 @@
 
 These terms distinguish what happened during browser use from what an agent can reuse across tasks. [CONTEXT.md](CONTEXT.md#learned-knowledge) describes how Browser Bridge currently handles memory.
 
+## How the kinds fit
+
+Site Knowledge is the umbrella; the control plane learns one kind of it, and a human writes the other.
+
+- **Machine-learned → Read Strategy.** One entry per strategy in the host's [Site card](CONTEXT.md#learned-knowledge), delivered as `strategies` by a pull, and counted by the landing's memory pointer.
+- **Human-written → Site guide.** One markdown file per host, delivered with the pull but never counted as a strategy and never executed by the control plane.
+
+So the stored names (`knowledge` entries, `knowledgeId`) and the delivered names (`strategies`) are two sides of the same machine-learned thing: the first is what the store calls a row, the second is what a reader is offered. A guide is site knowledge too, and neither name covers it — which is why a strategy count never includes it.
+
 ## Language
 
 **Trace**:
@@ -17,6 +26,10 @@ _Avoid_: memory entry, tip
 **Read Strategy**:
 The only kind of site knowledge the control plane learns: a purpose, the Page View it applies to, the read command and parameters that serve it, and its validation status.
 _Avoid_: knowledge entry, card entry, tip
+
+**Site guide**:
+The human-written half of site knowledge for one host: the semantics a read strategy cannot hold — why a step exists, which banner to dismiss first. One markdown file per host, read with the pull, never executed by the control plane.
+_Avoid_: strategy, card entry, routine
 
 **Page View**:
 The scope of a read strategy — a host, a path with query and fragment removed, and the structural conditions that must hold on the page.
