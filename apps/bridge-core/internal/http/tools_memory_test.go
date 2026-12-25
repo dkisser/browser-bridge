@@ -205,9 +205,9 @@ func TestMemoryListRowsCarryNoMapFailureOrProcedureCounts(t *testing.T) {
 	}
 	for key := range raw.Hosts[0] {
 		switch key {
-		case "host", "revision", "updatedAt", "knowledge":
+		case "host", "revision", "updatedAt", "strategies":
 		default:
-			t.Errorf("the row carries %q; a row carries the host, the revision, the update time and the knowledge count only", key)
+			t.Errorf("the row carries %q; a row carries the host, the revision, the update time and the strategy count only", key)
 		}
 	}
 	for _, gone := range []string{"map", "failures", "procedures"} {

@@ -77,11 +77,15 @@ const maxMemoryListRows = 50
 
 // memoryListRow is the same row `bridge memory list --json` emits, so an agent
 // that learned one interface is not re-learning the shape on the other.
+//
+// The count is named after what it counts: the read strategies the host has.
+// "Knowledge" is the umbrella — it covers the human-written site guide as
+// well, and the guide is not in this number (GLOSSARY.md).
 type memoryListRow struct {
-	Host      string `json:"host"`
-	Revision  int    `json:"revision"`
-	UpdatedAt string `json:"updatedAt"`
-	Knowledge int    `json:"knowledge,omitempty"`
+	Host       string `json:"host"`
+	Revision   int    `json:"revision"`
+	UpdatedAt  string `json:"updatedAt"`
+	Strategies int    `json:"strategies,omitempty"`
 }
 
 func (s *MCPServer) executeMemoryList(_ context.Context, _ *mcp.CallToolRequest, _ memoryListArgs) (*mcp.CallToolResult, any, error) {
@@ -122,7 +126,7 @@ func (s *MCPServer) executeMemoryList(_ context.Context, _ *mcp.CallToolRequest,
 			// number of entries would include the retired and the
 			// unusable ones, so a host whose entries are all retired
 			// would list a number the pull cannot deliver.
-			Knowledge: memory.StrategyCount(card),
+			Strategies: memory.StrategyCount(card),
 		})
 	}
 	if len(rows) == 0 && len(unreadable) == 0 {

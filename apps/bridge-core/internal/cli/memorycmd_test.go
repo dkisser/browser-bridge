@@ -388,3 +388,36 @@ func TestMemoryShowJSONTreatsAMissingHostAsAValue(t *testing.T) {
 		t.Errorf("strategies = %+v, want none", out.Pull.Strategies)
 	}
 }
+
+// The list row is named after what it counts.
+//
+// `bridge memory list --json` and the MCP `memory_list` emit the same row, and
+// the number in it is the number of read strategies the host has — not the
+// site knowledge, which would also cover the human-written guide (GLOSSARY.md).
+// The two surfaces agreeing on the name is what keeps an agent from learning
+// one interface and having to re-learn the shape on the other.
+func TestMemoryListJSONCountsStrategies(t *testing.T) {
+	home := memoryHome(t)
+	seedCard(t, home, mailCard())
+
+	stdout, stderr, err := runCLI(t, "--json", "memory", "list")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
+		t.Fatalf("the list did not return JSON: %v\n%s", err, stdout)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1:\n%s", len(rows), stdout)
+	}
+	count, ok := rows[0]["strategies"]
+	if !ok {
+		t.Errorf("the row does not carry the strategy count: %v", rows[0])
+	} else if n, _ := count.(float64); int(n) != 2 {
+		t.Errorf("strategies = %v, want 2", count)
+	}
+	if _, ok := rows[0]["knowledge"]; ok {
+		t.Errorf("the row still counts the site knowledge under the old name: %v", rows[0])
+	}
+}
