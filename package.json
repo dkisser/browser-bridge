@@ -1,7 +1,7 @@
 {
   "name": "browser-bridge",
   "private": true,
-  "version": "0.4.6",
+  "version": "0.5.0",
   "license": "MIT",
   "author": "叫我Paul就好 (https://github.com/dkisser)",
   "repository": {
