@@ -261,7 +261,7 @@ time it was adopted, and the command to run:
 
 ```
 learned read strategies for /mail/u/0 (host mail.example.com) — conditions are unverified: nothing here was checked against a page.
-  - [verified] Read the first email's subject. snapshot tr:has([data-thread-id])
+  - [verified] Read the first email's subject. snapshot tr[role="row"]
       conditions (unverified): path=/mail/u/0 landmarks=list,row
       last adopted: 2026-09-15 08:41:02
 ```

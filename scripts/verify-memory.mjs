@@ -61,7 +61,9 @@ const ROW_TEXT = 'Sender 1\nSubject 1\n12:30\nStar';
 const ROW_HTML =
   '<tr class="zA"><td>Sender 1</td><td data-thread-id="private-1">Subject 1</td></tr>';
 const TREE = '[e1] link "Inbox"\n[e2] button "Star"';
-const SELECTOR = 'tr:has([data-thread-id])';
+// ADR-0065 admits a class or a role equality, not an attribute-presence
+// test, so the learned selector is one the current rules accept.
+const SELECTOR = 'tr.zA';
 
 // A pull with no strategies reports them as a null list, not an empty one.
 const strategiesOf = (pull) => pull.strategies ?? [];
