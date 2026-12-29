@@ -195,6 +195,45 @@ table @e1
 	}
 }
 
+// ADR-0066: the note line is Bridge's own output, not page structure. It
+// starts with a capital so parseSnapshotLine reads an empty role and drops
+// it, leaving the shape fingerprint untouched. Sample cell text also stays
+// off disk: it sits on Ref-less lines, so it enters neither Nodes nor Shape.
+func TestParseSnapshotDropsTableNoteLine(t *testing.T) {
+	const withoutNote = `Page: Orders | https://shop.example.com/
+table @e1
+  header: Order | Status
+  row: #1001 | Paid
+  row: #1002 | Open
+`
+	const note = `  Note: sample only - showing 2 of 2 rendered rows; use get_text for all data`
+	if _, ok := parseSnapshotLine(note); ok {
+		t.Fatal("the table note line parsed as a page node")
+	}
+	withNote := withoutNote + note + "\n"
+	if got, want := len(parseSnapshotLines(withNote)), len(parseSnapshotLines(withoutNote)); got != want {
+		t.Errorf("note line changed the parsed line count: got %d, want %d", got, want)
+	}
+
+	a := digestOfText(t, withoutNote)
+	b := digestOfText(t, withNote)
+	if a.Shape != b.Shape {
+		t.Errorf("shape changed because of the note line: %s vs %s", a.Shape, b.Shape)
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"#1001 | Paid", "Note: sample only"} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Errorf("sample text or note reached the serialized digest: %s", raw)
+		}
+	}
+	if strings.Contains(b.Shape, "#1001") {
+		t.Fatal("sample cell text leaked into the shape hash")
+	}
+}
+
 func TestParseHandlesAwkwardNames(t *testing.T) {
 	// formatName does not escape anything, so a label carrying a quote, a
 	// bracket or an at-sign must not derail the tail parse.

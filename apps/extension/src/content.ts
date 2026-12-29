@@ -880,6 +880,7 @@ function executeCommand(
         normalizeMaxChars(params.max_chars, filter),
         { title: document.title, url: location.href },
         filter,
+        state.truncated,
       );
       snapshotTargets = state.targets;
       return {
