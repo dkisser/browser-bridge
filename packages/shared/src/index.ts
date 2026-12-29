@@ -92,6 +92,7 @@ export type {
   TabSwitchResult,
   TypeResult,
   UrlTitleResult,
+  ValueReadbackFact,
   WaitElementResult,
 } from './types';
 export { COMMAND_TYPES } from './types';

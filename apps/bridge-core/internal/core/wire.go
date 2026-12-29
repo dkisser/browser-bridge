@@ -163,10 +163,30 @@ type PostActionFacts struct {
 	TargetIntact *bool `json:"target_intact"`
 }
 
+// ValueReadbackFact is ValueReadbackFact in packages/shared/src/types.ts:
+// whether the value type/select wrote read back from the control.
+type ValueReadbackFact struct {
+	ValueReadBack *bool `json:"value_read_back"`
+}
+
 // ClickResult is ClickResult in packages/shared/src/types.ts.
 type ClickResult struct {
 	Clicked string `json:"clicked"`
 	PostActionFacts
+}
+
+// TypeResult is TypeResult in packages/shared/src/types.ts.
+type TypeResult struct {
+	Typed string `json:"typed"`
+	PostActionFacts
+	ValueReadbackFact
+}
+
+// SelectResult is SelectResult in packages/shared/src/types.ts.
+type SelectResult struct {
+	Selected string `json:"selected"`
+	PostActionFacts
+	ValueReadbackFact
 }
 
 // GettextResult is GettextResult. `text` is `string | null` on the TS side, so

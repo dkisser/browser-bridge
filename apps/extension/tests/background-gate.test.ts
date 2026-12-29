@@ -161,9 +161,19 @@ function mockResultFor(
         target_intact: true,
       };
     case 'type':
-      return { typed: stringParam(params, 'text') };
+      return {
+        typed: stringParam(params, 'text'),
+        url_changed: false,
+        target_intact: true,
+        value_read_back: true,
+      };
     case 'select':
-      return { selected: stringParam(params, 'value') };
+      return {
+        selected: stringParam(params, 'value'),
+        url_changed: false,
+        target_intact: true,
+        value_read_back: true,
+      };
     case 'scroll':
       return { scrolled: true };
     case 'hover':
