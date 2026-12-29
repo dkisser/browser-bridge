@@ -87,13 +87,15 @@ function isEmittable(node: SnapshotNode): boolean {
   return node.children.some(isEmittable);
 }
 
-// Interactive-filter pass: interactive elements and headings always emit;
-// named or attributed generics often act as clickable nav items (e.g. Gmail
-// labels), so they stay addressable. Text runs, images and bare structural
-// containers are dropped as lines, but their descendants are still walked.
+// Interactive-filter pass: interactive elements, headings and tables always
+// emit; named or attributed generics often act as clickable nav items (e.g.
+// Gmail labels), so they stay addressable. A table's own line lets the agent
+// locate the container to read it; its rows and cells stay dropped as lines
+// (ADR-0066). Text runs, images and other bare structural containers are
+// dropped as lines, but their descendants are still walked.
 function isInteractiveKept(node: SnapshotNode): boolean {
   if (INTERACTIVE_ROLES.has(node.role)) return true;
-  if (node.role === 'heading') return true;
+  if (node.role === 'heading' || node.role === 'table') return true;
   if (node.role === 'generic') {
     return displayName(node) !== undefined || hasAttrs(node);
   }
