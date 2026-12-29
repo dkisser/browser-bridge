@@ -198,12 +198,13 @@ describe('renderSnapshotTree', () => {
   });
 
   describe('interactive filter (the default)', () => {
-    it('surfaces nested interactive children at re-based depth', () => {
+    it('surfaces the table line and nests interactive children under it', () => {
       const tree = node({
         role: 'generic',
         children: [
           node({
             role: 'table',
+            ref: 'e0',
             children: [
               node({
                 role: 'row',
@@ -230,7 +231,52 @@ describe('renderSnapshotTree', () => {
       expect(result.snapshot).toBe(
         [
           'Page: Example | https://example.com',
-          'link [Open] href="/x" @e1',
+          'table @e0',
+          '  link [Open] href="/x" @e1',
+        ].join('\n'),
+      );
+      expect(result.nodes_total).toBe(6);
+      expect(result.nodes_emitted).toBe(2);
+    });
+
+    it('counts the table line toward the interactive budget', () => {
+      const tree = node({
+        role: 'generic',
+        children: [
+          node({
+            role: 'table',
+            ref: 'e0',
+            children: [
+              node({
+                role: 'row',
+                children: [
+                  node({
+                    role: 'cell',
+                    children: [
+                      node({
+                        role: 'link',
+                        name: 'Open',
+                        attrs: { href: '/x' },
+                        ref: 'e1',
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      });
+      const result = renderSnapshotTree(tree, 30, META);
+      expect(result.truncated).toBe(true);
+      expect(result.tier).toBe(2);
+      expect(result.nodes_emitted).toBe(2);
+      expect(result.snapshot).toBe(
+        [
+          'Page: Example | https://example.com',
+          'table @e0',
+          '  link [Open] href="',
+          '... [truncated]',
         ].join('\n'),
       );
     });
@@ -334,6 +380,34 @@ describe('renderSnapshotTree', () => {
           '  text [two]',
         ].join('\n'),
       );
+    });
+
+    it('keeps the table line unchanged across tiers', () => {
+      const longText = 'word '.repeat(20).trim(); // 99 chars
+      const tree = node({
+        role: 'generic',
+        children: [
+          node({
+            role: 'table',
+            ref: 'e1',
+            children: [
+              node({
+                role: 'row',
+                children: [node({ role: 'cell', children: [text(longText)] })],
+              }),
+            ],
+          }),
+        ],
+      });
+      const tier0 = renderSnapshotTree(tree, 3000, META, 'full');
+      const tier1 = renderSnapshotTree(tree, 90, META, 'full');
+      const tier2 = renderSnapshotTree(tree, 70, META, 'full');
+      expect(tier0.tier).toBe(0);
+      expect(tier1.tier).toBe(1);
+      expect(tier2.tier).toBe(2);
+      for (const result of [tier0, tier1, tier2]) {
+        expect(result.snapshot.split('\n')).toContain('table @e1');
+      }
     });
 
     it('does not collapse wrappers in the interactive filter', () => {
