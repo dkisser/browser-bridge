@@ -87,7 +87,12 @@ function mockResultFor(
         target_intact: true,
       };
     case 'type':
-      return { typed: stringParam(params, 'text') };
+      return {
+        typed: stringParam(params, 'text'),
+        url_changed: false,
+        target_intact: true,
+        value_read_back: true,
+      };
     case 'gettext':
       return { text: stringParam(params, 'selector') };
     case 'snapshot':

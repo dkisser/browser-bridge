@@ -771,6 +771,9 @@ function executeCommand(
         throw new Error(SENSITIVE_FIELD_RECHECK_ERROR);
       }
       const input = el as HTMLInputElement;
+      // Facts are read at response time (ADR-0067); the URL baseline is
+      // taken before acting so an earlier change is not counted.
+      const urlBefore = location.href;
       input.focus();
       if (target() !== input)
         throw new Error('Target changed on focus. Take a fresh snapshot.');
@@ -778,6 +781,10 @@ function executeCommand(
         throw new Error(SENSITIVE_FIELD_RECHECK_ERROR);
       }
       input.value = params.text as string;
+      // Our own write is the acknowledged change, reported by
+      // value_read_back; the semantics baseline is taken after it so only
+      // what page handlers change is reported as target_intact.
+      const signatureBefore = signature(input);
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
       if (params.submit === true && input.form) {
@@ -787,15 +794,34 @@ function executeCommand(
           );
         input.form.requestSubmit();
       }
-      return { typed: params.text as string };
+      return {
+        typed: params.text as string,
+        url_changed: location.href !== urlBefore,
+        target_intact:
+          input.getRootNode() === document &&
+          signature(input) === signatureBefore,
+        value_read_back: input.value === (params.text as string),
+      };
     }
 
     case 'select': {
       const el = target();
       const select = el as HTMLSelectElement;
+      const urlBefore = location.href;
       select.value = params.value as string;
+      // The selected option's text feeds a combobox's semantics name, so the
+      // baseline is taken after our own write: the selection we just made is
+      // the acknowledged change, not the target changing meaning.
+      const signatureBefore = signature(select);
       select.dispatchEvent(new Event('change', { bubbles: true }));
-      return { selected: params.value as string };
+      return {
+        selected: params.value as string,
+        url_changed: location.href !== urlBefore,
+        target_intact:
+          select.getRootNode() === document &&
+          signature(select) === signatureBefore,
+        value_read_back: select.value === (params.value as string),
+      };
     }
 
     case 'scroll': {

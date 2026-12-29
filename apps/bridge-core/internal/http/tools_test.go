@@ -145,6 +145,15 @@ func TestCommandTools(t *testing.T) {
 			wantText:    "Typed into #a",
 		},
 		{
+			name:        "type with post-action facts",
+			tool:        "type",
+			args:        map[string]any{"document_id": "doc", "selector": "#a", "text": "hi", "tab_id": 1},
+			respond:     core.ResponsePayload{Status: "ok", Data: []byte(`{"typed":"hi","url_changed":false,"target_intact":true,"value_read_back":true}`)},
+			wantCommand: "type",
+			wantParams:  map[string]any{"documentId": "doc", "selector": "#a", "text": "hi", "tabId": float64(1)},
+			wantText:    "Typed into #a\nurl_changed: false, target_intact: true, value_read_back: true",
+		},
+		{
 			name:        "select",
 			tool:        "select",
 			args:        map[string]any{"document_id": "doc", "selector": "#a", "value": "v", "tab_id": 1},
@@ -152,6 +161,15 @@ func TestCommandTools(t *testing.T) {
 			wantCommand: "select",
 			wantParams:  map[string]any{"documentId": "doc", "selector": "#a", "value": "v", "tabId": float64(1)},
 			wantText:    "Selected v in #a",
+		},
+		{
+			name:        "select with post-action facts",
+			tool:        "select",
+			args:        map[string]any{"document_id": "doc", "selector": "#a", "value": "v", "tab_id": 1},
+			respond:     core.ResponsePayload{Status: "ok", Data: []byte(`{"selected":"v","url_changed":false,"target_intact":true,"value_read_back":false}`)},
+			wantCommand: "select",
+			wantParams:  map[string]any{"documentId": "doc", "selector": "#a", "value": "v", "tabId": float64(1)},
+			wantText:    "Selected v in #a\nurl_changed: false, target_intact: true, value_read_back: false",
 		},
 		{
 			name:        "scroll defaults selector to page",
