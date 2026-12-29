@@ -61,6 +61,7 @@ type waitParams = core.WaitParams
 
 // --- CommandResultMap ---
 
+type clickResult = core.ClickResult
 type gettextResult = core.GettextResult
 type gethtmlResult = core.GethtmlResult
 type snapshotResult = core.SnapshotResult

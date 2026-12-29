@@ -82,6 +82,7 @@ export type {
   HoverResult,
   OkResult,
   PageinfoResult,
+  PostActionFacts,
   ResponsePayload,
   ScreenshotResult,
   ScrollResult,

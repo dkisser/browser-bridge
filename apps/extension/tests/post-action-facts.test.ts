@@ -1,0 +1,229 @@
+// Copyright (c) 2026 叫我Paul就好
+// SPDX-License-Identifier: MIT
+
+import { expect, test } from 'bun:test';
+import type { CommandResultMap, DomCommandType } from '@browser-bridge/shared';
+
+type Reply<K extends DomCommandType> =
+  | { status: 'ok'; data: CommandResultMap[K] }
+  | { status: 'error'; error: string };
+
+interface FakeElement {
+  tagName: string;
+  textContent: string;
+  nodeType: number;
+  id: string;
+  attributes: { name: string; value: string }[];
+  childNodes: FakeElement[];
+  checkVisibility: () => boolean;
+  getRootNode: () => object;
+  getAttribute: (name: string) => string | null;
+  setAttribute: (name: string, value: string) => void;
+  hasAttribute: (name: string) => boolean;
+  click: () => void;
+}
+
+function fakeElement(tagName: string, textContent = ''): FakeElement {
+  const attrs = new Map<string, string>();
+  return {
+    tagName,
+    textContent,
+    nodeType: 1,
+    id: '',
+    attributes: [],
+    childNodes: [],
+    checkVisibility: () => true,
+    getRootNode: () => document,
+    getAttribute: (name) => attrs.get(name) ?? null,
+    setAttribute: (name, value) => {
+      attrs.set(name, value);
+    },
+    hasAttribute: (name) => attrs.has(name),
+    click: () => {},
+  };
+}
+
+// Installs the browser globals the content script reads, imports a private
+// instance of it (the module registry is shared across test files, so a plain
+// import would hand this test another file's listener), and exposes the
+// content-script message seam.
+async function openContentScript(
+  tag: string,
+  page: {
+    body: FakeElement;
+    querySelector: (selector: string) => FakeElement | null;
+    location: { href: string };
+  },
+) {
+  let listen:
+    | ((
+        request: unknown,
+        sender: unknown,
+        respond: (reply: Reply<DomCommandType>) => void,
+      ) => void)
+    | undefined;
+  const globals = {
+    chrome: {
+      runtime: {
+        onMessage: {
+          addListener(fn: typeof listen) {
+            listen = fn;
+          },
+        },
+      },
+    },
+    document: {
+      body: page.body,
+      title: 'page',
+      querySelector: page.querySelector,
+    },
+    location: page.location,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+  };
+  const saved = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  const specifier = `../src/content?post-action-${tag}`;
+  await import(/* @vite-ignore */ specifier);
+  if (typeof listen !== 'function') {
+    throw new Error('the content script registered no listener');
+  }
+  const onMessage = listen;
+
+  function send<K extends DomCommandType>(
+    command: K,
+    selector?: string,
+    overrides: Record<string, unknown> = {},
+  ) {
+    return new Promise<Reply<K>>((resolve) =>
+      onMessage(
+        {
+          type: 'command',
+          payload: { command, params: { selector, ...overrides } },
+        },
+        {},
+        resolve as (reply: Reply<DomCommandType>) => void,
+      ),
+    );
+  }
+
+  return {
+    send,
+    async snapshot() {
+      const reply = await send('snapshot');
+      if (reply.status === 'error') throw new Error(reply.error);
+      return { data: reply.data, documentId: reply.data.documentId };
+    },
+    restore() {
+      for (const key of Object.keys(globals)) {
+        if (saved[key]) Object.defineProperty(globalThis, key, saved[key]);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    },
+  };
+}
+
+function pageWith(button: FakeElement, location: { href: string }) {
+  const body = { ...fakeElement('BODY'), childNodes: [button] };
+  return {
+    body,
+    location,
+    querySelector: (selector: string) => (selector === '#save' ? button : null),
+  };
+}
+
+test('click reports the URL unchanged and the target intact at response time', async () => {
+  const button = fakeElement('BUTTON', 'Save');
+  const page = pageWith(button, { href: 'https://example.test/start' });
+  const script = await openContentScript('plain', page);
+  try {
+    const { documentId } = await script.snapshot();
+    const reply = await script.send('click', '#save', { documentId });
+
+    expect(reply).toEqual({
+      status: 'ok',
+      data: {
+        clicked: '#save',
+        url_changed: false,
+        target_intact: true,
+      },
+    });
+  } finally {
+    script.restore();
+  }
+});
+
+test('click reports a URL change the click handler made synchronously', async () => {
+  const location = { href: 'https://example.test/start' };
+  const button = fakeElement('BUTTON', 'Save');
+  button.click = () => {
+    location.href = 'https://example.test/next';
+  };
+  const script = await openContentScript('url', pageWith(button, location));
+  try {
+    const { documentId } = await script.snapshot();
+    const reply = await script.send('click', '#save', { documentId });
+
+    expect(reply).toEqual({
+      status: 'ok',
+      data: {
+        clicked: '#save',
+        url_changed: true,
+        target_intact: true,
+      },
+    });
+  } finally {
+    script.restore();
+  }
+});
+
+test('click reports the target as not intact when its semantics changed', async () => {
+  const button = fakeElement('BUTTON', 'Save');
+  button.click = () => {
+    button.textContent = 'Saved';
+  };
+  const script = await openContentScript(
+    'semantics',
+    pageWith(button, { href: 'https://example.test/start' }),
+  );
+  try {
+    const { documentId } = await script.snapshot();
+    const reply = await script.send('click', '#save', { documentId });
+
+    expect(reply).toEqual({
+      status: 'ok',
+      data: {
+        clicked: '#save',
+        url_changed: false,
+        target_intact: false,
+      },
+    });
+  } finally {
+    script.restore();
+  }
+});
+
+test('click reports the target as not intact when it left the document', async () => {
+  const button = fakeElement('BUTTON', 'Save');
+  button.click = () => {
+    button.getRootNode = () => button;
+  };
+  const script = await openContentScript(
+    'detached',
+    pageWith(button, { href: 'https://example.test/start' }),
+  );
+  try {
+    const { documentId } = await script.snapshot();
+    const reply = await script.send('click', '#save', { documentId });
+
+    expect(reply).toEqual({
+      status: 'ok',
+      data: {
+        clicked: '#save',
+        url_changed: false,
+        target_intact: false,
+      },
+    });
+  } finally {
+    script.restore();
+  }
+});

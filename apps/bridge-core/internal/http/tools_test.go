@@ -110,9 +110,20 @@ func TestCommandTools(t *testing.T) {
 			name:        "click",
 			tool:        "click",
 			args:        map[string]any{"document_id": "doc", "expected": map[string]any{"role": "button"}, "selector": "#a", "tab_id": 1},
-			respond:     ok,
+			respond:     core.ResponsePayload{Status: "ok", Data: []byte(`{"clicked":"#a","url_changed":false,"target_intact":true}`)},
 			wantCommand: "click",
 			wantParams:  map[string]any{"documentId": "doc", "expected": map[string]any{"role": "button"}, "selector": "#a", "tabId": float64(1)},
+			wantText:    "Clicked #a\nurl_changed: false, target_intact: true",
+		},
+		{
+			// An older extension sends no post-action facts; the
+			// acknowledgement is still the whole answer.
+			name:        "click without post-action facts",
+			tool:        "click",
+			args:        map[string]any{"document_id": "doc", "selector": "#a", "tab_id": 1},
+			respond:     ok,
+			wantCommand: "click",
+			wantParams:  map[string]any{"documentId": "doc", "selector": "#a", "tabId": float64(1)},
 			wantText:    "Clicked #a",
 		},
 		{

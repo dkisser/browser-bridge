@@ -81,7 +81,11 @@ function mockResultFor(
 ): CommandResultMap[CommandType] {
   switch (command) {
     case 'click':
-      return { clicked: stringParam(params, 'selector') };
+      return {
+        clicked: stringParam(params, 'selector'),
+        url_changed: false,
+        target_intact: true,
+      };
     case 'type':
       return { typed: stringParam(params, 'text') };
     case 'gettext':

@@ -155,7 +155,11 @@ function mockResultFor(
 ): CommandResultMap[CommandType] {
   switch (cmd) {
     case 'click':
-      return { clicked: stringParam(params, 'selector') };
+      return {
+        clicked: stringParam(params, 'selector'),
+        url_changed: false,
+        target_intact: true,
+      };
     case 'type':
       return { typed: stringParam(params, 'text') };
     case 'select':
@@ -1000,7 +1004,11 @@ describe('takeover is re-checked at the execution point', () => {
       makeCommand('click', 1, { selector: '#a' }),
     );
 
-    expect(result).toEqual({ clicked: '#a' });
+    expect(result).toEqual({
+      clicked: '#a',
+      url_changed: false,
+      target_intact: true,
+    });
     expect(sentToContentScript.length).toBeGreaterThan(0);
   });
 
@@ -1012,7 +1020,11 @@ describe('takeover is re-checked at the execution point', () => {
       makeCommand('click', 1, { selector: '#a' }),
     );
 
-    expect(result).toEqual({ clicked: '#a' });
+    expect(result).toEqual({
+      clicked: '#a',
+      url_changed: false,
+      target_intact: true,
+    });
     expect(sentToContentScript.length).toBeGreaterThan(0);
   });
 
