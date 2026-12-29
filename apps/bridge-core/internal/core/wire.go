@@ -154,6 +154,21 @@ type WaitParams struct {
 // struct, and the rest are rendered from ResponsePayload.Message. Declaring
 // shapes for those would be unused code, not contract coverage.
 
+// PostActionFacts is PostActionFacts in packages/shared/src/types.ts: what an
+// element-addressing command observed in the page at response time
+// (ADR-0067). Pointer booleans so an older extension that omits the fields
+// stays absent rather than reading as false.
+type PostActionFacts struct {
+	URLChanged   *bool `json:"url_changed"`
+	TargetIntact *bool `json:"target_intact"`
+}
+
+// ClickResult is ClickResult in packages/shared/src/types.ts.
+type ClickResult struct {
+	Clicked string `json:"clicked"`
+	PostActionFacts
+}
+
 // GettextResult is GettextResult. `text` is `string | null` on the TS side, so
 // a null decodes into the nil pointer rather than an empty string.
 type GettextResult struct {

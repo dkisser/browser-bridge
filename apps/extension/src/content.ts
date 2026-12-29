@@ -745,8 +745,19 @@ function executeCommand(
   switch (command) {
     case 'click': {
       const el = target();
+      // Read the facts at response time: navigation commits asynchronously,
+      // so an unchanged URL is not "the action failed", and an intact target
+      // is not "the result is correct" (ADR-0067). The baseline is taken
+      // immediately before acting, so an earlier URL change is not counted.
+      const urlBefore = location.href;
+      const signatureBefore = signature(el);
       (el as HTMLElement).click();
-      return { clicked: params.selector as string };
+      return {
+        clicked: params.selector as string,
+        url_changed: location.href !== urlBefore,
+        target_intact:
+          el.getRootNode() === document && signature(el) === signatureBefore,
+      };
     }
 
     case 'type': {

@@ -4,7 +4,9 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -510,11 +512,41 @@ func (s *MCPServer) executeTabSwitch(ctx context.Context, req *mcp.CallToolReque
 // --- Interaction ---
 
 func (s *MCPServer) executeClick(ctx context.Context, req *mcp.CallToolRequest, args selectorTabArgs) (*mcp.CallToolResult, any, error) {
-	return s.runMessageTool(ctx, req, "click", commandSpec{
+	result, fail := s.dispatch(ctx, req, "click", commandSpec{
 		name:   "click",
 		tabID:  args.TabID,
 		params: selectorTabParams{DOMGuard: args.guard(), Selector: args.Selector, TabID: args.TabID},
-	}, args.TimeoutMS, "Click failed", fmt.Sprintf("Clicked %s", args.Selector))
+	}, args.TimeoutMS, "Click failed")
+	if fail != nil {
+		return fail, nil, nil
+	}
+	text := fmt.Sprintf("Clicked %s", args.Selector)
+	if result.Message != "" {
+		text = result.Message
+	}
+	return toolText(appendLearning(appendClickFacts(text, result.Data), result)), nil, nil
+}
+
+// appendClickFacts shows the post-action facts the extension read in the page
+// at response time (ADR-0067). They report what the page looked like, never
+// whether the action worked or the result is correct; an extension response
+// without them keeps the plain acknowledgement.
+func appendClickFacts(text string, data json.RawMessage) string {
+	var click clickResult
+	if len(data) == 0 || json.Unmarshal(data, &click) != nil {
+		return text
+	}
+	var facts []string
+	if click.URLChanged != nil {
+		facts = append(facts, fmt.Sprintf("url_changed: %t", *click.URLChanged))
+	}
+	if click.TargetIntact != nil {
+		facts = append(facts, fmt.Sprintf("target_intact: %t", *click.TargetIntact))
+	}
+	if len(facts) == 0 {
+		return text
+	}
+	return text + "\n" + strings.Join(facts, ", ")
 }
 
 func (s *MCPServer) executeType(ctx context.Context, req *mcp.CallToolRequest, args typeArgs) (*mcp.CallToolResult, any, error) {
