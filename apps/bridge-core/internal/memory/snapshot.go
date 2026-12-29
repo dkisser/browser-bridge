@@ -9,26 +9,6 @@ import (
 	"strings"
 )
 
-// This file turns a Snapshot response (the pseudo-tree text, ADR-0001) into the
-// structure a card is built from. It is the boundary that ADR-0018 draws: the
-// parser keeps *addressable structure* and throws away page prose.
-//
-// What survives: depth, role, heading level, the accessible name of a control,
-// the two attributes the extension keeps (href on links, name on form fields,
-// per content.ts collectAttrs), and the ref.
-//
-// What does not survive: every `text` line (that is page prose), every
-// `generic` line with no name and no attributes (it carries no information the
-// snapshot filter would not have dropped anyway), and — for the page's
-// structural hash — names and refs themselves, since both are unstable: refs
-// are renumbered on every snapshot, and a heading's wording changes whenever
-// marketing does.
-//
-// The name of a *control* is kept (truncated) because a predicate has nothing
-// to match on without it. The prose of the page does not. That is the
-// distinction ADR-0018 leaves to the shape of the data rather than to a filter
-// written later.
-
 // maxNameLen is the length a name is truncated to before it is stored on disk
 // or matched against. The extension's own TIER1_TEXT_MAX_CHARS happens to be 40
 // too, but this is not dependent on it: the value is chosen here so that a name
@@ -88,14 +68,6 @@ type pageNode struct {
 	kids  int
 }
 
-// PageDigest is the structural reduction of one snapshot: the nodes worth
-// remembering, plus a shape hash that is blind to names and refs.
-//
-// The page title is deliberately NOT here. It is verbatim page content —
-// "Inbox (3) - someone@gmail.com - Gmail" carries an address — it is not used
-// for matching anything, and ADR-0018's claim is that no page text reaches
-// disk. The URL is kept because it is a handle the agent navigated to, not
-// something the page said.
 type PageDigest struct {
 	URL       string    `json:"url,omitempty"`
 	Tier      int       `json:"tier,omitempty"`

@@ -116,11 +116,17 @@ get_text(recall_id="r_2f9c", tab_id=101)
 ```
 
 **Pass:** the read returns the same content it would have returned with the
-selector typed in. The extension rechecked the host, the path and the landmark
-mask before reading anything, and it refused the read when they did not match —
-it never widened a scoped read to the whole page. A refusal names its reason
-(`Recalled strategy does not apply to this page`, `recall_scope_mismatch`); it
-is a refusal, not a fallback.
+selector typed in. On the **recall-id** path the extension rechecked the host,
+the path and the landmark mask before reading anything, and it refused the read
+when they did not match — it never widened a scoped read to the whole page. A
+refusal names its reason (`Recalled strategy does not apply to this page`,
+`recall_scope_mismatch`); it is a refusal, not a fallback.
+
+The **CLI selector** path cannot pass that half: the CLI reads the store in its
+own process and cannot mint a recall id, so the selector it prints carries no
+scope, and a read issued with it is an ordinary read — scoped to the selector,
+never widened, but not checked against the view the strategy was learned on.
+Check the recheck on MCP.
 
 **Fail if** the read returned the whole page, or content from a different view.
 That is the failure the recheck exists to prevent.
@@ -166,7 +172,10 @@ grep -rF "$SENTENCE" ~/.browser-bridge/data/ \
   || echo "OK: nothing on disk"
 ```
 
-**Pass:** `OK`.
+**Pass:** `OK`, or a match whose only location is a control's accessible name
+inside the `page` digest of a `stream.jsonl` record — that is the one place a
+page's words are expected on disk (last bullet below). Any other match is a
+leak.
 
 If it leaks, which file matched is the location of the bug:
 `stream.jsonl` means the capture path wrote it, `cards/<host>.json` means the
@@ -176,6 +185,10 @@ strategy was copied out of the trace. What should be there instead:
 - a selector is its *shape*: `[data-message-subject=…]`, never the literal
 - the browser's error message is not stored at all; only the error code is
 - `type`'s text appears as a length, never as text
+- a control's accessible name **is** kept — the label of a link or button the
+  snapshot could address, truncated to 40 characters — because a name is what
+  says which control a record is about. Prose, the page title and anything
+  typed are not.
 
 ## 6. Does it help a real agent? (needs an MCP client)
 

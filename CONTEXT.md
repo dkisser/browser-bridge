@@ -30,6 +30,22 @@ _Avoid_: business identity
 A short handle (`@e12`) assigned to an element when it appears in a Snapshot; every element-addressing command accepts it in place of a selector. Within one document, a Ref stays with the same DOM element while its target semantics remain unchanged. It resolves only while that element belongs to the document and was indexed by the latest successful tree snapshot, including a scoped one. Take a new Snapshot after navigation and send its Document ID on every Ref access (ADR-0050).
 _Avoid_: locator, xpath, element id
 
+**Pre-execution guard**:
+A check the extension runs before an action and refuses it when the observation it was issued against no longer holds: the Document ID, a Ref's observed Target semantics, `expected`. It says nothing about what the action will do.
+_Avoid_: validation, preflight, safety check
+
+**Post-action verification**:
+The facts an action's own response reports about the page after it ran — whether the URL changed, whether the target survived with unchanged semantics, whether a typed value landed. An observation of the page, never a claim about the site (ADR-0067; decided, not implemented).
+_Avoid_: result check, assertion, confirmation
+
+**Table skeleton**:
+What a table renders as in the default Snapshot: the table's own line with a Ref, its column names, one or two Sample rows and a note line — enough to locate the container, never the data itself (ADR-0066; decided, not implemented).
+_Avoid_: table summary, table preview, structured read
+
+**Sample row**:
+One or two real rows a Table skeleton carries, so a reader can tell whether it is the table they meant. Read as data by the agent and never written to disk, because rows and cells carry no Ref.
+_Avoid_: example row, preview row
+
 ### System shape
 
 **Inbound adapter**:
@@ -100,6 +116,10 @@ _Avoid_: log, debug log, diagnostics
 The durable record of what the agent did in the browser and when — the accountability counterpart to Approval and Takeover (planned, not yet implemented; the Trace is its raw material). Data, not an Operational log: preserved across upgrades, never rotated away, and read by the user rather than by developers.
 _Avoid_: audit log, activity log
 
+**Failure run**:
+The measured unit of wasted effort: consecutive failed round trips sharing a tab and a command, ended by a success. Derived from the Trace at read time and never written to it; a proxy for repeated judgement, not a measure of model turns (ADR-0068; decided, not implemented).
+_Avoid_: retry chain, attempt chain, error streak
+
 ### Learned knowledge
 
 See the [learning glossary](GLOSSARY.md) for the distinction between Trace, Site Knowledge, Read Strategy, Page View and Routine.
@@ -107,7 +127,7 @@ See the [learning glossary](GLOSSARY.md) for the distinction between Trace, Site
 Every single `snapshot`, `gettext` or `gethtml` reports a service-computed `learningEligibility` (`candidate`, `recall_only` or `none`) with a page-free reason code, using the same classifier that validates `memory_feedback` (ADR-0062). Feedback failures return distinct codes (`unknown_operation`, `read_not_learnable`, `purpose_required`, `invalid_purpose`) with a next-step hint; fixing a purpose can retry the same Operation ID. One admission function decides whether a strategy may become knowledge: candidate creation, recommendation, recall and offline rendering all go through it (ADR-0065). Candidate selectors admit compound structural CSS — classes and equality tests against the WAI-ARIA role vocabulary — but not the presence form (`[id]`) and not arbitrary attribute values; purposes admit 1–64 runes of letters, digits, spaces and ordinary sentence punctuation while rejecting accounts, URLs, host names, IDs and markup (ADR-0063, ADR-0065). That metadata is learning plumbing, not memory: it says whether a read can be remembered, never what the control plane believes about the site (ADR-0064).
 
 **Trace**:
-The append-only record of what the agent actually did in the browser, captured at the Control plane and reduced to structure: the commands issued, their outcome, and a structural digest of the page — never page text, never what the user typed. The raw material a Memory is derived from, and preserved after derivation. An Operational log answers "why is it misbehaving"; a Trace answers "what did the agent do, and did it work". The Audit trail is a view over a Trace, not a separate record.
+The append-only record of what the agent actually did in the browser, captured at the Control plane and reduced to structure: the commands issued, their outcome, and a structural digest of the page — never the page's prose, never its title, never what the user typed; the accessible name of an addressable control is kept, truncated to 40 characters, because it is what identifies the control a record is about. The raw material a Memory is derived from, and preserved after derivation. An Operational log answers "why is it misbehaving"; a Trace answers "what did the agent do, and did it work". The Audit trail is a view over a Trace, not a separate record.
 _Avoid_: log, event log, session log, history
 
 **Memory**:

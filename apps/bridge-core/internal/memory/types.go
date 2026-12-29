@@ -324,28 +324,6 @@ func ViewDigest(host, path string) string {
 	return fingerprint(host + "\n" + path)
 }
 
-// redactArgs reduces a command's params to the structural facts worth
-// recording. This is the other half of ADR-0018: what the user typed never
-// reaches disk, and neither does what the page said.
-//
-// An *allowlist*, and that is the whole design. It was an exclusion list —
-// four keys handled, everything else copied verbatim through `default` — which
-// meant the safety property was "no key anyone has thought of yet carries
-// something private". Three ways that fails, all of them silent:
-//
-//   - A new command with a new key. A `fill_form` that carries
-//     `fields: {pass: "..."}` is the obvious next one, and nothing about adding
-//     it would prompt anyone to come back here.
-//   - Nesting. Only the top level is inspected, so a map or slice under any
-//     unrecognised key is stored whole, with everything inside it.
-//   - A renamed or aliased key. `text` is reduced; `content`, `body` and
-//     `query` are not.
-//
-// The cost of the allowlist is that a genuinely useful structural field is
-// dropped until someone adds it on purpose. That is the right way round: a
-// missing field costs a slightly poorer card, and a leaked one costs a
-// credential on disk in a file that outlives the visit — and, with a
-// compression endpoint configured, in a request that leaves the machine.
 func redactArgs(command string, args map[string]any) map[string]any {
 	if len(args) == 0 {
 		return nil

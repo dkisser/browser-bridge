@@ -283,8 +283,11 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 			"the recall_id that executes it. Pass no url to get every strategy for the host, labelled as " +
 			"matched to no page. " +
 			"The conditions are UNVERIFIED: a pull reads the store and checks nothing against a page, so a " +
-			"strategy is a hypothesis until it matches. Execute one by its recall_id or by its stored " +
-			"structural selector; either way the read is checked against the page before it reads anything. " +
+			"strategy is a hypothesis until it matches. Execute one by its recall_id — that is the only form " +
+			"that carries the strategy's scope, and the extension rechecks host, path and landmarks before it " +
+			"reads, refusing on a mismatch and never widening the read to the whole page. A stored structural " +
+			"selector issued on its own is an ordinary read: scoped to that selector, never widened, but not " +
+			"checked against the view the strategy was learned on. " +
 			"Any human-written site guide for the host follows the strategies. " +
 			"\"no strategies for <host>\" is a normal answer, not a failure — carry on without one. " +
 			"Pass raw=true for the structured pull instead of the rendering. " +
