@@ -169,6 +169,32 @@ link [A] href="/a" @e1
 	}
 }
 
+// ADR-0066: the table's own line carries a Ref and enters the page digest;
+// rows and cells never do, so sample cell text cannot reach the store.
+func TestParseSnapshotKeepsTableButNotRowsOrCells(t *testing.T) {
+	d := digestOfText(t, `Page: Orders | https://shop.example.com/
+table @e1
+  row
+    cell [Order]
+    cell [First row sample]
+`)
+	var table *NodeSig
+	for i := range d.Nodes {
+		if d.Nodes[i].Role == "row" || d.Nodes[i].Role == "cell" {
+			t.Fatalf("a %s node entered the digest: %+v", d.Nodes[i].Role, d.Nodes[i])
+		}
+		if d.Nodes[i].Role == "table" {
+			table = &d.Nodes[i]
+		}
+	}
+	if table == nil {
+		t.Fatalf("table node missing from the digest: %+v", d.Nodes)
+	}
+	if table.Ref != "e1" {
+		t.Errorf("table ref = %q, want e1", table.Ref)
+	}
+}
+
 func TestParseHandlesAwkwardNames(t *testing.T) {
 	// formatName does not escape anything, so a label carrying a quote, a
 	// bracket or an at-sign must not derail the tail parse.

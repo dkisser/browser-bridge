@@ -17,8 +17,8 @@ test('DOM commands bind the original document, element and observed semantics', 
       textContent,
       nodeType: 1,
       id: '',
-      attributes: [],
-      childNodes: [],
+      attributes: [] as { name: string; value: string }[],
+      childNodes: [] as unknown[],
       checkVisibility: () => true,
       getRootNode: (): object => document,
       getAttribute: (name: string) => attrs.get(name) ?? null,
@@ -56,6 +56,7 @@ test('DOM commands bind the original document, element and observed semantics', 
     },
     location: { href: 'https://example.test/' },
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    HTMLElement: class {},
   };
   const saved = Object.getOwnPropertyDescriptors(globalThis);
   let documentId: string | undefined;
@@ -157,6 +158,56 @@ test('DOM commands bind the original document, element and observed semantics', 
     link.href = 'https://example.test/2';
     expect((await send('click', linkRef)).status).toBe('error');
     expect(clicks).toEqual(['B']);
+
+    const cellText = { nodeType: 3, textContent: 'Cell text' };
+    const button = element('BUTTON', 'More');
+    const cell = {
+      ...element('TD'),
+      id: 'cell-1',
+      attributes: [{ name: 'data-cell', value: '1' }],
+      childNodes: [button, cellText],
+    };
+    const row = {
+      ...element('TR'),
+      id: 'row-1',
+      attributes: [{ name: 'data-row', value: '1' }],
+      childNodes: [cell],
+    };
+    const table = { ...element('TABLE'), childNodes: [row] };
+    body.childNodes = [table];
+    const tableSnapshot = await send('snapshot');
+    if (tableSnapshot.status === 'error') throw new Error(tableSnapshot.error);
+    const tableText = tableSnapshot.data.snapshot;
+    const tableRef = tableText.match(/^table[^\n]* @(e\d+)$/m)?.[1];
+    expect(tableRef).toBeDefined();
+    expect(tableText).toContain('\n  button [More] @');
+    expect(tableText).not.toMatch(/^\s*(row|cell)\b/m);
+    const buttonRef = tableText.match(/button \[More\] @(e\d+)/)?.[1];
+    expect(buttonRef).toBeDefined();
+    expect((await send('click', `@${buttonRef}`)).status).toBe('ok');
+    expect(clicks).toEqual(['B', 'More']);
+
+    const fullSnapshot = await send('snapshot', undefined, { filter: 'full' });
+    if (fullSnapshot.status === 'error') throw new Error(fullSnapshot.error);
+    const fullLines = fullSnapshot.data.snapshot.split('\n');
+    const fullTable = fullLines.find((line) => /^table\b/.test(line));
+    expect(fullTable).toContain(`@${tableRef}`);
+    const rowLine = fullLines.find((line) => /^\s*row\b/.test(line));
+    const cellLine = fullLines.find((line) => /^\s*cell\b/.test(line));
+    expect(rowLine).toBeDefined();
+    expect(cellLine).toBeDefined();
+    expect(rowLine).not.toContain('@');
+    expect(cellLine).not.toContain('@');
+
+    const read = await send('gettext', `@${tableRef}`);
+    if (read.status === 'error') throw new Error(read.error);
+    expect(read.data.text).toBe('Cell text');
+    expect(
+      (await send('gettext', `@${tableRef}`, { documentId: 'other-document' }))
+        .status,
+    ).toBe('error');
+    table.setAttribute('aria-label', 'Orders');
+    expect((await send('gettext', `@${tableRef}`)).status).toBe('error');
   } finally {
     for (const key of Object.keys(globals)) {
       if (saved[key]) Object.defineProperty(globalThis, key, saved[key]);

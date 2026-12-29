@@ -335,6 +335,7 @@ const REF_ROLES = new Set<SnapshotRole>([
   'combobox',
   'heading',
   'img',
+  'table',
 ]);
 
 interface WalkState {
@@ -502,8 +503,12 @@ function collectAttrs(
   return Object.keys(attrs).length > 0 ? attrs : undefined;
 }
 
+// Rows and cells never get a Ref even when they carry an id or data-*
+// attribute: they are structure, not targets, and a Ref is what feeds the
+// page digest, where sample cell text must not land (ADR-0066).
 function isNotable(el: Element, role: SnapshotRole): boolean {
   if (REF_ROLES.has(role)) return true;
+  if (role === 'row' || role === 'cell') return false;
   if (el.id !== '') return true;
   for (const attr of Array.from(el.attributes)) {
     if (attr.name.startsWith('data-')) return true;
