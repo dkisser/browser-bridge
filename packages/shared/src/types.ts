@@ -140,15 +140,22 @@ export interface PostActionFacts {
   target_intact: boolean;
 }
 
+// type and select also report whether the value they wrote read back from
+// the control at response time: a masked or rejecting control can hold
+// something other than the value that was written.
+export interface ValueReadbackFact {
+  value_read_back: boolean;
+}
+
 export interface ClickResult extends PostActionFacts {
   clicked: string;
 }
 
-export interface TypeResult {
+export interface TypeResult extends PostActionFacts, ValueReadbackFact {
   typed: string;
 }
 
-export interface SelectResult {
+export interface SelectResult extends PostActionFacts, ValueReadbackFact {
   selected: string;
 }
 

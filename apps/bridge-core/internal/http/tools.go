@@ -123,6 +123,21 @@ func (s *MCPServer) runMessageTool(ctx context.Context, req *mcp.CallToolRequest
 	return toolText(appendLearning(okFallback, result)), nil, nil
 }
 
+// runPostActionTool is runMessageTool for the acting commands, with the
+// post-action facts line inserted between the acknowledgement and any
+// learning note.
+func (s *MCPServer) runPostActionTool(ctx context.Context, req *mcp.CallToolRequest, toolName string, spec commandSpec, timeoutMS *int, errFallback, okFallback string, appendFacts func(string, json.RawMessage) string) (*mcp.CallToolResult, any, error) {
+	result, fail := s.dispatch(ctx, req, toolName, spec, timeoutMS, errFallback)
+	if fail != nil {
+		return fail, nil, nil
+	}
+	text := okFallback
+	if result.Message != "" {
+		text = result.Message
+	}
+	return toolText(appendLearning(appendFacts(text, result.Data), result)), nil, nil
+}
+
 // channelSender is the core.TextSender half of the in-process
 // sendCommand: it captures the single response envelope the router routes
 // back for the command's id.
@@ -512,45 +527,60 @@ func (s *MCPServer) executeTabSwitch(ctx context.Context, req *mcp.CallToolReque
 // --- Interaction ---
 
 func (s *MCPServer) executeClick(ctx context.Context, req *mcp.CallToolRequest, args selectorTabArgs) (*mcp.CallToolResult, any, error) {
-	result, fail := s.dispatch(ctx, req, "click", commandSpec{
+	return s.runPostActionTool(ctx, req, "click", commandSpec{
 		name:   "click",
 		tabID:  args.TabID,
 		params: selectorTabParams{DOMGuard: args.guard(), Selector: args.Selector, TabID: args.TabID},
-	}, args.TimeoutMS, "Click failed")
-	if fail != nil {
-		return fail, nil, nil
-	}
-	text := fmt.Sprintf("Clicked %s", args.Selector)
-	if result.Message != "" {
-		text = result.Message
-	}
-	return toolText(appendLearning(appendClickFacts(text, result.Data), result)), nil, nil
+	}, args.TimeoutMS, "Click failed", fmt.Sprintf("Clicked %s", args.Selector), appendClickFacts)
 }
 
-// appendClickFacts shows the post-action facts the extension read in the page
-// at response time (ADR-0067). They report what the page looked like, never
-// whether the action worked or the result is correct; an extension response
-// without them keeps the plain acknowledgement.
+// postActionFactsLine shows the post-action facts the extension read in the
+// page at response time (ADR-0067). They report what the page looked like,
+// never whether the action worked or the result is correct; an extension
+// response without them keeps the plain acknowledgement.
+func postActionFactsLine(text string, facts core.PostActionFacts, valueReadBack *bool) string {
+	var rendered []string
+	if facts.URLChanged != nil {
+		rendered = append(rendered, fmt.Sprintf("url_changed: %t", *facts.URLChanged))
+	}
+	if facts.TargetIntact != nil {
+		rendered = append(rendered, fmt.Sprintf("target_intact: %t", *facts.TargetIntact))
+	}
+	if valueReadBack != nil {
+		rendered = append(rendered, fmt.Sprintf("value_read_back: %t", *valueReadBack))
+	}
+	if len(rendered) == 0 {
+		return text
+	}
+	return text + "\n" + strings.Join(rendered, ", ")
+}
+
 func appendClickFacts(text string, data json.RawMessage) string {
 	var click clickResult
 	if len(data) == 0 || json.Unmarshal(data, &click) != nil {
 		return text
 	}
-	var facts []string
-	if click.URLChanged != nil {
-		facts = append(facts, fmt.Sprintf("url_changed: %t", *click.URLChanged))
-	}
-	if click.TargetIntact != nil {
-		facts = append(facts, fmt.Sprintf("target_intact: %t", *click.TargetIntact))
-	}
-	if len(facts) == 0 {
+	return postActionFactsLine(text, click.PostActionFacts, nil)
+}
+
+func appendTypeFacts(text string, data json.RawMessage) string {
+	var typed typeResult
+	if len(data) == 0 || json.Unmarshal(data, &typed) != nil {
 		return text
 	}
-	return text + "\n" + strings.Join(facts, ", ")
+	return postActionFactsLine(text, typed.PostActionFacts, typed.ValueReadBack)
+}
+
+func appendSelectFacts(text string, data json.RawMessage) string {
+	var selected selectResult
+	if len(data) == 0 || json.Unmarshal(data, &selected) != nil {
+		return text
+	}
+	return postActionFactsLine(text, selected.PostActionFacts, selected.ValueReadBack)
 }
 
 func (s *MCPServer) executeType(ctx context.Context, req *mcp.CallToolRequest, args typeArgs) (*mcp.CallToolResult, any, error) {
-	return s.runMessageTool(ctx, req, "type", commandSpec{
+	return s.runPostActionTool(ctx, req, "type", commandSpec{
 		name:  "type",
 		tabID: args.TabID,
 		params: typeParams{
@@ -560,11 +590,11 @@ func (s *MCPServer) executeType(ctx context.Context, req *mcp.CallToolRequest, a
 			Submit:   args.Submit,
 			TabID:    args.TabID,
 		},
-	}, args.TimeoutMS, "Type failed", fmt.Sprintf("Typed into %s", args.Selector))
+	}, args.TimeoutMS, "Type failed", fmt.Sprintf("Typed into %s", args.Selector), appendTypeFacts)
 }
 
 func (s *MCPServer) executeSelect(ctx context.Context, req *mcp.CallToolRequest, args selectArgs) (*mcp.CallToolResult, any, error) {
-	return s.runMessageTool(ctx, req, "select", commandSpec{
+	return s.runPostActionTool(ctx, req, "select", commandSpec{
 		name:  "select",
 		tabID: args.TabID,
 		params: selectParams{
@@ -573,7 +603,7 @@ func (s *MCPServer) executeSelect(ctx context.Context, req *mcp.CallToolRequest,
 			Value:    args.Value,
 			TabID:    args.TabID,
 		},
-	}, args.TimeoutMS, "Select failed", fmt.Sprintf("Selected %s in %s", args.Value, args.Selector))
+	}, args.TimeoutMS, "Select failed", fmt.Sprintf("Selected %s in %s", args.Value, args.Selector), appendSelectFacts)
 }
 
 func (s *MCPServer) executeScroll(ctx context.Context, req *mcp.CallToolRequest, args scrollArgs) (*mcp.CallToolResult, any, error) {
