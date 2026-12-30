@@ -172,9 +172,9 @@ test('renders header names, one or two sample rows and a note with the rendered 
     expect(lines[0]).toBe('Page: tables | https://example.test/');
     expect(lines[1]).toMatch(/^table @e\d+$/);
     expect(lines.slice(2)).toEqual([
-      '  header: Order | Status',
-      '  row: #1001 | Paid',
-      '  row: #1002 | Open',
+      '  Header: Order | Status',
+      '  Row: #1001 | Paid',
+      '  Row: #1002 | Open',
       '  Note: sample only - showing 2 of 3 rendered rows; use get_text for all data',
     ]);
     const note = lines.find((line) => line.includes('Note:')) ?? '';
@@ -201,13 +201,13 @@ test('gives each table its own note indented under its own table', async () => {
       'Page: tables | https://example.test/',
       'generic [Panel]',
       '  table @e1',
-      '    header: Order',
-      '    row: #1',
-      '    row: #2',
+      '    Header: Order',
+      '    Row: #1',
+      '    Row: #2',
       '    Note: sample only - showing 2 of 3 rendered rows; use get_text for all data',
       '  table @e2',
-      '    header: Name',
-      '    row: Widget',
+      '    Header: Name',
+      '    Row: Widget',
       '    Note: sample only - showing 1 of 1 rendered rows; use get_text for all data',
     ]);
   } finally {
@@ -262,7 +262,7 @@ test('keeps row, cell and sample text lines free of refs even with id or data-* 
       expect(line).not.toContain('@');
     }
     expect(snapshot).not.toMatch(/^\s*(row|cell)(\s|@|$)/m);
-    expect(snapshot).toContain('  row: #1001 | Paid');
+    expect(snapshot).toContain('  Row: #1001 | Paid');
   } finally {
     script.restore();
   }

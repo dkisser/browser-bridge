@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import {
   DEFAULT_INTERACTIVE_MAX_CHARS,
   DEFAULT_SNAPSHOT_MAX_CHARS,
@@ -317,13 +318,41 @@ describe('renderSnapshotTree', () => {
           [
             'Page: Example | https://example.com',
             'table @e1',
-            '  header: Order | Status',
-            '  row: #1001 | Paid',
-            '  row: #1002 | Open',
+            '  Header: Order | Status',
+            '  Row: #1001 | Paid',
+            '  Row: #1002 | Open',
             '  Note: sample only - showing 2 of 3 rendered rows; use get_text for all data',
           ].join('\n'),
         );
         expect(result.nodes_emitted).toBe(5);
+      });
+
+      it('keeps the cross-language fixture equal to the renderer output', () => {
+        const tree = node({
+          role: 'generic',
+          children: [
+            table(
+              [
+                ['Order', 'Status'],
+                ['#1001', 'Paid @e12'],
+                ['#1002', 'Open'],
+                ['#1003', 'Shipped'],
+              ],
+              'e1',
+            ),
+          ],
+        });
+        const fixture = readFileSync(
+          new URL(
+            '../../../apps/bridge-core/internal/memory/testdata/table-skeleton.txt',
+            import.meta.url,
+          ),
+          'utf8',
+        );
+        const meta = { title: 'Orders', url: 'https://shop.example.com/' };
+        expect(renderSnapshotTree(tree, 3000, meta).snapshot + '\n').toBe(
+          fixture,
+        );
       });
 
       it('gives each table its own note indented under its own table', () => {
@@ -346,13 +375,13 @@ describe('renderSnapshotTree', () => {
             'Page: Example | https://example.com',
             'generic [Panel]',
             '  table @e1',
-            '    header: Order',
-            '    row: #1',
-            '    row: #2',
+            '    Header: Order',
+            '    Row: #1',
+            '    Row: #2',
             '    Note: sample only - showing 2 of 3 rendered rows; use get_text for all data',
             '  table @e2',
-            '    header: Name',
-            '    row: Widget',
+            '    Header: Name',
+            '    Row: Widget',
             '    Note: sample only - showing 1 of 1 rendered rows; use get_text for all data',
           ].join('\n'),
         );
@@ -412,13 +441,13 @@ describe('renderSnapshotTree', () => {
         const skeleton = (lines: string[]) =>
           lines.filter(
             (line) =>
-              line.trimStart().startsWith('header:') ||
-              line.trimStart().startsWith('row:') ||
+              line.trimStart().startsWith('Header:') ||
+              line.trimStart().startsWith('Row:') ||
               line.includes('Note:'),
           );
         expect(skeleton(full)).toEqual([
-          '  header: Order | Status',
-          '  row: #1001 | Paid',
+          '  Header: Order | Status',
+          '  Row: #1001 | Paid',
           '  Note: sample only - showing 1 of 1 rendered rows; use get_text for all data',
         ]);
         expect(skeleton(cut)).toEqual(skeleton(full));
@@ -439,8 +468,8 @@ describe('renderSnapshotTree', () => {
         });
         const result = renderSnapshotTree(tree, 3000, META, 'full');
         expect(result.snapshot).not.toContain('Note:');
-        expect(result.snapshot).not.toContain('header:');
-        expect(result.snapshot).not.toContain('row:');
+        expect(result.snapshot).not.toContain('Header:');
+        expect(result.snapshot).not.toContain('Row:');
         expect(result.snapshot).toContain('table @e1');
       });
     });

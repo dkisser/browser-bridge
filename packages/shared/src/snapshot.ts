@@ -178,10 +178,11 @@ function collectRowCells(row: SnapshotNode): string[] {
   return cells;
 }
 
-// The note starts with a capital so the memory-side parser reads an empty
-// role token and drops the line: our own output must not enter the page's
-// structure or its shape fingerprint (ADR-0066). It carries no Ref, like
-// every other skeleton line, so sample cell text never reaches the digest.
+// Every skeleton line starts with a capital so the memory-side parser reads
+// an empty role token and drops the line: our own output must not enter the
+// page's structure or its shape fingerprint (ADR-0066, ADR-0069). None of the
+// lines carries a Ref, so sample cell text never reaches the digest either —
+// not even cell text ending in " @e12".
 function tableSkeletonLines(
   table: SnapshotNode,
   depth: number,
@@ -195,7 +196,7 @@ function tableSkeletonLines(
   if (header !== undefined) {
     const names = collectRowCells(header);
     if (names.some((name) => name !== '')) {
-      lines.push(`${indent}header: ${names.join(' | ')}`);
+      lines.push(`${indent}Header: ${names.join(' | ')}`);
     }
   }
   const samples = dataRows
@@ -203,7 +204,7 @@ function tableSkeletonLines(
     .filter((cells) => cells.some((content) => content !== ''))
     .slice(0, 2);
   for (const cells of samples) {
-    lines.push(`${indent}row: ${cells.join(' | ')}`);
+    lines.push(`${indent}Row: ${cells.join(' | ')}`);
   }
   const note = walkTruncated
     ? 'Note: sample only - page walk truncated; use get_text for all data'
