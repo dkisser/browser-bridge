@@ -67,7 +67,7 @@ export function OriginsPanel({
     LEVELS.filter((level) => grant[level] !== undefined).map((level) => ({
       origin,
       level,
-      scope: grant[level] as 'always' | 'session',
+      scope: grant[level] as OriginGrantScope,
     })),
   );
   const deniedRows = Object.entries(deniedOrigins).map(([origin, scope]) => ({
@@ -122,7 +122,7 @@ export function OriginsPanel({
       {grantRows.length === 0 &&
       deniedRows.length === 0 &&
       stanceRows.length === 0 ? (
-        <EmptyState text="No origins approved or denied yet." />
+        <EmptyState text="No origins granted, denied or dismissed yet." />
       ) : (
         <>
           {grantRows.map((entry) => (

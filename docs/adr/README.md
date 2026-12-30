@@ -89,9 +89,7 @@ ADR records what changed since. Read the chain, not just the newest file.
 | [0068](./0068-a-failure-run-is-the-unit-we-can-measure.md) | A failure run is the unit we can measure | 0054, 0020, 0048 |
 | [0069](./0069-the-first-table-skeleton-and-post-action-facts.md) | The first version of the table skeleton and post-action facts | 0066, 0067 |
 
-## Authorization and host visibility (0070+)
-
-All five are **decided, not implemented**.
+## Authorization, host visibility and command metadata (0070+)
 
 | # | Decision | Amends |
 |---|----------|--------|
@@ -100,6 +98,7 @@ All five are **decided, not implemented**.
 | [0072](./0072-a-dismissal-is-a-revocable-stance.md) | A dismissal is a revocable stance, on every card | [0040](./0040-dismissal-is-a-stance-the-agent-can-read.md) |
 | [0073](./0073-a-one-shot-grant-is-consumed-on-success.md) | A one-shot grant is consumed on success | [0007](./0007-working-scope-not-per-command-tiers.md) |
 | [0074](./0074-the-host-can-see-read-only-and-grants.md) | The host can see what is read-only and what is granted | |
+| [0075](./0075-the-batch-table-is-pinned-to-the-manifest.md) | The batch table is pinned to the manifest | [0048](./0048-one-owner-per-concern.md) |
 
 ## The foundations (0001–0016)
 

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 // last-writer-wins window over the whole state object. The side panel used to
 // write chrome.storage.local directly, which meant a UI write could race a
 // command: whoever wrote last silently restored the other's fields — including
-// a singleUse grant the service worker had just consumed, turning a one-shot
+// a one-shot grant the service worker had just consumed, turning a one-time
 // approval into a reusable one, or dropping the user's takeover toggle.
 //
 // The fix routes every UI mutation through a `policy_op` message the service

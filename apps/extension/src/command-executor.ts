@@ -477,7 +477,15 @@ async function executeCommandBody(
       if (typeof requested !== 'string' || requested === '') {
         throw new Error('policy:status requires an origin');
       }
-      const origin = originOf(requested) ?? requested;
+      // Reject anything that is not an http(s) origin instead of echoing it
+      // back: a guessed value can never match a stored key, and the result
+      // would answer for an origin the policy can never hold (ADR-0074).
+      const origin = originOf(requested);
+      if (origin === null) {
+        throw new Error(
+          `policy:status requires an http(s) origin: ${requested}`,
+        );
+      }
       const state = await getPolicyState();
       const grant = state.origins[origin];
       return {

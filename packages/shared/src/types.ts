@@ -110,16 +110,17 @@ export interface PageinfoResult {
 
 // One level of an Origin grant as the read-only policy query reports it
 // (ADR-0074): `none` when the origin has no grant for that level, otherwise
-// the scope the human granted (ADR-0070).
-export type GrantLevel = 'none' | 'session' | 'always';
+// the scope the human granted (ADR-0070). The name says "scope" because
+// `level` in the domain vocabulary is read or write, not session/always.
+export type GrantScopeReport = 'none' | 'session' | 'always';
 
 // The answer of `policy:status`: the origin's standing grant levels and the
 // current Permission mode, read from the extension — the only holder of
 // policy state. Read-only: asking this changes no grant and no mode.
 export interface PolicyStatusResult {
   origin: string;
-  read: GrantLevel;
-  write: GrantLevel;
+  read: GrantScopeReport;
+  write: GrantScopeReport;
   permissionMode: PermissionMode;
 }
 

@@ -4,6 +4,19 @@ All notable changes to Browser Bridge are documented here. The format follows [K
 
 ## [Unreleased]
 
+### Changed
+- **An origin's approval is two levels, a Read grant and a Write grant (ADR-0070).** An origin card now offers five answers — read·session, read·always, read+write·session, read+write·always, deny — so a human can let an agent keep reading a site without letting it act there. A granted level runs silent in every Permission mode; the mode decides only whether an unanswered level asks. The Origins panel shows both levels per origin, revokes each independently, and can add a grant by hand (needed in `standard` and `relaxed`, where no command raises an origin card). Existing single-slot approvals migrate to read+write at the same scope.
+- **A screenshot photographs the tab it names, and selects it first (ADR-0071).** `chrome.tabs.captureVisibleTab` photographs the window's selected tab, so `screenshot` now selects the target tab before capturing and leaves it selected. It runs silent only when the target is an Agent tab and that tab's origin has a Read grant; a human tab asks every time, and an explicitly denied origin is a hard denial instead of offering a one-shot grant.
+- **Closing an approval card records a revocable Dismissed stance (ADR-0072).** Closing any card now leaves one stance keyed on `(origin, command, capability)` — no longer on the Permission mode — for the browser session. A retry under a stance raises no card and is denied with a message telling the agent not to repeat it; the badge does not count it. The Origins panel lists stances and can revoke them.
+- **A one-shot grant is consumed on success, not at the gate (ADR-0073).** An approval is spent only when the command actually runs and succeeds; a command refused at the execution point or failed on its own can be retried under the same grant until it succeeds or its 5-minute TTL expires. The unused one-time origin grant and `Grant.singleUse` are gone: every grant is single-use.
+
+### Added
+- **MCP tool annotations and a read-only policy query (ADR-0074).** Read-only tools declare `readOnlyHint`, `tab_close` declares `destructiveHint`, and tools that change a page declare nothing. A new read-only `policy_status(origin)` tool (CLI `bridge policy:status <origin>`) reports an origin's Read and Write grant scopes (`none` / `session` / `always`) and the current Permission mode. A batch member that acts on a tab but omits `tab_id` is rejected at the tool with a readable error instead of becoming an unapprovable `origin_blocked`.
+
+### Fixed
+- **A grant clears only the Dismissed stances it contradicts.** Granting an origin used to wipe every stance on it, including a submit, sensitive-field, screenshot or tab-close dismissal the grant never answered. A grant now retires only origin stances on commands the granted level(s) cover, so a read grant leaves a write command's stance standing; a denial still clears every stance, and allow-once clears none.
+- **`policy:status` rejects a non-http(s) origin instead of returning a guessed value.** An input like `example.com` came back as `{origin: "example.com", read: "none", write: "none"}`, a key that could never match a stored grant. It now fails with a readable error, matching what adding a grant by hand already does.
+
 ## [0.5.0] - 2026-12-25
 
 ### Changed

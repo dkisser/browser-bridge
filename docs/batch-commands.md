@@ -148,9 +148,10 @@ MCP 侧多两个工具，`batch` 与 `batch_cleanup`：
 - **扩展刚更新过，需要先 Reload。** Chrome 不会自动重读解压扩展的磁盘文件，
   必须去 `chrome://extensions` → Browser Bridge → Reload 点一次。症状是
   `No tab with id: 0.`——旧扩展不认识 `batch`。
-- **截图拍的是「当前可见的标签」。** `screenshot` 拍的是窗口里正在显示的那个
-  标签页，不一定是你点名的那一个。批里有截图时，先 `tab:switch` 到目标标签，
-  或者对着当前活动的标签截图。另外截图需要该站点被批准过（侧边栏可以批准）。
+- **截图会先切到你点名的那一页。** `screenshot` 会先把目标标签页选中再抓图，
+  并且不还原——拍的就是你命名的那个标签（ADR-0071）。只有目标是 Agent 标签
+  （`tab:new` 开的）且该 origin 有 Read grant 时才静默执行；人类标签每次都会
+  询问，被拒绝的 origin 直接硬拒绝。批里有截图时请知道这会把用户的视线切过去。
 
 ---
 

@@ -264,12 +264,9 @@ function denial(
     denial: {
       reason,
       command,
-      // The mode this decision was made under (ADR-0040). A dismissal is keyed
-      // on the mode it was made in, and the human may change mode between the
-      // request being raised and the card being closed — so the stance has to
-      // carry the mode the *request* was made under, which is not knowable
-      // later. Optional only so hand-built denials stay convenient; every one
-      // produced by evaluatePolicy carries it.
+      // The mode this decision was made under, kept on the wire. A dismissal
+      // deliberately does not key on it (ADR-0072): switching mode must not
+      // ask again about something the human already closed.
       mode: ctx.permissionMode ?? DEFAULT_PERMISSION_MODE,
       ...(ctx.origin !== null ? { origin: ctx.origin } : {}),
       ...(capability !== undefined ? { capability } : {}),
