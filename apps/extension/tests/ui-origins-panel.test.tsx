@@ -19,6 +19,7 @@ function render(
       onRevokeGrant={() => {}}
       onRemoveDenied={() => {}}
       onRevokeStance={() => {}}
+      onAddGrant={() => {}}
     />,
   );
 }
@@ -90,5 +91,33 @@ describe('Origins panel lists dismissed stances and can revoke them (ADR-0072)',
       },
     );
     expect(html).not.toContain('No origins approved or denied yet.');
+  });
+});
+
+// Without a by-hand grant entry an origin can never be approved in standard
+// or relaxed, where no command raises an origin card (ADR-0070) — and the
+// Read grant that screenshot's silent path needs (ADR-0071) is unreachable.
+describe('Origins panel can add a grant by hand (ADR-0070)', () => {
+  it('offers an origin input, both levels, both scopes and an add button', () => {
+    const html = render({});
+    expect(html).toContain('aria-label="Origin to grant"');
+    expect(html).toContain('placeholder="https://example.com"');
+    expect(html).toContain('aria-label="Grant level"');
+    expect(html).toContain('aria-label="Grant scope"');
+    expect(html).toContain('>Read<');
+    expect(html).toContain('>Write<');
+    expect(html).toContain('>This session<');
+    expect(html).toContain('>Always<');
+    expect(html).toContain('>Add grant<');
+  });
+
+  it('defaults to the narrowest grant — read, this session', () => {
+    const html = render({});
+    expect(html).toMatch(/<option value="read" selected="">Read<\/option>/);
+    expect(html).toMatch(
+      /<option value="session" selected="">This session<\/option>/,
+    );
+    expect(html).not.toMatch(/<option value="write" selected="">/);
+    expect(html).not.toMatch(/<option value="always" selected="">/);
   });
 });

@@ -6,9 +6,14 @@ import type {
   Grant,
   GrantCapability,
   OriginGrant,
+  OriginGrantScope,
   PermissionMode,
 } from '@browser-bridge/shared';
-import { denialKey, isOriginRequestReason } from '@browser-bridge/shared';
+import {
+  denialKey,
+  isOriginRequestReason,
+  originOf,
+} from '@browser-bridge/shared';
 import type { DismissedStance, PolicyState } from './policy-state';
 
 // Pure policy-state mutations, owned by the service worker.
@@ -52,6 +57,12 @@ export type PolicyOp =
   | { op: 'denial_action'; action: DenialAction; targetKey: string }
   | { op: 'remove_origin'; kind: OriginKind; origin: string }
   | { op: 'revoke_grant'; origin: string; level: OriginLevel }
+  | {
+      op: 'add_grant';
+      origin: string;
+      level: OriginLevel;
+      scope: OriginGrantScope;
+    }
   | {
       op: 'revoke_stance';
       origin: string;
@@ -286,6 +297,40 @@ export function applyRevokeGrant(
   return { origins };
 }
 
+// Adding one level by hand from the Origins panel is the same answer a card
+// gives (ADR-0070): it sets that level at the chosen scope, leaves the other
+// level alone, and retires a conflicting denial and the origin's dismissed
+// stances. Needed because in standard and relaxed no command raises an origin
+// card, so otherwise an origin could never be granted there.
+export function applyAddGrant(
+  state: PolicyState,
+  origin: string,
+  level: OriginLevel,
+  scope: OriginGrantScope,
+): Partial<PolicyState> {
+  // Normalize through the same parser the gate uses to derive an origin, so a
+  // pasted URL with a path still keys the grant the gate will look up.
+  const normalized = originOf(origin);
+  if (normalized === null) {
+    throw new Error(`origin is not a valid http(s) origin: ${origin}`);
+  }
+  // The op crosses a process boundary as an unchecked assertion, so re-check
+  // the level and scope rather than storing an unrecognized value.
+  if (level !== 'read' && level !== 'write') {
+    throw new Error(`grant level is not recognized: ${String(level)}`);
+  }
+  if (scope !== 'session' && scope !== 'always') {
+    throw new Error(`grant scope is not recognized: ${String(scope)}`);
+  }
+  const next: OriginGrant = { ...(state.origins[normalized] ?? {}) };
+  next[level] = scope;
+  return {
+    origins: { ...state.origins, [normalized]: next },
+    deniedOrigins: withoutOrigin(state.deniedOrigins, normalized),
+    ignoredOrigins: withoutOrigin(state.ignoredOrigins, normalized),
+  };
+}
+
 // Revoking one stance drops only that (origin, command, capability) entry, so
 // the human can undo "stop asking about that" without touching grants,
 // denials, or another request they also closed (ADR-0072).
@@ -406,6 +451,8 @@ export function applyPolicyOp(
       return applyRemoveOrigin(state, request.kind, request.origin);
     case 'revoke_grant':
       return applyRevokeGrant(state, request.origin, request.level);
+    case 'add_grant':
+      return applyAddGrant(state, request.origin, request.level, request.scope);
     case 'revoke_stance':
       return applyRevokeStance(
         state,
