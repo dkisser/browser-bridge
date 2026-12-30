@@ -348,3 +348,63 @@ func TestBatchCleanupRefusesAPathLikeID(t *testing.T) {
 		t.Errorf("batches = %+v, want the files still there", files)
 	}
 }
+
+// TestBatchToolRejectsAMemberMissingTabID: a batch member that acts on a tab
+// and carries no tab_id used to reach the extension with no tab to look up,
+// where its origin resolved to null and the member became an unapprovable
+// origin_blocked. The tool knows which commands take a tab, so it refuses
+// here with an error that names the member and the missing field.
+func TestBatchToolRejectsAMemberMissingTabID(t *testing.T) {
+	needsTab := []string{
+		"navigate", "goBack", "goForward", "refresh", "tab:switch",
+		"click", "type", "select", "scroll", "hover",
+		"gettext", "gethtml", "snapshot", "screenshot", "pageinfo",
+		"wait:element", "wait:navigation",
+	}
+	for _, command := range needsTab {
+		t.Run(command, func(t *testing.T) {
+			// The script answers so today's failure is the accepted call
+			// rather than a ten-second transport timeout.
+			router := &fakeRouter{script: batchResult(t, "")}
+			srv := newBatchServer(t, router, t.TempDir())
+			session := newTestClient(t, srv)
+
+			result := callTool(t, session, "batch", map[string]any{
+				"commands": []map[string]any{
+					{"command": "navigate", "tab_id": 7, "params": map[string]any{"url": "https://a.test/"}},
+					{"command": command},
+				},
+			})
+			if !result.IsError {
+				t.Fatalf("a %s member without tab_id was accepted: %s", command, resultText(t, result))
+			}
+			text := resultText(t, result)
+			for _, want := range []string{command, "tab_id"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("the error does not say %q: %s", want, text)
+				}
+			}
+			if len(router.captured()) != 0 {
+				t.Errorf("the router got %v, want nothing: the error must happen at the tool", router.captured())
+			}
+		})
+	}
+}
+
+// tab:list takes no tab, so a batch member of that shape without tab_id is
+// still a complete member and reaches the extension.
+func TestBatchToolAllowsATablessMember(t *testing.T) {
+	router := &fakeRouter{script: batchResult(t, "")}
+	srv := newBatchServer(t, router, t.TempDir())
+	session := newTestClient(t, srv)
+
+	result := callTool(t, session, "batch", map[string]any{
+		"commands": []map[string]any{{"command": "tab:list"}},
+	})
+	if result.IsError {
+		t.Fatalf("a tab:list member without tab_id was rejected: %s", resultText(t, result))
+	}
+	if got := router.captured(); len(got) != 1 {
+		t.Errorf("the router saw %d commands, want 1", len(got))
+	}
+}
