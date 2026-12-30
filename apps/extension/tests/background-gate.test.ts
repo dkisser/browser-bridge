@@ -2616,6 +2616,159 @@ describe('origin grant levels at the gate (ADR-0070)', () => {
   });
 });
 
+// A grant the human creates by hand in the Origins panel (ADR-0070). Driven
+// through the real policy_op listener and then through command dispatch, so
+// this pins what the panel entry point promises: after adding a level by hand
+// it runs silent in every mode, the other level is unaffected, and the added
+// grant is the state the panel and policy:status both report.
+describe('a hand-added grant at the gate (ADR-0070)', () => {
+  const ORIGIN = 'https://manual.site';
+  const TAB = 1;
+  const MODES = ['strict', 'standard', 'relaxed'] as const;
+  const extensionPageSender = {
+    id: 'test',
+    url: 'chrome-extension://test/sidepanel.html',
+  };
+
+  function sendPolicyOp(op: unknown): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('policy_op was never answered')),
+        1000,
+      );
+      const kept = serviceWorkerListener(
+        { type: 'policy_op', op },
+        extensionPageSender,
+        (response?: unknown) => {
+          clearTimeout(timer);
+          resolve(response);
+        },
+      );
+      expect(kept).toBe(true);
+    });
+  }
+
+  async function outcome(
+    command: CommandType,
+    params: Record<string, unknown> = {},
+  ): Promise<string> {
+    try {
+      await handleCommand(makeCommand(command, TAB, params));
+      return 'allowed';
+    } catch (err) {
+      const denial = (err as { denial?: { reason?: string } }).denial;
+      return denial?.reason ?? (err as Error).name ?? 'error';
+    }
+  }
+
+  beforeEach(() => {
+    store.clear();
+    tabUrls.set(TAB, `${ORIGIN}/page`);
+    tabStatuses.set(TAB, 'complete');
+    preflightResult = { sensitive: false };
+  });
+
+  for (const scope of ['session', 'always'] as const) {
+    it(`runs an added read level silently in every mode, leaving write to the mode (${scope})`, async () => {
+      for (const mode of MODES) {
+        store.set('policyState', { permissionMode: mode });
+        const added = (await sendPolicyOp({
+          op: 'add_grant',
+          origin: ORIGIN,
+          level: 'read',
+          scope,
+        })) as { status: string };
+        expect(added.status).toBe('ok');
+        expect({
+          mode,
+          read: await outcome('gettext', { selector: '#a' }),
+          write: await outcome('click', { selector: '#a' }),
+        }).toEqual({
+          mode,
+          read: 'allowed',
+          write: mode === 'relaxed' ? 'allowed' : 'origin_not_approved',
+        });
+      }
+    });
+
+    it(`runs an added write level silently in every mode, leaving read to the mode (${scope})`, async () => {
+      for (const mode of MODES) {
+        store.set('policyState', { permissionMode: mode });
+        const added = (await sendPolicyOp({
+          op: 'add_grant',
+          origin: ORIGIN,
+          level: 'write',
+          scope,
+        })) as { status: string };
+        expect(added.status).toBe('ok');
+        expect({
+          mode,
+          read: await outcome('gettext', { selector: '#a' }),
+          write: await outcome('click', { selector: '#a' }),
+        }).toEqual({
+          mode,
+          read: mode === 'strict' ? 'origin_not_approved' : 'allowed',
+          write: 'allowed',
+        });
+      }
+    });
+  }
+
+  it('clears a denial of the origin so the added grant takes effect', async () => {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      deniedOrigins: { [ORIGIN]: 'always' },
+    });
+    expect(await outcome('click', { selector: '#a' })).toBe('origin_denied');
+
+    await sendPolicyOp({
+      op: 'add_grant',
+      origin: ORIGIN,
+      level: 'write',
+      scope: 'always',
+    });
+
+    expect(await outcome('click', { selector: '#a' })).toBe('allowed');
+    expect(
+      (store.get('policyState') as PolicyState).deniedOrigins[ORIGIN],
+    ).toBeUndefined();
+  });
+
+  it('shows the added grant in the panel exactly as policy:status reports it', async () => {
+    const response = (await sendPolicyOp({
+      op: 'add_grant',
+      origin: ORIGIN,
+      level: 'read',
+      scope: 'session',
+    })) as { status: string; data: PolicyState };
+    expect(response.status).toBe('ok');
+
+    const panel = renderToStaticMarkup(
+      createElement(OriginsPanel, {
+        origins: response.data.origins,
+        deniedOrigins: response.data.deniedOrigins,
+        ignoredOrigins: response.data.ignoredOrigins,
+        onRevokeGrant: () => {},
+        onRemoveDenied: () => {},
+        onRevokeStance: () => {},
+        onAddGrant: () => {},
+      }),
+    );
+    expect(panel).toContain(`${ORIGIN} — read (session)`);
+    expect(panel).not.toContain(`${ORIGIN} — write (`);
+
+    const status = (await handleCommand(
+      makeCommand('policy:status', 0, { origin: ORIGIN }),
+    )) as unknown as Record<string, unknown>;
+    expect(status).toEqual({
+      origin: ORIGIN,
+      read: 'session',
+      write: 'none',
+      permissionMode: 'strict',
+    });
+  });
+});
+
 describe('screenshot photographs an Agent tab (ADR-0071)', () => {
   const ORIGIN = 'https://granted.site';
   const HUMAN_TAB = 1;
@@ -3210,6 +3363,7 @@ describe('policy:status read-only query (ADR-0074)', () => {
         onRevokeGrant: () => {},
         onRemoveDenied: () => {},
         onRevokeStance: () => {},
+        onAddGrant: () => {},
       }),
     );
     const modeControl = renderToStaticMarkup(

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
 import { applyPolicyOp, type PolicyOp } from '../src/policy-operations';
 import {
+  clearSessionScoped,
   getPolicyState,
   invalidatePolicyCache,
   normalizePolicyState,
@@ -8,6 +9,7 @@ import {
   updatePolicyState,
 } from '../src/policy-state';
 import {
+  addGrantEntry,
   type DenialAction,
   handleDenialAction,
   revokeGrantEntry,
@@ -811,5 +813,122 @@ describe('origin grant levels (ADR-0070)', () => {
 
     const after = await getPolicyState();
     expect(after.origins).toEqual(before.origins);
+  });
+});
+
+// A grant the human creates by hand in the Origins panel (ADR-0070). In
+// standard and relaxed no command raises an origin card, so without this
+// entry point an origin can never be granted — and screenshot's silent path,
+// which needs a Read grant (ADR-0071), can never be reached at all. A manual
+// grant must behave exactly like a card grant.
+describe('adding a grant by hand (ADR-0070)', () => {
+  const ORIGIN = 'https://a.example';
+
+  beforeEach(() => {
+    store.clear();
+  });
+
+  it('adds either level at either scope', async () => {
+    for (const level of ['read', 'write'] as const) {
+      for (const scope of ['session', 'always'] as const) {
+        store.clear();
+        await addGrantEntry(ORIGIN, level, scope);
+        expect((await getPolicyState()).origins[ORIGIN]).toEqual({
+          [level]: scope,
+        });
+      }
+    }
+  });
+
+  it('leaves the other level untouched', async () => {
+    await updatePolicyState((state) => ({
+      origins: { ...state.origins, [ORIGIN]: { write: 'always' } },
+    }));
+
+    await addGrantEntry(ORIGIN, 'read', 'session');
+
+    expect((await getPolicyState()).origins[ORIGIN]).toEqual({
+      read: 'session',
+      write: 'always',
+    });
+  });
+
+  it('clears the origin denial and its dismissed stances, leaving other origins alone', async () => {
+    const other = 'https://b.example';
+    await updatePolicyState((state) => ({
+      deniedOrigins: { ...state.deniedOrigins, [ORIGIN]: 'always' },
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [{ command: 'click', capability: 'origin' }],
+        [other]: [{ command: 'click', capability: 'origin' }],
+      },
+    }));
+
+    await addGrantEntry(ORIGIN, 'read', 'always');
+
+    const after = await getPolicyState();
+    expect(after.origins[ORIGIN]).toEqual({ read: 'always' });
+    expect(after.deniedOrigins[ORIGIN]).toBeUndefined();
+    expect(after.ignoredOrigins[ORIGIN]).toBeUndefined();
+    expect(after.ignoredOrigins[other]).toEqual([
+      { command: 'click', capability: 'origin' },
+    ]);
+  });
+
+  it('drops a session-scoped level at the next browser session and keeps an always one', async () => {
+    await addGrantEntry('https://session.example', 'read', 'session');
+    await addGrantEntry(ORIGIN, 'read', 'session');
+    await addGrantEntry(ORIGIN, 'write', 'always');
+
+    await clearSessionScoped();
+
+    expect((await getPolicyState()).origins).toEqual({
+      [ORIGIN]: { write: 'always' },
+    });
+  });
+
+  it('produces the same state as the matching card answer', async () => {
+    const cardOrigin = 'https://card.example';
+    const manualOrigin = 'https://manual.example';
+    for (const origin of [cardOrigin, manualOrigin]) {
+      await updatePolicyState((state) => ({
+        deniedOrigins: { ...state.deniedOrigins, [origin]: 'always' },
+        ignoredOrigins: {
+          ...state.ignoredOrigins,
+          [origin]: [{ command: 'click', capability: 'origin' }],
+        },
+      }));
+    }
+
+    await recordDenial(clickDenial(cardOrigin));
+    await handleDenialAction(
+      'approve-read-always',
+      `origin_not_approved|${cardOrigin}|click`,
+    );
+    await addGrantEntry(manualOrigin, 'read', 'always');
+
+    const after = await getPolicyState();
+    expect(after.origins[manualOrigin]).toEqual(after.origins[cardOrigin]);
+    expect(after.deniedOrigins[manualOrigin]).toBeUndefined();
+    expect(after.ignoredOrigins[manualOrigin]).toBeUndefined();
+    expect(after.deniedOrigins[cardOrigin]).toBeUndefined();
+    expect(after.ignoredOrigins[cardOrigin]).toBeUndefined();
+  });
+
+  it('normalizes a pasted URL to its origin', async () => {
+    await addGrantEntry(`${ORIGIN}/some/page?x=1`, 'read', 'always');
+    expect((await getPolicyState()).origins).toEqual({
+      [ORIGIN]: { read: 'always' },
+    });
+  });
+
+  it('rejects an origin that is not http(s), or a level or scope it cannot store', async () => {
+    await expect(
+      addGrantEntry('example.com', 'read', 'always'),
+    ).rejects.toThrow('origin is not a valid http(s) origin');
+    await expect(
+      addGrantEntry(ORIGIN, 'read', 'forever' as 'always'),
+    ).rejects.toThrow('grant scope is not recognized');
+    expect((await getPolicyState()).origins).toEqual({});
   });
 });

@@ -5,6 +5,7 @@ import {
   type Denial,
   type GrantCapability,
   isOriginRequestReason,
+  type OriginGrantScope,
 } from '@browser-bridge/shared';
 import type {
   DenialAction,
@@ -73,6 +74,14 @@ export async function revokeGrantEntry(
   await requestPolicyOp({ op: 'revoke_grant', origin, level });
 }
 
+export async function addGrantEntry(
+  origin: string,
+  level: OriginLevel,
+  scope: OriginGrantScope,
+): Promise<void> {
+  await requestPolicyOp({ op: 'add_grant', origin, level, scope });
+}
+
 export async function revokeStanceEntry(
   origin: string,
   command: CommandType,
@@ -127,6 +136,7 @@ export type {
   CommandType,
   DenialAction,
   GrantCapability,
+  OriginGrantScope,
   OriginKind,
   OriginLevel,
 };

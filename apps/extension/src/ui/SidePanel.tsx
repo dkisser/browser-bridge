@@ -24,9 +24,11 @@ import { BlocklistPanel } from './panels/BlocklistPanel';
 import { DownloadsPanel } from './panels/DownloadsPanel';
 import { OriginsPanel } from './panels/OriginsPanel';
 import {
+  addGrantEntry,
   type CommandType,
   type DenialAction,
   type GrantCapability,
+  type OriginGrantScope,
   type OriginLevel,
   removeOriginEntry,
   revokeGrantEntry,
@@ -255,6 +257,15 @@ export function SidePanel() {
     [setMessage],
   );
 
+  const handleAddGrant = useCallback(
+    (origin: string, level: OriginLevel, scope: OriginGrantScope): void => {
+      void addGrantEntry(origin, level, scope).catch((error: unknown) =>
+        setMessage(toErrorMessage(error)),
+      );
+    },
+    [setMessage],
+  );
+
   const handleRemoveDenied = useCallback(
     (origin: string): void => {
       void removeOriginEntry('deniedOrigins', origin).catch((error: unknown) =>
@@ -373,6 +384,7 @@ export function SidePanel() {
                 onRevokeGrant={handleRevokeGrant}
                 onRemoveDenied={handleRemoveDenied}
                 onRevokeStance={handleRevokeStance}
+                onAddGrant={handleAddGrant}
               />
             </section>
             <section
