@@ -81,7 +81,7 @@ export type {
   Envelope,
   GethtmlResult,
   GettextResult,
-  GrantLevel,
+  GrantScopeReport,
   HoverResult,
   OkResult,
   PageinfoResult,

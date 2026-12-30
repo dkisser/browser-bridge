@@ -10,8 +10,8 @@ import type { PolicyState } from '../policy-state';
 // serialization queue that matters: policy-state.ts's writeQueue is a
 // module-level variable, so every JS context has its own copy, and two
 // contexts writing the whole state object race — the loser's write silently
-// restores whatever the winner had already changed, including a singleUse
-// grant that was just consumed.
+// restores whatever the winner had already changed, including a one-shot
+// grant that was just claimed.
 //
 // A callback cannot be sent over chrome.runtime.sendMessage, so the request
 // names an operation and the service worker runs the matching reducer inside

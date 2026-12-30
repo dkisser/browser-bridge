@@ -69,7 +69,7 @@ Starting bridge services automatically at macOS login via a per-user LaunchAgent
 _Avoid_: daemon mode, daemon, autostart
 
 **Command manifest**:
-`packages/shared/src/commands.json` — the single list of command names with their safety, page-context, navigation/landing, host-reporting and batch metadata. TypeScript derives `CommandType` and the policy sets from it, the extension's batch rules use its predicates, and Go's landing/host-reporting tables are checked against it by a test. It classifies commands; it does not generate their wire shapes or execution switches (ADR-0048).
+`packages/shared/src/commands.json` — the single list of command names with their safety, page-context, navigation/landing, host-reporting, batch and tab-scoped metadata. TypeScript derives `CommandType` and the policy sets from it, the extension's batch rules use its predicates, and Go's landing/host-reporting tables are checked against it by a test. It classifies commands; it does not generate their wire shapes or execution switches (ADR-0048).
 _Avoid_: command registry, command table, command enum
 
 ### Control & safety
@@ -79,7 +79,7 @@ A human decision about granting access to an origin or allowing a particular act
 _Avoid_: confirmation prompt, human-in-the-loop, manual gate
 
 **Origin grant**:
-A human's standing permission for one origin, held as two levels — a Read grant and a Write grant — each scoped to the browser session or to always. A granted level runs silent in every Permission mode; the mode decides only whether an unanswered level asks. (ADR-0070; decided, not implemented.)
+A human's standing permission for one origin, held as two levels — a Read grant and a Write grant — each scoped to the browser session or to always. A granted level runs silent in every Permission mode; the mode decides only whether an unanswered level asks. (ADR-0070.)
 _Avoid_: approved origin, trusted origin, origin approval, allowlist entry
 
 **Read grant**:
@@ -91,7 +91,7 @@ The level of an Origin grant that covers the *write* Safety level — `click`, `
 _Avoid_: edit permission, full access, write access
 
 **One-shot grant**:
-A human's permission for one action, single-use with a 5-minute TTL, consumed only when the command actually executes. Never an answer about an origin. (ADR-0073; decided, not implemented.)
+A human's permission for one action, single-use with a 5-minute TTL, consumed only when the command actually executes. Never an answer about an origin. (ADR-0073.)
 _Avoid_: one-time approval, allow once, temp grant
 
 **Takeover**:
@@ -111,8 +111,10 @@ The boundary of what the agent may touch without asking: the Agent tabs it opene
 _Avoid_: allowlist, permission set, trust zone
 
 **Dismissed stance**:
-A human closing an Approval card without answering it, on any card: the request was seen and the human does not want to decide on it now. Keyed on (origin, command, capability) — not on the Permission mode — for the browser session, listed in the Side panel and revocable there. A retry under a stance raises no card and is denied; the agent is told the human did not approve and must not repeat the operation, and to say so if the task is blocked. A dismissal is not a refusal: the origin stays grantable. (ADR-0040, amended by ADR-0072; decided, not implemented.)
+A human closing an Approval card without answering it, on any card: the request was seen and the human does not want to decide on it now. Keyed on (origin, command, capability) — not on the Permission mode — for the browser session, listed in the Side panel and revocable there. A retry under a stance raises no card and is denied; the agent is told the human did not approve and must not repeat the operation, and to say so if the task is blocked. A dismissal is not a refusal: the origin stays grantable. (ADR-0040, amended by ADR-0072.)
 _Avoid_: dismissed approval, snooze, mute origin, denied origin
+
+Known boundary (tracked in [#69](https://github.com/dkisser/browser-bridge/issues/69)): closing an Approval card whose denial carries no origin — a `tab:close` on a `chrome://` tab, for example — records no Dismissed stance, so the same request can raise a card again. A stance is stored under an origin, and such a request has none.
 
 **Agent tab**:
 A tab the agent opened itself with `tab:new`. The only kind of tab a `screenshot` may photograph silently, and the only kind it may close without asking. (ADR-0071.)

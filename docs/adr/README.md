@@ -91,8 +91,6 @@ ADR records what changed since. Read the chain, not just the newest file.
 
 ## Authorization and host visibility (0070+)
 
-All five are **decided, not implemented**.
-
 | # | Decision | Amends |
 |---|----------|--------|
 | [0070](./0070-an-origin-grant-is-a-read-and-a-write.md) | An origin grant is a read and a write | [0007](./0007-working-scope-not-per-command-tiers.md), [0038](./0038-the-mode-moves-the-threshold-not-the-boundary.md) |
@@ -100,6 +98,7 @@ All five are **decided, not implemented**.
 | [0072](./0072-a-dismissal-is-a-revocable-stance.md) | A dismissal is a revocable stance, on every card | [0040](./0040-dismissal-is-a-stance-the-agent-can-read.md) |
 | [0073](./0073-a-one-shot-grant-is-consumed-on-success.md) | A one-shot grant is consumed on success | [0007](./0007-working-scope-not-per-command-tiers.md) |
 | [0074](./0074-the-host-can-see-read-only-and-grants.md) | The host can see what is read-only and what is granted | |
+| [0075](./0075-the-batch-table-is-pinned-to-the-manifest.md) | The batch table is pinned to the manifest | [0048](./0048-one-owner-per-concern.md) |
 
 ## The foundations (0001–0016)
 

@@ -447,6 +447,30 @@ describe('dismissed stance (ADR-0072)', () => {
     });
   });
 
+  it('a denial clears every stance of the origin', async () => {
+    await updatePolicyState((state) => ({
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [
+          { command: 'click' as const, capability: 'origin' as const },
+          { command: 'type' as const, capability: 'submit' as const },
+          { command: 'screenshot' as const, capability: 'screenshot' as const },
+          { command: 'tab:close' as const, capability: 'tab-close' as const },
+        ],
+      },
+    }));
+    await recordDenial(clickDenial(ORIGIN));
+
+    await handleDenialAction(
+      'deny-origin',
+      'origin_not_approved|https://a.example|click',
+    );
+
+    const after = await getPolicyState();
+    expect(after.deniedOrigins[ORIGIN]).toBe('always');
+    expect(after.ignoredOrigins[ORIGIN]).toBeUndefined();
+  });
+
   it('drops the stance when the human denies the origin outright', async () => {
     await recordDenial(clickDenial(ORIGIN));
     await handleDenialAction(
@@ -769,7 +793,7 @@ describe('origin grant levels (ADR-0070)', () => {
     expect(after.origins[ORIGIN]).toEqual({ read: 'session', write: 'always' });
   });
 
-  it('a read-only grant still clears a conflicting denial and stance', async () => {
+  it('a read-only grant clears a conflicting denial but leaves a write command stance', async () => {
     await updatePolicyState((state) => ({
       deniedOrigins: { ...state.deniedOrigins, [ORIGIN]: 'always' },
       ignoredOrigins: {
@@ -783,7 +807,67 @@ describe('origin grant levels (ADR-0070)', () => {
     const after = await answer('approve-read-always');
     expect(after.origins[ORIGIN]).toEqual({ read: 'always' });
     expect(after.deniedOrigins[ORIGIN]).toBeUndefined();
+    // A read grant says nothing about a write command, so the click stance
+    // is not contradicted and stays.
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'click', capability: 'origin' },
+    ]);
+  });
+
+  it('a read grant clears read-command origin stances but not write ones', async () => {
+    await updatePolicyState((state) => ({
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [
+          { command: 'gettext' as const, capability: 'origin' as const },
+          { command: 'click' as const, capability: 'origin' as const },
+        ],
+      },
+    }));
+
+    const after = await answer('approve-read-session');
+    expect(after.origins[ORIGIN]).toEqual({ read: 'session' });
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'click', capability: 'origin' },
+    ]);
+  });
+
+  it('a read+write grant clears both read and write origin stances', async () => {
+    await updatePolicyState((state) => ({
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [
+          { command: 'gettext' as const, capability: 'origin' as const },
+          { command: 'click' as const, capability: 'origin' as const },
+          { command: 'type' as const, capability: 'origin' as const },
+        ],
+      },
+    }));
+
+    const after = await answer('approve-read-write-always');
     expect(after.ignoredOrigins[ORIGIN]).toBeUndefined();
+  });
+
+  it('a grant leaves submit, sensitive-field, screenshot and tab-close stances standing', async () => {
+    await updatePolicyState((state) => ({
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [
+          { command: 'type' as const, capability: 'submit' as const },
+          { command: 'type' as const, capability: 'sensitive-field' as const },
+          { command: 'screenshot' as const, capability: 'screenshot' as const },
+          { command: 'tab:close' as const, capability: 'tab-close' as const },
+        ],
+      },
+    }));
+
+    const after = await answer('approve-read-write-always');
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'type', capability: 'submit' },
+      { command: 'type', capability: 'sensitive-field' },
+      { command: 'screenshot', capability: 'screenshot' },
+      { command: 'tab:close', capability: 'tab-close' },
+    ]);
   });
 
   it('revoking one level leaves the other level in place', async () => {
@@ -859,8 +943,8 @@ describe('adding a grant by hand (ADR-0070)', () => {
       deniedOrigins: { ...state.deniedOrigins, [ORIGIN]: 'always' },
       ignoredOrigins: {
         ...state.ignoredOrigins,
-        [ORIGIN]: [{ command: 'click', capability: 'origin' }],
-        [other]: [{ command: 'click', capability: 'origin' }],
+        [ORIGIN]: [{ command: 'gettext', capability: 'origin' }],
+        [other]: [{ command: 'gettext', capability: 'origin' }],
       },
     }));
 
@@ -871,7 +955,37 @@ describe('adding a grant by hand (ADR-0070)', () => {
     expect(after.deniedOrigins[ORIGIN]).toBeUndefined();
     expect(after.ignoredOrigins[ORIGIN]).toBeUndefined();
     expect(after.ignoredOrigins[other]).toEqual([
+      { command: 'gettext', capability: 'origin' },
+    ]);
+  });
+
+  it('clears only the origin stances the granted level covers', async () => {
+    await updatePolicyState((state) => ({
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [
+          { command: 'gettext', capability: 'origin' },
+          { command: 'click', capability: 'origin' },
+          { command: 'type', capability: 'submit' },
+          { command: 'screenshot', capability: 'screenshot' },
+          { command: 'tab:close', capability: 'tab-close' },
+        ],
+      },
+    }));
+
+    await addGrantEntry(ORIGIN, 'read', 'always');
+    expect((await getPolicyState()).ignoredOrigins[ORIGIN]).toEqual([
       { command: 'click', capability: 'origin' },
+      { command: 'type', capability: 'submit' },
+      { command: 'screenshot', capability: 'screenshot' },
+      { command: 'tab:close', capability: 'tab-close' },
+    ]);
+
+    await addGrantEntry(ORIGIN, 'write', 'always');
+    expect((await getPolicyState()).ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'type', capability: 'submit' },
+      { command: 'screenshot', capability: 'screenshot' },
+      { command: 'tab:close', capability: 'tab-close' },
     ]);
   });
 
@@ -895,7 +1009,7 @@ describe('adding a grant by hand (ADR-0070)', () => {
         deniedOrigins: { ...state.deniedOrigins, [origin]: 'always' },
         ignoredOrigins: {
           ...state.ignoredOrigins,
-          [origin]: [{ command: 'click', capability: 'origin' }],
+          [origin]: [{ command: 'gettext', capability: 'origin' }],
         },
       }));
     }

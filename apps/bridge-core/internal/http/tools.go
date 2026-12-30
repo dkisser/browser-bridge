@@ -273,6 +273,10 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 		InputSchema: toolInputSchemas["snapshot"],
 		Annotations: readOnlyAnnotation(),
 	}, s.executeSnapshot)
+	// Deliberately unannotated: ADR-0071 makes a screenshot select and
+	// photograph the named tab, changing which tab the human is looking at —
+	// a change, not a read-only observation. tab_switch is unannotated for
+	// the same reason.
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "screenshot",
 		Description: "Take a screenshot of the selected browser. For getting html or text content, use the get_html or get_text tools first. " + tabIDGuidance,

@@ -408,3 +408,43 @@ func TestBatchToolAllowsATablessMember(t *testing.T) {
 		t.Errorf("the router saw %d commands, want 1", len(got))
 	}
 }
+
+// TestBatchTabCommandsMatchManifest pins the Go batch table to the shared
+// command manifest. The manifest's tabScoped flag is the declared owner of
+// "this command acts on a tab", so a new tab-scoped command cannot drift from
+// the Go side silently (ADR-0075).
+func TestBatchTabCommandsMatchManifest(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "packages", "shared", "src", "commands.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	var manifest struct {
+		Commands []struct {
+			Name      string `json:"name"`
+			TabScoped bool   `json:"tabScoped"`
+		} `json:"commands"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("parse manifest: %v", err)
+	}
+	if len(manifest.Commands) == 0 {
+		t.Fatal("manifest has no commands")
+	}
+	fromManifest := map[string]bool{}
+	for _, c := range manifest.Commands {
+		if c.TabScoped {
+			fromManifest[c.Name] = true
+		}
+	}
+	for name := range batchTabCommands {
+		if !fromManifest[name] {
+			t.Errorf("%s: batchTabCommands marks it tab-scoped, manifest does not", name)
+		}
+	}
+	for name := range fromManifest {
+		if !batchTabCommands[name] {
+			t.Errorf("%s: manifest marks it tab-scoped, batchTabCommands does not", name)
+		}
+	}
+}

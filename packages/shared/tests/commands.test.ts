@@ -28,6 +28,12 @@ describe('command manifest', () => {
     expect(classified.sort()).toEqual([...COMMAND_TYPES].sort());
   });
 
+  it('declares tabScoped as a boolean on every entry', () => {
+    for (const entry of COMMAND_MANIFEST) {
+      expect(typeof entry.tabScoped).toBe('boolean');
+    }
+  });
+
   it('keeps the execution and batch facts the extension relies on', () => {
     expect(isDomCommand('snapshot')).toBe(true);
     expect(isDomCommand('navigate')).toBe(false);

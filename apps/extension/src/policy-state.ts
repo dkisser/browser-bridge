@@ -303,10 +303,11 @@ export async function persistPermissionModeOnce(): Promise<void> {
 }
 
 // chrome.storage has no transactions, so read-modify-write cycles (grant
-// consumption, denial recording, agent-tab bookkeeping) are serialized here.
+// claims, denial recording, agent-tab bookkeeping) are serialized here.
 // Without this, two commands processed concurrently could both pass the
-// policy check against the same grant state and double-consume a singleUse
-// grant, or overwrite each other's fields.
+// policy check against the same grants and overwrite each other's fields.
+// claimGrants below is what makes two concurrent matches of one grant safe:
+// only the command that removes it proceeds.
 let writeQueue: Promise<unknown> = Promise.resolve();
 
 function enqueue<T>(task: () => Promise<T>): Promise<T> {

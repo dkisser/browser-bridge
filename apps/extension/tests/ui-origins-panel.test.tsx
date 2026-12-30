@@ -54,7 +54,9 @@ describe('Origins panel shows each grant level separately (ADR-0070)', () => {
   });
 
   it('shows the empty state when there is nothing to list', () => {
-    expect(render({})).toContain('No origins approved or denied yet.');
+    expect(render({})).toContain(
+      'No origins granted, denied or dismissed yet.',
+    );
   });
 });
 
@@ -90,7 +92,7 @@ describe('Origins panel lists dismissed stances and can revoke them (ADR-0072)',
         [ORIGIN]: [{ command: 'click', capability: 'origin' }],
       },
     );
-    expect(html).not.toContain('No origins approved or denied yet.');
+    expect(html).not.toContain('No origins granted, denied or dismissed yet.');
   });
 });
 

@@ -286,6 +286,102 @@ function makeCommand(
   };
 }
 
+// What the side panel looks like to the worker: one of the extension's own
+// pages. The sender check rejects anything else, so every policy_op test
+// has to present a real one or it is testing the rejection path.
+const extensionPageSender = {
+  id: 'test',
+  url: 'chrome-extension://test/sidepanel.html',
+};
+
+// Drive a real `policy_op` through the real service-worker listener, shared
+// by every describe that exercises the worker channel so each does not keep
+// its own copy of the same promise wrapper.
+function sendPolicyOp(op: unknown): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error('policy_op was never answered')),
+      1000,
+    );
+    const kept = serviceWorkerListener(
+      { type: 'policy_op', op },
+      extensionPageSender,
+      (response?: unknown) => {
+        clearTimeout(timer);
+        resolve(response);
+      },
+    );
+    // Returning true is what keeps the message channel open for an async
+    // response; returning falsy would close it before the handler replied.
+    expect(kept).toBe(true);
+  });
+}
+
+// Run one command through the gate and report either 'allowed' or the denial
+// reason, for the origin-grant and hand-added-grant tables.
+async function outcome(
+  command: CommandType,
+  params: Record<string, unknown> = {},
+  tabId = 1,
+): Promise<string> {
+  try {
+    await handleCommand(makeCommand(command, tabId, params));
+    return 'allowed';
+  } catch (err) {
+    const denial = (err as { denial?: { reason?: string } }).denial;
+    return denial?.reason ?? (err as Error).name ?? 'error';
+  }
+}
+
+type ScreenshotAttempt =
+  | { ok: true; result: CommandResultMap['screenshot'] }
+  | {
+      ok: false;
+      err: Error & { denial?: { reason?: string; capability?: string } };
+    };
+
+async function screenshotAttempt(tabId: number): Promise<ScreenshotAttempt> {
+  try {
+    const result = await handleCommand(makeCommand('screenshot', tabId));
+    return { ok: true, result: result as CommandResultMap['screenshot'] };
+  } catch (err) {
+    return {
+      ok: false,
+      err: err as Error & {
+        denial?: { reason?: string; capability?: string };
+      },
+    };
+  }
+}
+
+// Run a command through the gate and return the denial fields a stance test
+// inspects, rather than just the reason.
+async function gateAttempt(
+  command: CommandType = 'click',
+  params: Record<string, unknown> = {},
+): Promise<{
+  ok: boolean;
+  reason?: string;
+  capability?: string;
+  message?: string;
+}> {
+  try {
+    await handleCommand(makeCommand(command, 1, params));
+    return { ok: true };
+  } catch (err) {
+    const e = err as {
+      denial?: { reason: string; capability?: string };
+      message: string;
+    };
+    return {
+      ok: false,
+      reason: e.denial?.reason ?? 'none',
+      capability: e.denial?.capability,
+      message: e.message,
+    };
+  }
+}
+
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).chrome = {
     storage: {
@@ -1477,36 +1573,6 @@ describe('history landings answer with the URL that resulted', () => {
 // the side panel's promise would hang, and the takeover switch would flip back
 // to "human assist active" while storage said the agent had the browser.
 describe('policy_op through the real service-worker listener', () => {
-  const listener = () => serviceWorkerListener;
-
-  // What the side panel looks like to the worker: one of the extension's own
-  // pages. The sender check rejects anything else, so every policy_op test
-  // here has to present a real one or it is testing the rejection path.
-  const extensionPageSender = {
-    id: 'test',
-    url: 'chrome-extension://test/sidepanel.html',
-  };
-
-  function sendPolicyOp(op: unknown): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error('policy_op was never answered')),
-        1000,
-      );
-      const kept = listener()?.(
-        { type: 'policy_op', op },
-        extensionPageSender,
-        (response?: unknown) => {
-          clearTimeout(timer);
-          resolve(response);
-        },
-      );
-      // Returning true is what keeps the message channel open for an async
-      // response; returning falsy would close it before the handler replied.
-      expect(kept).toBe(true);
-    });
-  }
-
   beforeEach(() => {
     store.set('policyState', { takeover: false, origins: {} });
   });
@@ -2401,20 +2467,6 @@ describe('origin grant levels at the gate (ADR-0070)', () => {
     return {};
   }
 
-  async function outcome(
-    command: CommandType,
-    params: Record<string, unknown> = {},
-    tabId = TAB,
-  ): Promise<string> {
-    try {
-      await handleCommand(makeCommand(command, tabId, params));
-      return 'allowed';
-    } catch (err) {
-      const denial = (err as { denial?: { reason?: string } }).denial;
-      return denial?.reason ?? (err as Error).name ?? 'error';
-    }
-  }
-
   beforeEach(() => {
     store.clear();
     tabUrls.clear();
@@ -2625,41 +2677,6 @@ describe('a hand-added grant at the gate (ADR-0070)', () => {
   const ORIGIN = 'https://manual.site';
   const TAB = 1;
   const MODES = ['strict', 'standard', 'relaxed'] as const;
-  const extensionPageSender = {
-    id: 'test',
-    url: 'chrome-extension://test/sidepanel.html',
-  };
-
-  function sendPolicyOp(op: unknown): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error('policy_op was never answered')),
-        1000,
-      );
-      const kept = serviceWorkerListener(
-        { type: 'policy_op', op },
-        extensionPageSender,
-        (response?: unknown) => {
-          clearTimeout(timer);
-          resolve(response);
-        },
-      );
-      expect(kept).toBe(true);
-    });
-  }
-
-  async function outcome(
-    command: CommandType,
-    params: Record<string, unknown> = {},
-  ): Promise<string> {
-    try {
-      await handleCommand(makeCommand(command, TAB, params));
-      return 'allowed';
-    } catch (err) {
-      const denial = (err as { denial?: { reason?: string } }).denial;
-      return denial?.reason ?? (err as Error).name ?? 'error';
-    }
-  }
 
   beforeEach(() => {
     store.clear();
@@ -2775,27 +2792,6 @@ describe('screenshot photographs an Agent tab (ADR-0071)', () => {
   const AGENT_TAB = 2;
   const MODES = ['strict', 'standard', 'relaxed'] as const;
 
-  type Attempt =
-    | { ok: true; result: CommandResultMap['screenshot'] }
-    | {
-        ok: false;
-        err: Error & { denial?: { reason?: string; capability?: string } };
-      };
-
-  async function attempt(tabId: number): Promise<Attempt> {
-    try {
-      const result = await handleCommand(makeCommand('screenshot', tabId));
-      return { ok: true, result: result as CommandResultMap['screenshot'] };
-    } catch (err) {
-      return {
-        ok: false,
-        err: err as Error & {
-          denial?: { reason?: string; capability?: string };
-        },
-      };
-    }
-  }
-
   function state(overrides: Record<string, unknown> = {}): void {
     store.set('policyState', {
       permissionMode: 'strict',
@@ -2819,7 +2815,7 @@ describe('screenshot photographs an Agent tab (ADR-0071)', () => {
       capturedWindows.length = 0;
       state({ permissionMode: mode });
 
-      const outcome = await attempt(AGENT_TAB);
+      const outcome = await screenshotAttempt(AGENT_TAB);
 
       expect(outcome).toEqual({
         ok: true,
@@ -2848,7 +2844,7 @@ describe('screenshot photographs an Agent tab (ADR-0071)', () => {
         origins: { [ORIGIN]: { read: 'always', write: 'always' } },
       });
 
-      const outcome = await attempt(HUMAN_TAB);
+      const outcome = await screenshotAttempt(HUMAN_TAB);
 
       expect(outcome.ok).toBe(false);
       if (!outcome.ok) {
@@ -2872,7 +2868,7 @@ describe('screenshot photographs an Agent tab (ADR-0071)', () => {
       capturedWindows.length = 0;
       state({ origins });
 
-      const outcome = await attempt(AGENT_TAB);
+      const outcome = await screenshotAttempt(AGENT_TAB);
 
       expect(outcome.ok).toBe(false);
       if (!outcome.ok) {
@@ -2895,7 +2891,7 @@ describe('screenshot photographs an Agent tab (ADR-0071)', () => {
       ],
     });
 
-    const outcome = await attempt(HUMAN_TAB);
+    const outcome = await screenshotAttempt(HUMAN_TAB);
 
     expect(outcome).toEqual({
       ok: true,
@@ -2922,7 +2918,7 @@ describe('screenshot photographs an Agent tab (ADR-0071)', () => {
         ],
       });
 
-      const outcome = await attempt(AGENT_TAB);
+      const outcome = await screenshotAttempt(AGENT_TAB);
 
       expect(outcome.ok).toBe(false);
       if (!outcome.ok) {
@@ -2938,12 +2934,12 @@ describe('screenshot photographs an Agent tab (ADR-0071)', () => {
 
   it('keeps the { dataUrl } result shape and the empty-capture failure', async () => {
     state();
-    const ok = await attempt(AGENT_TAB);
+    const ok = await screenshotAttempt(AGENT_TAB);
     expect(ok.ok).toBe(true);
     if (ok.ok) expect(Object.keys(ok.result)).toEqual(['dataUrl']);
 
     captureDataUrl = '';
-    const failed = await attempt(AGENT_TAB);
+    const failed = await screenshotAttempt(AGENT_TAB);
     expect(failed.ok).toBe(false);
     if (!failed.ok) {
       expect(failed.err.message).toBe(
@@ -2956,28 +2952,6 @@ describe('screenshot photographs an Agent tab (ADR-0071)', () => {
 describe('the gate reads a dismissed stance (ADR-0072)', () => {
   const ORIGIN = 'https://unapproved.site';
   const TAB = 1;
-  const extensionPageSender = {
-    id: 'test',
-    url: 'chrome-extension://test/sidepanel.html',
-  };
-
-  function sendPolicyOp(op: unknown): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error('policy_op was never answered')),
-        1000,
-      );
-      const kept = serviceWorkerListener(
-        { type: 'policy_op', op },
-        extensionPageSender,
-        (response?: unknown) => {
-          clearTimeout(timer);
-          resolve(response);
-        },
-      );
-      expect(kept).toBe(true);
-    });
-  }
 
   // The stance a closed origin card leaves: keyed on origin, command and
   // capability, deliberately with no Permission mode (ADR-0072).
@@ -3003,32 +2977,6 @@ describe('the gate reads a dismissed stance (ADR-0072)', () => {
     });
   }
 
-  async function attempt(
-    command: CommandType = 'click',
-    params: Record<string, unknown> = {},
-  ): Promise<{
-    ok: boolean;
-    reason?: string;
-    capability?: string;
-    message?: string;
-  }> {
-    try {
-      await handleCommand(makeCommand(command, TAB, params));
-      return { ok: true };
-    } catch (err) {
-      const e = err as {
-        denial?: { reason: string; capability?: string };
-        message: string;
-      };
-      return {
-        ok: false,
-        reason: e.denial?.reason ?? 'none',
-        capability: e.denial?.capability,
-        message: e.message,
-      };
-    }
-  }
-
   beforeEach(() => {
     store.clear();
     tabUrls.clear();
@@ -3038,7 +2986,7 @@ describe('the gate reads a dismissed stance (ADR-0072)', () => {
   it('answers a retry under a stance as dismissed, in any gated mode', async () => {
     for (const mode of ['strict', 'standard'] as const) {
       stance({ mode });
-      const outcome = await attempt('click');
+      const outcome = await gateAttempt('click');
       expect({
         mode,
         ok: outcome.ok,
@@ -3056,22 +3004,47 @@ describe('the gate reads a dismissed stance (ADR-0072)', () => {
     }
   });
 
+  it('a read grant leaves a write command dismissal standing at the gate', async () => {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      ignoredOrigins: {
+        [ORIGIN]: [{ command: 'click', capability: 'origin' }],
+      },
+      recentDenials: [
+        {
+          reason: 'origin_not_approved',
+          command: 'click',
+          origin: ORIGIN,
+          mode: 'strict',
+        },
+      ],
+    });
+
+    await sendPolicyOp({
+      op: 'denial_action',
+      action: 'approve-read-always',
+      targetKey: `origin_not_approved|${ORIGIN}|click`,
+    });
+
+    expect((await gateAttempt('click')).reason).toBe('request_dismissed');
+  });
+
   it('keeps the stance across a Permission mode change', async () => {
     // ADR-0072 drops the mode from the key: a dismissal made in standard
     // still holds after switching to strict, instead of asking again.
     stance({ mode: 'standard' });
     await sendPolicyOp({ op: 'set_permission_mode', mode: 'strict' });
-    expect((await attempt('click')).reason).toBe('request_dismissed');
+    expect((await gateAttempt('click')).reason).toBe('request_dismissed');
   });
 
   it('asks again for a command the stance does not cover', async () => {
     stance({ command: 'tab:new' });
-    expect((await attempt('click')).reason).toBe('origin_not_approved');
+    expect((await gateAttempt('click')).reason).toBe('origin_not_approved');
   });
 
   it('raises no card and adds nothing to the badge', async () => {
     stance();
-    await attempt('click');
+    await gateAttempt('click');
 
     const stored = store.get('policyState') as {
       recentDenials?: { reason: string }[];
@@ -3086,12 +3059,12 @@ describe('the gate reads a dismissed stance (ADR-0072)', () => {
         deniedOrigins: { [ORIGIN]: 'always' },
       },
     });
-    expect((await attempt('click')).reason).toBe('origin_denied');
+    expect((await gateAttempt('click')).reason).toBe('origin_denied');
   });
 
   it('closing an origin card writes a stance; revoking it brings the card back', async () => {
     store.set('policyState', { permissionMode: 'strict' });
-    expect((await attempt('click')).reason).toBe('origin_not_approved');
+    expect((await gateAttempt('click')).reason).toBe('origin_not_approved');
     expect(lastBadgeText).toEqual({ text: '1' });
 
     await sendPolicyOp({
@@ -3106,7 +3079,7 @@ describe('the gate reads a dismissed stance (ADR-0072)', () => {
     ]);
 
     // The retry under the stance raises no card and no badge count.
-    expect((await attempt('click')).reason).toBe('request_dismissed');
+    expect((await gateAttempt('click')).reason).toBe('request_dismissed');
     expect((store.get('policyState') as PolicyState).recentDenials).toEqual([]);
     expect(lastBadgeText).toEqual({ text: '' });
 
@@ -3120,7 +3093,7 @@ describe('the gate reads a dismissed stance (ADR-0072)', () => {
     expect((store.get('policyState') as PolicyState).ignoredOrigins).toEqual(
       {},
     );
-    expect((await attempt('click')).reason).toBe('origin_not_approved');
+    expect((await gateAttempt('click')).reason).toBe('origin_not_approved');
     const stored = store.get('policyState') as PolicyState;
     expect(stored.recentDenials).toHaveLength(1);
     expect(stored.recentDenials[0].reason).toBe('origin_not_approved');
@@ -3133,8 +3106,13 @@ describe('the gate reads a dismissed stance (ADR-0072)', () => {
       origins: { [ORIGIN]: { write: 'always' } },
     });
     expect(
-      (await attempt('type', { selector: '#form', text: 'x', submit: true }))
-        .reason,
+      (
+        await gateAttempt('type', {
+          selector: '#form',
+          text: 'x',
+          submit: true,
+        })
+      ).reason,
     ).toBe('approval_required');
 
     await sendPolicyOp({
@@ -3146,7 +3124,7 @@ describe('the gate reads a dismissed stance (ADR-0072)', () => {
       (store.get('policyState') as PolicyState).ignoredOrigins[ORIGIN],
     ).toEqual([{ command: 'type', capability: 'submit' }]);
 
-    const retry = await attempt('type', {
+    const retry = await gateAttempt('type', {
       selector: '#form',
       text: 'x',
       submit: true,
@@ -3162,7 +3140,7 @@ describe('the gate reads a dismissed stance (ADR-0072)', () => {
       capability: 'screenshot',
       extra: { agentTabs: [] },
     });
-    const outcome = await attempt('screenshot');
+    const outcome = await gateAttempt('screenshot');
     expect(outcome.reason).toBe('request_dismissed');
     expect(outcome.capability).toBe('screenshot');
     expect(capturedWindows).toHaveLength(0);
@@ -3174,10 +3152,6 @@ describe('the gate reads a dismissed stance (ADR-0072)', () => {
 
 describe('policy:status read-only query (ADR-0074)', () => {
   const ORIGIN = 'https://query.site';
-  const extensionPageSender = {
-    id: 'test',
-    url: 'chrome-extension://test/sidepanel.html',
-  };
 
   async function query(
     origin: string,
@@ -3186,24 +3160,6 @@ describe('policy:status read-only query (ADR-0074)', () => {
     return (await handleCommand(
       makeCommand('policy:status', 0, { origin, ...extra }),
     )) as unknown as Record<string, unknown>;
-  }
-
-  function sendPolicyOp(op: unknown): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error('policy_op was never answered')),
-        1000,
-      );
-      const kept = serviceWorkerListener(
-        { type: 'policy_op', op },
-        extensionPageSender,
-        (response?: unknown) => {
-          clearTimeout(timer);
-          resolve(response);
-        },
-      );
-      expect(kept).toBe(true);
-    });
   }
 
   it('reports no grant for an origin with none, and the current permission mode', async () => {
@@ -3389,6 +3345,17 @@ describe('policy:status read-only query (ADR-0074)', () => {
     expect(modeControl).toMatch(
       new RegExp(`checked=""[^>]*value="${String(answer.permissionMode)}"`),
     );
+  });
+
+  it('rejects an input that is not an http(s) origin instead of inventing a key', async () => {
+    for (const bad of [
+      'example.com',
+      'chrome://extensions',
+      'file:///etc/hosts',
+      'data:text/html,x',
+    ]) {
+      await expect(query(bad)).rejects.toThrow(/http\(s\) origin/);
+    }
   });
 });
 
