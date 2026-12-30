@@ -65,3 +65,14 @@ spaces and ordinary punctuation; no accounts, URLs, IDs or markup). Its error
 results carry a stable `error` code plus `StructuredContent` (`error`,
 `message`, `reason`, `hint`) so callers can fix a purpose and retry the same
 `operation_id`.
+
+## Tool annotations (ADR-0074)
+
+The TS export carried no annotations. The fixture now records the advisory
+hints the Go server serves: `readOnlyHint` on tools that only read
+(`list_browsers`, `tab_list`, `get_text`, `get_html`, `snapshot`, `pageinfo`,
+`wait_element`, `wait_navigation`, `memory_list`, `memory_show`,
+`memory_search`) and `destructiveHint` on `tab_close`. Write, navigation and
+tab-new tools declare nothing, so their entries keep no `annotations` key.
+The hints are advisory only: the extension remains the sole enforcement point,
+so regenerating the fixture must never be read as a policy change.

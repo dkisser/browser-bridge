@@ -70,6 +70,31 @@ type batchCommandArgs struct {
 	Params  map[string]any `json:"params,omitempty"`
 }
 
+// batchTabCommands are the batchable wire commands that act on a tab. tab:list
+// takes none; tab:new and tab:close are forbidden in a batch and keep the
+// extension's per-member forbidden_in_batch answer. A member without tab_id
+// used to reach the extension with no tab to look up, where its origin
+// resolved to null and it became an unapprovable origin_blocked.
+var batchTabCommands = map[string]bool{
+	"navigate":        true,
+	"goBack":          true,
+	"goForward":       true,
+	"refresh":         true,
+	"tab:switch":      true,
+	"click":           true,
+	"type":            true,
+	"select":          true,
+	"scroll":          true,
+	"hover":           true,
+	"gettext":         true,
+	"gethtml":         true,
+	"snapshot":        true,
+	"screenshot":      true,
+	"pageinfo":        true,
+	"wait:element":    true,
+	"wait:navigation": true,
+}
+
 // executeBatch runs a batch and renders it the way an agent reads it.
 //
 // It does not go through dispatch(), because dispatch() assumes one command
@@ -82,7 +107,15 @@ func (s *MCPServer) executeBatch(ctx context.Context, req *mcp.CallToolRequest, 
 	}
 
 	commands := make([]core.BatchCommand, 0, len(args.Commands))
-	for _, cmd := range args.Commands {
+	for index, cmd := range args.Commands {
+		// TabID is omitempty on the wire, so a zero id reaches the extension
+		// exactly like an absent one; refuse both here rather than let the
+		// member become an origin_blocked with no approval path.
+		if batchTabCommands[cmd.Command] && cmd.TabID == 0 {
+			return toolError("batch", fmt.Sprintf(
+				"batch member %d (%s) is missing tab_id — every command that acts on a tab must include the tab_id it runs on",
+				index+1, cmd.Command)), nil, nil
+		}
 		var params json.RawMessage
 		if len(cmd.Params) > 0 {
 			encoded, err := json.Marshal(cmd.Params)
