@@ -114,7 +114,7 @@ _Avoid_: allowlist, permission set, trust zone
 A human closing an Approval card without answering it, on any card: the request was seen and the human does not want to decide on it now. Keyed on (origin, command, capability) — not on the Permission mode — for the browser session, listed in the Side panel and revocable there. A retry under a stance raises no card and is denied; the agent is told the human did not approve and must not repeat the operation, and to say so if the task is blocked. A dismissal is not a refusal: the origin stays grantable. (ADR-0040, amended by ADR-0072.)
 _Avoid_: dismissed approval, snooze, mute origin, denied origin
 
-Known boundary (tracked in [#69](https://github.com/dkisser/browser-bridge/issues/69)): closing an Approval card whose denial carries no origin — a `tab:close` on a `chrome://` tab, for example — records no Dismissed stance, so the same request can raise a card again. A stance is stored under an origin, and such a request has none.
+Known boundary (raised as [#69](https://github.com/dkisser/browser-bridge/issues/69), not fixed): closing an Approval card whose denial carries no origin — a `tab:close` on a `chrome://` tab, for example — records no Dismissed stance, so the same request can raise a card again. A stance is stored under an origin, and such a request has none.
 
 **Agent tab**:
 A tab the agent opened itself with `tab:new`. The only kind of tab a `screenshot` may photograph silently, and the only kind it may close without asking. (ADR-0071.)
