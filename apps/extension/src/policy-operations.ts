@@ -1,6 +1,11 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
-import type { Denial, Grant, PermissionMode } from '@browser-bridge/shared';
+import type {
+  Denial,
+  Grant,
+  OriginGrant,
+  PermissionMode,
+} from '@browser-bridge/shared';
 import { denialKey, isOriginRequestReason } from '@browser-bridge/shared';
 import type { IgnoredOrigin, PolicyState } from './policy-state';
 
@@ -27,13 +32,16 @@ import type { IgnoredOrigin, PolicyState } from './policy-state';
 const GRANT_TTL_MS = 5 * 60 * 1000;
 
 export type DenialAction =
-  | 'approve-session'
-  | 'approve-always'
+  | 'approve-read-session'
+  | 'approve-read-always'
+  | 'approve-read-write-session'
+  | 'approve-read-write-always'
   | 'deny-origin'
   | 'allow-once'
   | 'dismiss';
 
 export type OriginKind = 'origins' | 'deniedOrigins';
+export type OriginLevel = 'read' | 'write';
 
 // The wire shape of a policy operation request from the UI to the service
 // worker. Discriminated on `op` so the service worker's handler is exhaustive
@@ -41,6 +49,7 @@ export type OriginKind = 'origins' | 'deniedOrigins';
 export type PolicyOp =
   | { op: 'denial_action'; action: DenialAction; targetKey: string }
   | { op: 'remove_origin'; kind: OriginKind; origin: string }
+  | { op: 'revoke_grant'; origin: string; level: OriginLevel }
   | { op: 'add_block'; entry: string }
   | { op: 'remove_block'; entry: string }
   | { op: 'remove_download'; id: number }
@@ -103,6 +112,27 @@ function withStance(
   };
 }
 
+// The five-answer origin card (ADR-0070): each approval answer names the
+// level(s) it grants and their scope. A read-only answer leaves an existing
+// write level untouched — it says nothing about writing, not that writing is
+// revoked.
+function originGrantForAction(
+  action: DenialAction,
+): Partial<OriginGrant> | null {
+  switch (action) {
+    case 'approve-read-session':
+      return { read: 'session' };
+    case 'approve-read-always':
+      return { read: 'always' };
+    case 'approve-read-write-session':
+      return { read: 'session', write: 'session' };
+    case 'approve-read-write-always':
+      return { read: 'always', write: 'always' };
+    default:
+      return null;
+  }
+}
+
 /**
  * Applies a denial-card action. Returns null when the target denial is gone
  * (already resolved by another click) or the action is not applicable, so the
@@ -153,25 +183,29 @@ export function applyDenialAction(
     denial.origin,
   );
 
-  switch (action) {
-    case 'approve-session':
-    case 'approve-always': {
-      if (denial.origin === undefined) {
-        // The button set never offers these for origin-less denials, but a
-        // stale UI could still invoke them. Refuse rather than write a grant
-        // with no origin.
-        throw new Error('approve requires a denial with an origin');
-      }
-      return {
-        origins: {
-          ...clearedOrigins,
-          [denial.origin]: action === 'approve-session' ? 'session' : 'always',
-        },
-        deniedOrigins: clearedDeniedOrigins,
-        ignoredOrigins: clearedIgnoredOrigins,
-        recentDenials: remaining,
-      };
+  const grantPatch = originGrantForAction(action);
+  if (grantPatch !== null) {
+    if (denial.origin === undefined) {
+      // The button set never offers these for origin-less denials, but a
+      // stale UI could still invoke them. Refuse rather than write a grant
+      // with no origin.
+      throw new Error('approve requires a denial with an origin');
     }
+    return {
+      origins: {
+        ...clearedOrigins,
+        [denial.origin]: {
+          ...(state.origins[denial.origin] ?? {}),
+          ...grantPatch,
+        },
+      },
+      deniedOrigins: clearedDeniedOrigins,
+      ignoredOrigins: clearedIgnoredOrigins,
+      recentDenials: remaining,
+    };
+  }
+
+  switch (action) {
     case 'deny-origin': {
       if (denial.origin === undefined) {
         throw new Error('deny-origin requires a denial with an origin');
@@ -211,9 +245,30 @@ export function applyRemoveOrigin(
   kind: OriginKind,
   origin: string,
 ): Partial<PolicyState> {
-  const map = kind === 'origins' ? state.origins : state.deniedOrigins;
-  const next = withoutOrigin(map, origin);
-  return kind === 'origins' ? { origins: next } : { deniedOrigins: next };
+  if (kind === 'origins') {
+    return { origins: withoutOrigin(state.origins, origin) };
+  }
+  return { deniedOrigins: withoutOrigin(state.deniedOrigins, origin) };
+}
+
+// Revoking one level leaves the other in place (ADR-0070); the origin entry
+// disappears only once neither level is granted.
+export function applyRevokeGrant(
+  state: PolicyState,
+  origin: string,
+  level: OriginLevel,
+): Partial<PolicyState> | null {
+  const current = state.origins[origin];
+  if (current === undefined || current[level] === undefined) return null;
+  const remaining: OriginGrant = { ...current };
+  delete remaining[level];
+  const origins = { ...state.origins };
+  if (remaining.read === undefined && remaining.write === undefined) {
+    delete origins[origin];
+  } else {
+    origins[origin] = remaining;
+  }
+  return { origins };
 }
 
 export function applyAddBlock(
@@ -313,6 +368,8 @@ export function applyPolicyOp(
       return applyDenialAction(state, request.action, request.targetKey);
     case 'remove_origin':
       return applyRemoveOrigin(state, request.kind, request.origin);
+    case 'revoke_grant':
+      return applyRevokeGrant(state, request.origin, request.level);
     case 'add_block':
       return applyAddBlock(state, request.entry);
     case 'remove_block':

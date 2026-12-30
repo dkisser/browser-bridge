@@ -8,6 +8,8 @@ import type {
   CommandType,
   Denial,
   Grant,
+  OriginGrant,
+  OriginGrantScope,
   PermissionMode,
   PolicyDecision,
 } from '@browser-bridge/shared';
@@ -29,8 +31,10 @@ export interface IgnoredOrigin {
 }
 
 export interface PolicyState {
-  // Origins the human approved for the agent, and ones they denied.
-  origins: Record<string, 'always' | 'session'>;
+  // Origins the human approved for the agent, held as a Read grant and a
+  // Write grant with independent session/always scopes (ADR-0070), and ones
+  // they denied (one refusal slot, not level-scoped).
+  origins: Record<string, OriginGrant>;
   deniedOrigins: Record<string, 'always' | 'session'>;
   // Stances where the human closed an approval without answering it
   // (ADR-0040). Keyed by origin, holding one entry per (command, mode) the
@@ -48,7 +52,7 @@ export interface PolicyState {
   // how many distinct sites the agent reached in one session, all of it
   // cleared at the next startup.
   ignoredOrigins: Record<string, IgnoredOrigin[]>;
-  // One-shot approvals granted from the side panel (singleUse, expiring).
+  // One-shot approvals granted from the side panel (expiring).
   grants: Grant[];
   // Human assist: while true, the browser is under user control and all
   // commands are rejected.
@@ -142,6 +146,25 @@ function mergeDeep<T>(defaults: T, stored: unknown): T {
   return (stored === undefined ? defaults : stored) as T;
 }
 
+function isScope(value: unknown): value is OriginGrantScope {
+  return value === 'always' || value === 'session';
+}
+
+// A pre-ADR-0070 entry was one slot ('always' | 'session'); it migrates to
+// read+write at the same scope so an upgrade neither revokes nor widens any
+// approval the human already gave. A two-level entry is kept as stored, with
+// unrecognized values dropped rather than trusted.
+function normalizeOriginGrant(value: unknown): OriginGrant | null {
+  if (isScope(value)) {
+    return { read: value, write: value };
+  }
+  if (!isPlainObject(value)) return null;
+  const grant: OriginGrant = {};
+  if (isScope(value.read)) grant.read = value.read;
+  if (isScope(value.write)) grant.write = value.write;
+  return grant.read !== undefined || grant.write !== undefined ? grant : null;
+}
+
 // Public form of mergeDeep over the policy-state defaults. Lets the
 // chrome.storage listener use the new value it already received instead
 // of issuing a redundant chrome.storage.local.get + merge.
@@ -162,8 +185,15 @@ export function normalizePolicyState(stored: unknown): PolicyState {
   const merged = isPlainObject(stored)
     ? mergeDeep(DEFAULT_STATE, stored)
     : DEFAULT_STATE;
+  const origins: Record<string, OriginGrant> = {};
+  const storedOrigins = isPlainObject(merged.origins) ? merged.origins : {};
+  for (const [origin, value] of Object.entries(storedOrigins)) {
+    const grant = normalizeOriginGrant(value);
+    if (grant !== null) origins[origin] = grant;
+  }
   return {
     ...merged,
+    origins,
     permissionMode: resolvePermissionMode(stored),
   };
 }
@@ -349,8 +379,22 @@ export async function clearSessionScoped(): Promise<void> {
       Object.fromEntries(
         Object.entries(map).filter(([, scope]) => scope !== 'session'),
       );
+    const keepAlwaysGrants = (
+      map: Record<string, OriginGrant>,
+    ): Record<string, OriginGrant> => {
+      const kept: Record<string, OriginGrant> = {};
+      for (const [origin, grant] of Object.entries(map)) {
+        const next: OriginGrant = {};
+        if (grant.read === 'always') next.read = 'always';
+        if (grant.write === 'always') next.write = 'always';
+        if (next.read !== undefined || next.write !== undefined) {
+          kept[origin] = next;
+        }
+      }
+      return kept;
+    };
     return {
-      origins: keepAlways(state.origins),
+      origins: keepAlwaysGrants(state.origins),
       deniedOrigins: keepAlways(state.deniedOrigins),
       // A dismissal is "not right now" (ADR-0040), and "now" is the browser
       // session — carrying it across a restart would quietly harden it into

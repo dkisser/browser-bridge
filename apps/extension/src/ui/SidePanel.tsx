@@ -25,8 +25,9 @@ import { DownloadsPanel } from './panels/DownloadsPanel';
 import { OriginsPanel } from './panels/OriginsPanel';
 import {
   type DenialAction,
-  type OriginKind,
+  type OriginLevel,
   removeOriginEntry,
+  revokeGrantEntry,
   handleDenialAction as runDenialAction,
 } from './policy-actions';
 import { requestPolicyOp } from './policy-ops';
@@ -242,9 +243,18 @@ export function SidePanel() {
     [setMessage],
   );
 
-  const handleRemoveOrigin = useCallback(
-    (kind: OriginKind, origin: string): void => {
-      void removeOriginEntry(kind, origin).catch((error: unknown) =>
+  const handleRevokeGrant = useCallback(
+    (origin: string, level: OriginLevel): void => {
+      void revokeGrantEntry(origin, level).catch((error: unknown) =>
+        setMessage(toErrorMessage(error)),
+      );
+    },
+    [setMessage],
+  );
+
+  const handleRemoveDenied = useCallback(
+    (origin: string): void => {
+      void removeOriginEntry('deniedOrigins', origin).catch((error: unknown) =>
         setMessage(toErrorMessage(error)),
       );
     },
@@ -343,7 +353,8 @@ export function SidePanel() {
               <OriginsPanel
                 origins={policy?.origins ?? {}}
                 deniedOrigins={policy?.deniedOrigins ?? {}}
-                onRemove={handleRemoveOrigin}
+                onRevokeGrant={handleRevokeGrant}
+                onRemoveDenied={handleRemoveDenied}
               />
             </section>
             <section

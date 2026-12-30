@@ -35,6 +35,8 @@ export type {
   DenyReason,
   Grant,
   GrantCapability,
+  OriginGrant,
+  OriginGrantScope,
   PermissionMode,
   PolicyContext,
   PolicyDecision,

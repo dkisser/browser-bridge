@@ -1514,7 +1514,7 @@ describe('policy_op through the real service-worker listener', () => {
 
     const response = (await sendPolicyOp({
       op: 'denial_action',
-      action: 'approve-always',
+      action: 'approve-read-write-always',
       targetKey: 'approval_required||click',
     })) as { status: string; error: string };
 
@@ -1530,7 +1530,9 @@ describe('policy_op through the real service-worker listener', () => {
     // singleUse grant came back to life.
     store.set('policyState', {
       takeover: false,
-      origins: { 'https://a.example': 'always' },
+      origins: {
+        'https://a.example': { read: 'always', write: 'always' },
+      },
       blockedOrigins: [],
       recentDenials: [
         {
@@ -1548,7 +1550,7 @@ describe('policy_op through the real service-worker listener', () => {
     const [approve, block] = (await Promise.all([
       sendPolicyOp({
         op: 'denial_action',
-        action: 'approve-always',
+        action: 'approve-read-write-always',
         targetKey: 'origin_not_approved|https://b.example|click',
       }),
       sendPolicyOp({ op: 'add_block', entry: 'evil.example' }),
@@ -1558,13 +1560,71 @@ describe('policy_op through the real service-worker listener', () => {
     expect(block.status).toBe('ok');
 
     const stored = store.get('policyState') as {
-      origins: Record<string, string>;
+      origins: Record<string, { read?: string; write?: string }>;
       blockedOrigins: string[];
     };
     // Both writes survived, whatever order the queue ran them in.
-    expect(stored.origins['https://a.example']).toBe('always');
-    expect(stored.origins['https://b.example']).toBe('always');
+    expect(stored.origins['https://a.example']).toEqual({
+      read: 'always',
+      write: 'always',
+    });
+    expect(stored.origins['https://b.example']).toEqual({
+      read: 'always',
+      write: 'always',
+    });
     expect(stored.blockedOrigins).toContain('evil.example');
+  });
+
+  it('revoking one grant level makes only that level ask again', async () => {
+    store.set('policyState', {
+      takeover: false,
+      permissionMode: 'strict',
+      origins: {
+        'https://a.example': { read: 'always', write: 'always' },
+      },
+    });
+    tabUrls.set(1, 'https://a.example/page');
+
+    const revoked = (await sendPolicyOp({
+      op: 'revoke_grant',
+      origin: 'https://a.example',
+      level: 'read',
+    })) as {
+      status: string;
+      data: { origins: Record<string, { read?: string; write?: string }> };
+    };
+
+    expect(revoked.status).toBe('ok');
+    expect(revoked.data.origins['https://a.example']).toEqual({
+      write: 'always',
+    });
+
+    const outcome = async (command: CommandType): Promise<string> => {
+      try {
+        await handleCommand(
+          makeCommand(
+            command,
+            1,
+            command === 'click' ? { selector: '#a' } : {},
+          ),
+        );
+        return 'allowed';
+      } catch (err) {
+        return (
+          (err as { denial?: { reason?: string } }).denial?.reason ?? 'error'
+        );
+      }
+    };
+
+    expect(await outcome('gettext')).toBe('origin_not_approved');
+    expect(await outcome('click')).toBe('allowed');
+
+    await sendPolicyOp({
+      op: 'revoke_grant',
+      origin: 'https://a.example',
+      level: 'write',
+    });
+    expect(await outcome('click')).toBe('origin_not_approved');
   });
 
   it('answers with an error when the storage write itself fails', async () => {
@@ -1608,7 +1668,7 @@ describe('policy_op through the real service-worker listener', () => {
     });
     await sendPolicyOp({
       op: 'denial_action',
-      action: 'approve-always',
+      action: 'approve-read-write-always',
       targetKey: 'approval_required||click',
     });
 
@@ -2137,6 +2197,253 @@ describe('the worker rejects privileged messages from a non-extension sender', (
       type: 'ws_status_changed',
       connected: false,
     });
+  });
+});
+
+describe('origin grant levels at the gate (ADR-0070)', () => {
+  const ORIGIN = 'https://granted.site';
+  const TAB = 1;
+  const READ_LEVEL_COMMANDS: CommandType[] = [
+    'navigate',
+    'tab:new',
+    'snapshot',
+    'gettext',
+    'gethtml',
+  ];
+  const WRITE_LEVEL_COMMANDS: CommandType[] = [
+    'click',
+    'type',
+    'select',
+    'scroll',
+    'hover',
+  ];
+  const MODES = ['strict', 'standard', 'relaxed'] as const;
+
+  function paramsFor(command: CommandType): Record<string, unknown> {
+    if (command === 'navigate') return { url: `${ORIGIN}/page` };
+    if (command === 'tab:new') return { url: `${ORIGIN}/new` };
+    if (command === 'type') return { selector: '#a', text: 'x' };
+    if (command === 'select') return { selector: '#a', value: 'v' };
+    if (command === 'scroll') return { selector: '#a', direction: 'down' };
+    if (command === 'hover' || command === 'gettext' || command === 'gethtml') {
+      return { selector: '#a' };
+    }
+    if (command === 'click') return { selector: '#a' };
+    return {};
+  }
+
+  async function outcome(
+    command: CommandType,
+    params: Record<string, unknown> = {},
+    tabId = TAB,
+  ): Promise<string> {
+    try {
+      await handleCommand(makeCommand(command, tabId, params));
+      return 'allowed';
+    } catch (err) {
+      const denial = (err as { denial?: { reason?: string } }).denial;
+      return denial?.reason ?? (err as Error).name ?? 'error';
+    }
+  }
+
+  beforeEach(() => {
+    store.clear();
+    tabUrls.clear();
+    tabUrls.set(TAB, `${ORIGIN}/page`);
+    tabStatuses.set(TAB, 'complete');
+    preflightResult = { sensitive: false };
+  });
+
+  for (const scope of ['session', 'always'] as const) {
+    it(`a read grant (${scope}) covers the whole read safety level and no write`, async () => {
+      store.set('policyState', {
+        permissionMode: 'strict',
+        origins: { [ORIGIN]: { read: scope } },
+      });
+
+      for (const command of READ_LEVEL_COMMANDS) {
+        expect({
+          command,
+          outcome: await outcome(command, paramsFor(command)),
+        }).toEqual({ command, outcome: 'allowed' });
+      }
+      for (const command of WRITE_LEVEL_COMMANDS) {
+        expect({
+          command,
+          outcome: await outcome(command, paramsFor(command)),
+        }).toEqual({ command, outcome: 'origin_not_approved' });
+      }
+    });
+
+    it(`a write grant (${scope}) covers the whole write safety level and no read`, async () => {
+      store.set('policyState', {
+        permissionMode: 'strict',
+        origins: { [ORIGIN]: { write: scope } },
+      });
+
+      for (const command of WRITE_LEVEL_COMMANDS) {
+        expect({
+          command,
+          outcome: await outcome(command, paramsFor(command)),
+        }).toEqual({ command, outcome: 'allowed' });
+      }
+      for (const command of READ_LEVEL_COMMANDS) {
+        expect({
+          command,
+          outcome: await outcome(command, paramsFor(command)),
+        }).toEqual({ command, outcome: 'origin_not_approved' });
+      }
+    });
+  }
+
+  it('asks for a missing write level in strict and standard, and stays silent in relaxed', async () => {
+    for (const mode of MODES) {
+      store.set('policyState', {
+        permissionMode: mode,
+        origins: { [ORIGIN]: { read: 'always' } },
+      });
+      expect({
+        mode,
+        outcome: await outcome('click', { selector: '#a' }),
+      }).toEqual({
+        mode,
+        outcome: mode === 'relaxed' ? 'allowed' : 'origin_not_approved',
+      });
+    }
+  });
+
+  it('asks for an unanswered read level only in strict', async () => {
+    for (const mode of MODES) {
+      store.set('policyState', {
+        permissionMode: mode,
+        origins: { [ORIGIN]: { write: 'always' } },
+      });
+      expect({
+        mode,
+        outcome: await outcome('gettext', { selector: '#a' }),
+      }).toEqual({
+        mode,
+        outcome: mode === 'strict' ? 'origin_not_approved' : 'allowed',
+      });
+    }
+  });
+
+  it('a granted level runs silent in every mode', async () => {
+    for (const mode of MODES) {
+      store.set('policyState', {
+        permissionMode: mode,
+        origins: { [ORIGIN]: { read: 'always', write: 'always' } },
+      });
+      expect({
+        mode,
+        read: await outcome('gettext', { selector: '#a' }),
+        write: await outcome('click', { selector: '#a' }),
+      }).toEqual({ mode, read: 'allowed', write: 'allowed' });
+    }
+  });
+
+  it('keeps submit, sensitive fields and closing a human tab outside both levels in every mode', async () => {
+    for (const mode of MODES) {
+      store.set('policyState', {
+        permissionMode: mode,
+        origins: { [ORIGIN]: { read: 'always', write: 'always' } },
+      });
+
+      expect({
+        mode,
+        outcome: await outcome('type', {
+          selector: '#form',
+          text: 'x',
+          submit: true,
+        }),
+      }).toEqual({ mode, outcome: 'approval_required' });
+
+      preflightResult = { sensitive: true };
+      expect({
+        mode,
+        outcome: await outcome('type', { selector: '#pw', text: 'x' }),
+      }).toEqual({ mode, outcome: 'approval_required' });
+      preflightResult = { sensitive: false };
+
+      expect({
+        mode,
+        outcome: await outcome('tab:close', { tabId: TAB }),
+      }).toEqual({ mode, outcome: 'action_out_of_scope' });
+    }
+  });
+
+  it('upgrades a legacy origin entry to read+write without revoking or widening', async () => {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      origins: { [ORIGIN]: 'always' },
+    });
+    expect(await outcome('gettext', { selector: '#a' })).toBe('allowed');
+    expect(await outcome('click', { selector: '#a' })).toBe('allowed');
+  });
+
+  it('a granted level outranks a stale dismissed stance for the same command', async () => {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      origins: { [ORIGIN]: { read: 'always' } },
+      ignoredOrigins: {
+        [ORIGIN]: [{ command: 'gettext', mode: 'strict' }],
+      },
+    });
+    expect(await outcome('gettext', { selector: '#a' })).toBe('allowed');
+  });
+
+  it('keeps deny, blocklist, protected contexts, unknown commands and takeover hard in every mode', async () => {
+    for (const mode of MODES) {
+      store.set('policyState', {
+        permissionMode: mode,
+        deniedOrigins: { [ORIGIN]: 'always' },
+      });
+      expect({
+        mode,
+        outcome: await outcome('click', { selector: '#a' }),
+      }).toEqual({
+        mode,
+        outcome: 'origin_denied',
+      });
+
+      store.set('policyState', { permissionMode: mode, origins: {} });
+      tabUrls.set(TAB, 'https://chromewebstore.google.com/');
+      expect({
+        mode,
+        outcome: await outcome('click', { selector: '#a' }),
+      }).toEqual({
+        mode,
+        outcome: 'origin_blocked',
+      });
+
+      tabUrls.set(TAB, 'chrome://settings/');
+      expect({
+        mode,
+        outcome: await outcome('click', { selector: '#a' }),
+      }).toEqual({
+        mode,
+        outcome: 'origin_blocked',
+      });
+
+      tabUrls.set(TAB, `${ORIGIN}/page`);
+      expect({
+        mode,
+        outcome: await outcome('wipeHistory' as CommandType),
+      }).toEqual({ mode, outcome: 'unknown_command' });
+
+      store.set('policyState', {
+        permissionMode: mode,
+        takeover: true,
+        origins: { [ORIGIN]: { read: 'always', write: 'always' } },
+      });
+      expect({
+        mode,
+        outcome: await outcome('click', { selector: '#a' }),
+      }).toEqual({
+        mode,
+        outcome: 'human_assist_active',
+      });
+    }
   });
 });
 

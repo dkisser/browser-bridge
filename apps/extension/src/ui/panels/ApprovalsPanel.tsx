@@ -115,13 +115,11 @@ function closable(denial: Denial): boolean {
 }
 
 // Action styling follows the design.md approval triad: deny-origin =
-// red wash, allow-once = frosted neutral, approve-session / approve-always
-// = emerald fill. Match by action enum (not by visible label string) so
-// copy edits to the button text do not silently break the styling.
+// red wash, allow-once = frosted neutral, the four read/write grant answers
+// = emerald fill. Match by action enum (not by visible label string) so copy
+// edits to the button text do not silently break the styling.
 function buttonClass(action: DenialAction): string {
   if (action === 'deny-origin') return styles.actionDanger;
-  if (action === 'approve-session' || action === 'approve-always') {
-    return styles.actionApprove;
-  }
+  if (action.startsWith('approve-')) return styles.actionApprove;
   return styles.actionNeutral;
 }
