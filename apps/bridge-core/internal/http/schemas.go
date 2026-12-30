@@ -177,7 +177,15 @@ var toolInputSchemas = domSchemas(map[string]*jsonschema.Schema{
 			"timeout_ms": timeoutMSProperty,
 		},
 	),
-	"pageinfo":        tabIDTimeoutSchema(),
+	"pageinfo": tabIDTimeoutSchema(),
+	"policy_status": objectSchema(
+		[]string{"origin", "timeout_ms"},
+		[]string{"origin"},
+		map[string]*jsonschema.Schema{
+			"origin":     {Type: "string", MinLength: intPtr(1)},
+			"timeout_ms": timeoutMSProperty,
+		},
+	),
 	"wait_element":    selectorTabTimeoutSchema(),
 	"wait_navigation": tabIDTimeoutSchema(),
 	// The memory tools (ADR-0039) take no tab and no timeout: they read the

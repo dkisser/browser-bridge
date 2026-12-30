@@ -285,6 +285,15 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 		Annotations: readOnlyAnnotation(),
 	}, s.executePageinfo)
 	mcp.AddTool(mcpServer, &mcp.Tool{
+		Name: "policy_status",
+		Description: "Report one origin's Read grant and Write grant (none, session or always) and the current " +
+			"Permission mode, so you can tell before sending a command whether it will be held. " +
+			"Read-only: it changes no grant and no mode, works for any origin (approved or not), " +
+			"and fails with an error rather than guessing when the extension cannot answer.",
+		InputSchema: toolInputSchemas["policy_status"],
+		Annotations: readOnlyAnnotation(),
+	}, s.executePolicyStatus)
+	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "wait_element",
 		Description: "Wait for an element to appear in the selected browser by CSS selector. " + selectorGuidance + " " + tabIDGuidance,
 		InputSchema: toolInputSchemas["wait_element"],
@@ -363,6 +372,11 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 
 type timeoutOnlyArgs struct {
 	TimeoutMS *int `json:"timeout_ms,omitempty"`
+}
+
+type policyStatusArgs struct {
+	Origin    string `json:"origin"`
+	TimeoutMS *int   `json:"timeout_ms,omitempty"`
 }
 
 type setBrowserArgs struct {

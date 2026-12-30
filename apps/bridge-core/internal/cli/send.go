@@ -540,6 +540,15 @@ var browserCommands = []browserCommand{
 		command: "pageinfo",
 		params:  noParams,
 	},
+	{
+		use:     "policy:status <origin>",
+		short:   "Report an origin's read and write grants and the current permission mode (read-only)",
+		args:    cobra.ExactArgs(1),
+		command: "policy:status",
+		params: func(_ *globals, args []string) (map[string]any, error) {
+			return map[string]any{"origin": args[0]}, nil
+		},
+	},
 }
 
 func registerBrowserCommands(root *cobra.Command, g *globals) {

@@ -138,6 +138,12 @@ type ScreenshotParams struct {
 	TabID int `json:"tabId"`
 }
 
+// PolicyStatusParams is policy:status, the read-only policy query (ADR-0074).
+// It carries only the origin whose grant levels are asked about.
+type PolicyStatusParams struct {
+	Origin string `json:"origin"`
+}
+
 // WaitParams is wait:element / wait:navigation, carrying the in-page wait
 // budget to the content script.
 type WaitParams struct {
