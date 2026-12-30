@@ -188,7 +188,8 @@ describe('handleDenialAction — stable key resolution', () => {
     expect(after.recentDenials.length).toBe(before.recentDenials.length);
   });
 
-  it('allow-once installs a singleUse grant scoped to the denial origin', async () => {
+  it('allow-once installs a single-use grant scoped to the denial origin', async () => {
+    const before = Date.now();
     await recordDenial(clickDenial('https://a.example'));
     const key = 'origin_not_approved|https://a.example|click';
 
@@ -198,9 +199,11 @@ describe('handleDenialAction — stable key resolution', () => {
     expect(after.recentDenials).toEqual([]);
     expect(after.grants).toHaveLength(1);
     const grant = after.grants[0];
-    expect(grant.singleUse).toBe(true);
+    expect(grant).not.toHaveProperty('singleUse');
     expect(grant.origin).toBe('https://a.example');
     expect(grant.expiresAt).toBeGreaterThan(Date.now());
+    // Single-use with a 5-minute TTL (ADR-0073).
+    expect(grant.expiresAt).toBeLessThanOrEqual(before + 5 * 60 * 1000 + 1000);
   });
 });
 

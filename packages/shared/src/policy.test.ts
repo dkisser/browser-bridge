@@ -29,10 +29,9 @@ function ctx(overrides: Partial<PolicyContext> = {}): PolicyContext {
 
 function grant(overrides: Partial<Grant> = {}): Grant {
   return {
-    capability: 'origin',
+    capability: 'submit',
     origin: 'https://example.com',
     expiresAt: NOW + HOUR,
-    singleUse: true,
     ...overrides,
   };
 }
@@ -285,21 +284,27 @@ describe('origin gate', () => {
     );
   });
 
-  it('origin grant bypasses origin_not_approved and is consumed', () => {
-    const g = grant();
-    const decision = evaluatePolicy(
-      'click',
-      ctx({ originGrant: undefined, grants: [g] }),
-    );
-    expect(decision.allow).toBe(true);
-    if (decision.allow) expect(decision.consume).toEqual([g]);
-  });
-
-  it('origin grant does not override an explicit denial', () => {
+  it('one-shot origin grants no longer bypass origin_not_approved (ADR-0073)', () => {
+    // No card ever offered "this one action on this origin"; the policy core
+    // stops honouring a grant carrying the origin capability altogether.
     expectDeny(
       evaluatePolicy(
         'click',
-        ctx({ originState: 'denied', grants: [grant()] }),
+        ctx({ originGrant: undefined, grants: [grant()] }),
+      ),
+      'origin_not_approved',
+    );
+  });
+
+  it('a one-shot grant does not override an explicit denial', () => {
+    expectDeny(
+      evaluatePolicy(
+        'type',
+        ctx({
+          originState: 'denied',
+          submit: true,
+          grants: [grant({ capability: 'submit' })],
+        }),
       ),
       'origin_denied',
     );
@@ -308,27 +313,28 @@ describe('origin gate', () => {
   it('expired grants are ignored', () => {
     expectDeny(
       evaluatePolicy(
-        'click',
+        'type',
         ctx({
-          originGrant: undefined,
-          grants: [grant({ expiresAt: NOW - 1 })],
+          submit: true,
+          grants: [grant({ capability: 'submit', expiresAt: NOW - 1 })],
         }),
       ),
-      'origin_not_approved',
+      'approval_required',
     );
   });
 
   it('grants scoped to another origin do not apply', () => {
     expectDeny(
       evaluatePolicy(
-        'click',
+        'type',
         ctx({
-          origin: 'https://other.site',
-          originGrant: undefined,
-          grants: [grant({ origin: 'https://example.com' })],
+          submit: true,
+          grants: [
+            grant({ capability: 'submit', origin: 'https://other.site' }),
+          ],
         }),
       ),
-      'origin_not_approved',
+      'approval_required',
     );
   });
 });
@@ -337,7 +343,7 @@ describe('type: submit and sensitive fields', () => {
   it('allows plain typing on approved origins without preflight flags', () => {
     const decision = evaluatePolicy('type', ctx());
     expect(decision.allow).toBe(true);
-    if (decision.allow) expect(decision.consume).toBeUndefined();
+    if (decision.allow) expect(decision.matchedGrants).toBeUndefined();
   });
 
   it('requires a submit grant for submit=true', () => {
@@ -354,15 +360,15 @@ describe('type: submit and sensitive fields', () => {
     );
   });
 
-  it('an origin grant does not short-circuit the sensitive-field check', () => {
-    // Regression: the origin gate used to return early with the origin grant,
-    // letting `type` into a password field through with only origin approval.
+  it('a submit grant does not short-circuit the sensitive-field check', () => {
+    // A grant for one capability authorizes only that capability: a submit
+    // approval does not carry a `type` into a password field.
     const decision = evaluatePolicy(
       'type',
       ctx({
-        originGrant: undefined,
+        submit: true,
         sensitiveField: true,
-        grants: [grant()],
+        grants: [grant({ capability: 'submit' })],
       }),
     );
     expectDeny(decision, 'approval_required');
@@ -370,24 +376,7 @@ describe('type: submit and sensitive fields', () => {
       expect(decision.denial.capability).toBe('sensitive-field');
   });
 
-  it('consumes the origin grant together with submit/sensitive grants', () => {
-    const originGrant = grant();
-    const g1 = grant({ capability: 'submit' });
-    const g2 = grant({ capability: 'sensitive-field' });
-    const decision = evaluatePolicy(
-      'type',
-      ctx({
-        originGrant: undefined,
-        submit: true,
-        sensitiveField: true,
-        grants: [originGrant, g1, g2],
-      }),
-    );
-    expect(decision.allow).toBe(true);
-    if (decision.allow) expect(decision.consume).toEqual([originGrant, g1, g2]);
-  });
-
-  it('consumes both grants when submit and sensitive apply together', () => {
+  it('matches the submit and sensitive grants together', () => {
     const g1 = grant({ capability: 'submit' });
     const g2 = grant({ capability: 'sensitive-field' });
     const decision = evaluatePolicy(
@@ -395,7 +384,18 @@ describe('type: submit and sensitive fields', () => {
       ctx({ submit: true, sensitiveField: true, grants: [g1, g2] }),
     );
     expect(decision.allow).toBe(true);
-    if (decision.allow) expect(decision.consume).toEqual([g1, g2]);
+    if (decision.allow) expect(decision.matchedGrants).toEqual([g1, g2]);
+  });
+
+  it('matches both grants when submit and sensitive apply together', () => {
+    const g1 = grant({ capability: 'submit' });
+    const g2 = grant({ capability: 'sensitive-field' });
+    const decision = evaluatePolicy(
+      'type',
+      ctx({ submit: true, sensitiveField: true, grants: [g1, g2] }),
+    );
+    expect(decision.allow).toBe(true);
+    if (decision.allow) expect(decision.matchedGrants).toEqual([g1, g2]);
   });
 });
 
@@ -438,14 +438,14 @@ describe('screenshot (ADR-0071)', () => {
     }
   });
 
-  it('screenshot grant allows a one-time bypass and is consumed', () => {
+  it('matches a one-shot screenshot grant for the executor to consume on success', () => {
     const g = grant({ capability: 'screenshot' });
     const decision = evaluatePolicy(
       'screenshot',
       ctx({ isAgentTab: false, grants: [g] }),
     );
     expect(decision.allow).toBe(true);
-    if (decision.allow) expect(decision.consume).toEqual([g]);
+    if (decision.allow) expect(decision.matchedGrants).toEqual([g]);
   });
 
   it('hard-denies a denied origin, with or without a one-shot grant', () => {
@@ -482,6 +482,7 @@ describe('tab:close', () => {
       ctx({ isAgentTab: false, grants: [g] }),
     );
     expect(decision.allow).toBe(true);
+    if (decision.allow) expect(decision.matchedGrants).toEqual([g]);
   });
 });
 

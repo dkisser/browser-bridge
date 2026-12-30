@@ -339,28 +339,58 @@ export async function updatePolicyState(
   });
 }
 
-// The policy decision and any grant consumption are evaluated against fresh
-// state and persisted atomically with respect to other callers: the callback
-// runs inside the serialized queue, so a grant found by `evaluate` is
-// guaranteed to still be there when the consumption is written — a
-// concurrent command sees the post-consumption state and is denied.
+// The policy decision is evaluated against fresh state inside the serialized
+// queue. It no longer consumes anything: consumption moved to the command's
+// success path (ADR-0073), where a grant matched by two concurrent commands
+// is claimed by the one that actually executes.
 export async function decideWithState(
   evaluate: (state: PolicyState) => PolicyDecision,
 ): Promise<{ decision: PolicyDecision; state: PolicyState }> {
   return enqueue(async () => {
     const state = await getPolicyState();
-    const decision = evaluate(state);
-    if (decision.allow && decision.consume && decision.consume.length > 0) {
-      const grants = state.grants.filter(
-        (grant) => !decision.consume?.includes(grant),
-      );
-      const next = { ...state, grants };
-      await chrome.storage.local.set({ [STORAGE_KEY]: next });
-      cachedPolicyState = next;
-      return { decision, state: next };
-    }
-    return { decision, state };
+    return { decision: evaluate(state), state };
   });
+}
+
+// Claim matched one-shot grants before the command runs, atomically through
+// the write queue. Two concurrent commands can match the same grant at the
+// gate now that the gate does not consume it; only the one that removes it
+// here proceeds. The caller puts the grants back with releaseGrants when the
+// command is refused at the execution point or fails on its own, so the
+// human's approval survives for the retry until it succeeds or expires.
+export async function claimGrants(toClaim: Grant[]): Promise<boolean> {
+  if (toClaim.length === 0) return true;
+  let claimed = false;
+  await updatePolicyState((state) => {
+    const now = Date.now();
+    const remaining = [...state.grants];
+    for (const target of toClaim) {
+      const index = remaining.findIndex(
+        (held) =>
+          held.capability === target.capability &&
+          held.origin === target.origin &&
+          held.tabId === target.tabId &&
+          held.expiresAt === target.expiresAt &&
+          held.expiresAt > now,
+      );
+      if (index === -1) return null;
+      remaining.splice(index, 1);
+    }
+    claimed = true;
+    return { grants: remaining };
+  });
+  return claimed;
+}
+
+// Restore the grants a failed command claimed. Only still-valid ones come
+// back: a grant that expired while the command ran has stopped being an
+// approval. Appending keeps duplicate approvals distinct.
+export async function releaseGrants(grants: Grant[]): Promise<void> {
+  const live = grants.filter((grant) => grant.expiresAt > Date.now());
+  if (live.length === 0) return;
+  await updatePolicyState((state) => ({
+    grants: [...state.grants, ...live],
+  }));
 }
 
 // Stable per-denial key. Canonical implementation lives in

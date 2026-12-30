@@ -9,7 +9,10 @@ import {
   type CommandResultMap,
   type CommandType,
   type Denial,
+  evaluatePolicy,
+  type Grant,
   originOf,
+  type PolicyContext,
   SENSITIVE_FIELD_RECHECK_ERROR,
 } from '@browser-bridge/shared';
 import { addTabToAgentGroup, queryAgentGroupIds } from './agent-group';
@@ -19,8 +22,11 @@ import {
 } from './command-dispatch';
 import { PolicyDeniedError } from './command-errors';
 import {
+  claimGrants,
+  decideWithState,
   getPolicyState,
   recordDenial,
+  releaseGrants,
   updateBadge,
   updatePolicyState,
 } from './policy-state';
@@ -221,6 +227,20 @@ function settleHistoryNav(
   });
 }
 
+interface ExecuteOptions {
+  origin: string | null;
+  sensitiveApproved: boolean;
+  // The one-shot grants the gate matched for this command (ADR-0073). They
+  // are claimed before the command runs and released again if it fails.
+  matchedGrants: Grant[];
+  // The context the gate decided against, so a command that loses a claim
+  // race can re-evaluate against fresh state for the policy's own denial.
+  policyContext: PolicyContext;
+  // Set when the caller already ensured this tab's content script, so
+  // the dispatch does not pay for it again.
+  skipEnsure?: boolean;
+}
+
 /**
  * Run one command, after its policy gate has passed.
  *
@@ -230,18 +250,74 @@ function settleHistoryNav(
  * result shapes. A second copy of this switch would be a second
  * implementation of the command semantics, and the two would drift — which
  * is how a batch ends up behaving differently from the command it wraps.
+ *
+ * This wrapper owns one-shot grant consumption (ADR-0073): a grant is
+ * claimed before the command runs and released again when the command is
+ * refused at the execution point or fails, so the human's approval survives
+ * for the retry. Only a successful execution leaves the grant consumed.
  */
 export async function executeCommand(
   command: Exclude<CommandType, 'batch'>,
   tabId: number | undefined,
   params: Record<string, unknown>,
-  opts: {
-    origin: string | null;
-    sensitiveApproved: boolean;
-    // Set when the caller already ensured this tab's content script, so
-    // the dispatch does not pay for it again.
-    skipEnsure?: boolean;
-  },
+  opts: ExecuteOptions,
+): Promise<CommandResultMap[Exclude<CommandType, 'batch'>]> {
+  const claimed = await claimMatchedGrants(command, opts);
+  if (claimed.denial !== null) {
+    await recordDenial(claimed.denial);
+    await updateBadge();
+    throw new PolicyDeniedError(claimed.denial);
+  }
+  try {
+    return await executeCommandBody(command, tabId, params, opts);
+  } catch (err) {
+    await releaseGrants(claimed.grants);
+    throw err;
+  }
+}
+
+// Claim the grants the gate matched before the command runs. Two concurrent
+// commands can both pass the gate on the same grant; the claim is atomic in
+// the policy-state queue, so only the one that actually executes wins. The
+// loser re-evaluates the gate against fresh state to get the denial the
+// policy would now give it — the grant is gone, so it is the reason a late
+// command would see.
+async function claimMatchedGrants(
+  command: Exclude<CommandType, 'batch'>,
+  opts: ExecuteOptions,
+): Promise<{ grants: Grant[]; denial: Denial | null }> {
+  let matched = opts.matchedGrants;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    if (matched.length === 0) return { grants: [], denial: null };
+    if (await claimGrants(matched)) return { grants: matched, denial: null };
+    const { decision } = await decideWithState((fresh) =>
+      evaluatePolicy(command, {
+        ...opts.policyContext,
+        takeover: fresh.takeover,
+        grants: fresh.grants,
+      }),
+    );
+    if (!decision.allow) return { grants: [], denial: decision.denial };
+    matched = decision.matchedGrants ?? [];
+  }
+  // Every attempt lost a race; fail closed rather than spin. Evaluate with
+  // no grants to produce the denial the gate would now give.
+  const { decision } = await decideWithState((fresh) =>
+    evaluatePolicy(command, {
+      ...opts.policyContext,
+      takeover: fresh.takeover,
+      grants: [],
+    }),
+  );
+  if (!decision.allow) return { grants: [], denial: decision.denial };
+  return { grants: [], denial: null };
+}
+
+async function executeCommandBody(
+  command: Exclude<CommandType, 'batch'>,
+  tabId: number | undefined,
+  params: Record<string, unknown>,
+  opts: ExecuteOptions,
 ): Promise<CommandResultMap[Exclude<CommandType, 'batch'>]> {
   const { origin, sensitiveApproved, skipEnsure } = opts;
   // The payload this command forwards, rebuilt from the arguments rather
@@ -494,20 +570,15 @@ export async function executeCommand(
       // What this cannot do: recall a mutation that already reached the
       // page. It closes the window, it does not make the control absolute.
       //
-      // And a command withdrawn here has still spent its grant. The gate
-      // consumed and persisted any single-use capability inside the write
-      // queue, before this point, so a `type` that the re-check then refuses
-      // burns a one-shot sensitive-field approval without ever reaching the
-      // page. Refunding it is not available: the consumption is what makes it
-      // un-double-spendable, and putting the grant back after an await would
-      // resurrect one a concurrent command is entitled to believe is gone.
-      // Spending early fails closed — the user re-approves, nothing the
-      // agent did not authorize ever happened — which is the right direction
-      // for a control whose job is to be inconvenient under pressure. The
-      // cost is that "one-shot" means one *attempt*, not one execution, and
-      // the test below pins that so it stays a decision.
+      // And a command withdrawn here keeps its grant (ADR-0073). The claim
+      // made by the wrapper above is released when this throw leaves it, so
+      // a `type` the re-check refuses does not burn a one-shot sensitive-field
+      // approval: the human's click is not spent on the agent's own failure.
+      // The exposure is the trade the ADR accepts — one approval can drive
+      // repeated attempts at the same action until one succeeds or the TTL
+      // ends.
       //
-      // A sensitive-field grant consumed at the gate authorizes this one type
+      // A sensitive-field grant matched at the gate authorizes this one type
       // command; the content script re-verifies the field at execution time.
       const forwarded =
         command === 'type' && sensitiveApproved

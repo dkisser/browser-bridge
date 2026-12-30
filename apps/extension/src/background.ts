@@ -118,11 +118,8 @@ export async function handleCommand(
   const { payload } = msg;
   const { command, tabId, params } = payload;
 
-  const { origin, sensitiveApproved } = await applyPolicyGate(
-    command,
-    tabId,
-    params,
-  );
+  const { origin, sensitiveApproved, matchedGrants, policyContext } =
+    await applyPolicyGate(command, tabId, params);
 
   if (command === 'batch') {
     return await executeBatch(params);
@@ -131,6 +128,8 @@ export async function handleCommand(
   return await executeCommand(command, tabId, params, {
     origin,
     sensitiveApproved,
+    matchedGrants,
+    policyContext,
   });
 }
 

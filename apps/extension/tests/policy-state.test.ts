@@ -48,16 +48,13 @@ const store = new PolicyStorageStub();
 const NOW = 1_700_000_000_000;
 const HOUR = 60 * 60 * 1000;
 
-function clickOnUnapprovedOrigin(
-  stateGrants: unknown,
-): ReturnType<typeof evaluatePolicy> {
-  const ctx: PolicyContext = {
-    takeover: false,
-    origin: 'https://unapproved.site',
-    grants: stateGrants as PolicyContext['grants'],
-    now: NOW,
-  };
-  return evaluatePolicy('click', ctx);
+function sensitiveGrant(): NonNullable<PolicyContext['grants']> {
+  return [
+    {
+      capability: 'sensitive-field',
+      expiresAt: NOW + HOUR,
+    },
+  ];
 }
 
 describe('policy-state serialization', () => {
@@ -65,33 +62,27 @@ describe('policy-state serialization', () => {
     store.clear();
   });
 
-  it('a singleUse grant is consumed exactly once under concurrent decisions', async () => {
+  it('leaves matched grants in place; consumption is on success (ADR-0073)', async () => {
     await updatePolicyState(() => ({
-      grants: [
-        {
-          capability: 'origin',
-          origin: 'https://unapproved.site',
-          expiresAt: NOW + HOUR,
-          singleUse: true,
-        },
-      ],
+      grants: sensitiveGrant(),
     }));
 
-    const outcomes = await Promise.all(
-      Array.from({ length: 5 }, () =>
-        decideWithState((state) => clickOnUnapprovedOrigin(state.grants)),
-      ),
-    );
+    const { decision } = await decideWithState((state) => {
+      const ctx: PolicyContext = {
+        takeover: false,
+        origin: 'https://unapproved.site',
+        originGrant: { write: 'always' },
+        grants: state.grants,
+        sensitiveField: true,
+        now: NOW,
+      };
+      return evaluatePolicy('type', ctx);
+    });
 
-    const allowed = outcomes.filter((outcome) => outcome.decision.allow);
-    expect(allowed).toHaveLength(1);
-    for (const outcome of outcomes) {
-      if (!outcome.decision.allow) {
-        expect(outcome.decision.denial.reason).toBe('origin_not_approved');
-      }
-    }
+    expect(decision.allow).toBe(true);
+    if (decision.allow) expect(decision.matchedGrants).toHaveLength(1);
     const stored = await getPolicyState();
-    expect(stored.grants).toHaveLength(0);
+    expect(stored.grants).toHaveLength(1);
   });
 
   it('updatePolicyState applies concurrent read-modify-writes without lost updates', async () => {
@@ -111,23 +102,17 @@ describe('policy-state serialization', () => {
 
   it('decideWithState does not consume anything when the decision is a denial', async () => {
     await updatePolicyState(() => ({
-      grants: [
-        {
-          capability: 'origin',
-          origin: 'https://unapproved.site',
-          expiresAt: NOW + HOUR,
-          singleUse: true,
-        },
-      ],
+      grants: sensitiveGrant(),
     }));
     const { decision } = await decideWithState((state) => {
-      // 'type' into a sensitive field with no sensitive-field grant: denial
-      // even though an origin grant exists.
+      // `type` with submit required and only a sensitive-field grant: denial
+      // even though a matching grant exists for another capability.
       const ctx: PolicyContext = {
         takeover: false,
         origin: 'https://unapproved.site',
+        originGrant: { write: 'always' },
         grants: state.grants,
-        sensitiveField: true,
+        submit: true,
         now: NOW,
       };
       return evaluatePolicy('type', ctx);

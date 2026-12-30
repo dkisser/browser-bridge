@@ -2,8 +2,8 @@
 // through handleCommand against a mocked chrome.* surface. The storage-layer
 // queue (policy-state.test.ts) and the policy core (shared) are tested in
 // isolation; what only this file covers is the pipeline between them —
-// origin lookup → preflight → decide+consume → execute — including the two
-// paths the review called out: concurrent singleUse consumption and the
+// origin lookup → preflight → decide → execute → consume on success — including
+// the two paths the review called out: concurrent one-shot consumption and the
 // execution-time sensitive-field recheck rejection.
 
 import { beforeAll, beforeEach, describe, expect, it } from 'bun:test';
@@ -596,21 +596,32 @@ describe('background policy gate orchestration', () => {
     expect(lastBadgeText).toEqual({ text: '3' });
   });
 
-  it('consumes a singleUse origin grant exactly once across concurrent commands', async () => {
-    tabUrls.set(1, 'https://unapproved.site/page');
+  it('consumes a one-shot grant exactly once across concurrent commands', async () => {
+    // Two commands can both match the same grant at the gate now that
+    // consumption is on the success path (ADR-0073); the command that claims
+    // and actually executes is the one that spends it. The loser is refused
+    // with the gate's own reason for the missing capability.
+    tabUrls.set(1, 'https://approved.site/page');
     store.set('policyState', {
+      origins: { 'https://approved.site': 'always' },
       grants: [
         {
-          capability: 'origin',
-          origin: 'https://unapproved.site',
+          capability: 'submit',
           expiresAt: Date.now() + HOUR,
-          singleUse: true,
         },
       ],
     });
 
     const results = await Promise.allSettled(
-      Array.from({ length: 5 }, () => handleCommand(makeCommand('click', 1))),
+      Array.from({ length: 5 }, () =>
+        handleCommand(
+          makeCommand('type', 1, {
+            selector: '#q',
+            text: 'x',
+            submit: true,
+          }),
+        ),
+      ),
     );
 
     const fulfilled = results.filter((r) => r.status === 'fulfilled');
@@ -620,11 +631,14 @@ describe('background policy gate orchestration', () => {
     for (const r of rejected) {
       const reason = (r as PromiseRejectedResult).reason as {
         name: string;
-        denial: { reason: string };
+        denial: { reason: string; capability?: string };
       };
       expect(reason.name).toBe('PolicyDeniedError');
-      expect(reason.denial.reason).toBe('origin_not_approved');
+      expect(reason.denial.reason).toBe('approval_required');
+      expect(reason.denial.capability).toBe('submit');
     }
+    // Only the command that consumed the grant reached the content script.
+    expect(sentToContentScript).toHaveLength(1);
 
     const stored = store.get('policyState') as { grants: unknown[] };
     expect(stored.grants).toHaveLength(0);
@@ -639,7 +653,6 @@ describe('background policy gate orchestration', () => {
         {
           capability: 'sensitive-field',
           expiresAt: Date.now() + HOUR,
-          singleUse: true,
         },
       ],
     });
@@ -771,15 +784,12 @@ describe('takeover covers the whole dispatch path', () => {
       origins: { [APPROVED]: 'always' },
       grants: [
         {
-          capability: 'origin',
-          origin: APPROVED,
+          capability: 'submit',
           expiresAt: Date.now() + HOUR,
-          singleUse: true,
         },
         {
           capability: 'sensitive-field',
           expiresAt: Date.now() + HOUR,
-          singleUse: true,
         },
       ],
     });
@@ -1724,19 +1734,12 @@ describe('policy_op through the real service-worker listener', () => {
   });
 });
 
-// The withdrawal above is fail-closed but not free: the gate consumed and
-// persisted the grant before the re-check ran, so a command the re-check then
-// refuses has spent a one-shot approval without ever reaching the page. The
-// surrounding test uses `click`, which consumes nothing, so this interaction
-// was invisible until it was written down.
-//
-// Refunding is not the fix — consumption is what makes a grant
-// un-double-spendable, and putting it back after an await would resurrect one
-// a concurrent command is entitled to believe is gone. So the behaviour is
-// pinned instead: one-shot means one attempt, and the wrong direction to fail
-// in, which is worth a test precisely because it is easy to "fix" later
-// without noticing what the fix would re-open.
-describe('a withdrawn command has still spent its grant', () => {
+// Consumption is on the command's success path (ADR-0073). A command refused
+// at the execution point — the Takeover re-check above, or the sensitive-field
+// recheck below — has not executed, so it must not spend the human's one-shot
+// approval; neither must a command that fails on its own. The approval stays
+// available for the retry until it succeeds or its TTL expires.
+describe('a withdrawn command keeps its grant', () => {
   const APPROVED = 'https://approved.site';
 
   beforeEach(() => {
@@ -1751,7 +1754,7 @@ describe('a withdrawn command has still spent its grant', () => {
     preflightResult = { sensitive: true };
   });
 
-  it('burns a one-shot sensitive-field grant without reaching the page', async () => {
+  it('keeps a one-shot sensitive-field grant when the takeover re-check refuses the command', async () => {
     store.set('policyState', {
       takeover: false,
       origins: { [APPROVED]: 'always' },
@@ -1759,20 +1762,17 @@ describe('a withdrawn command has still spent its grant', () => {
         {
           capability: 'sensitive-field',
           expiresAt: Date.now() + 60 * 60 * 1000,
-          singleUse: true,
         },
       ],
     });
 
-    // The user engages takeover after the gate has already consumed, but
-    // before the command would have been dispatched.
+    // The user engages takeover after the gate has allowed, but before the
+    // command would have been dispatched.
     //
-    // The hook must SPREAD the state it is replacing. This used to set a fresh
-    // object literal with no `grants` key at all, which made the assertion
-    // below read `?? []` on an object that had never held a grant — so it
-    // passed even with the gate's consumption branch deleted outright, which
-    // is the stronger half of the claim it was making. Spreading keeps the
-    // consumed array visible as an empty one, which is what "burned" means.
+    // The hook must SPREAD the state it is replacing: a fresh object literal
+    // with no `grants` key would make the assertion read `?? []` on an object
+    // that had never held a grant, so it would pass even with consumption
+    // broken. Spreading keeps the live grant array visible.
     onNthStorageRead = {
       n: 1,
       run: () => {
@@ -1790,19 +1790,12 @@ describe('a withdrawn command has still spent its grant', () => {
     expect(failure?.denial?.reason).toBe('human_assist_active');
     // Never dispatched — the control worked.
     expect(sentToContentScript).toHaveLength(0);
-    // And the grant is spent anyway. This is the assertion that makes the
-    // behaviour a decision: it fails if someone "fixes" the asymmetry by
-    // refunding, which is the fix that would re-open double-spend, and it
-    // fails if the gate stops consuming at all. Verified: with the
-    // consumption branch removed from `decideWithState`, this is red.
+    // The refusal came before any execution, so the approval is still there.
     const stored = store.get('policyState') as { grants?: unknown[] };
-    expect(stored.grants ?? []).toHaveLength(0);
+    expect(stored.grants ?? []).toHaveLength(1);
   });
 
-  it('leaves the grant alone when the re-check does not fire', async () => {
-    // The direction that would be a real regression: a healthy command must
-    // still be able to spend exactly one grant, and a second identical
-    // command must be denied.
+  it('consumes the grant on success, so a second attempt is denied', async () => {
     store.set('policyState', {
       takeover: false,
       origins: { [APPROVED]: 'always' },
@@ -1810,7 +1803,6 @@ describe('a withdrawn command has still spent its grant', () => {
         {
           capability: 'sensitive-field',
           expiresAt: Date.now() + 60 * 60 * 1000,
-          singleUse: true,
         },
       ],
     });
@@ -1833,6 +1825,142 @@ describe('a withdrawn command has still spent its grant', () => {
       (err: Error & { denial?: { reason: string } }) => err,
     );
     expect(second?.denial?.reason).toBe('approval_required');
+  });
+});
+
+// ADR-0073: one approval means one *successful* execution. A failed command
+// can be retried under the same grant until it succeeds or the 5-minute TTL
+// elapses; an explicit one-shot origin grant no longer exists at all.
+describe('a one-shot grant is consumed on success (ADR-0073)', () => {
+  const APPROVED = 'https://approved.site';
+
+  beforeEach(() => {
+    store.set('policyState', {
+      takeover: false,
+      origins: { [APPROVED]: 'always' },
+    });
+    tabUrls.set(1, `${APPROVED}/form`);
+    preflightResult = { sensitive: true };
+  });
+
+  function sensitiveGrant(expiresAt = Date.now() + HOUR) {
+    return { capability: 'sensitive-field', expiresAt };
+  }
+
+  it('keeps the grant when the command fails and consumes it on the retry that succeeds', async () => {
+    store.set('policyState', {
+      takeover: false,
+      origins: { [APPROVED]: 'always' },
+      grants: [sensitiveGrant()],
+    });
+    let attempts = 0;
+    contentScriptResponse = async (message) => {
+      attempts += 1;
+      if (attempts === 1) return { status: 'error', error: 'page error' };
+      return defaultContentScriptResponse(message);
+    };
+
+    const failed = await handleCommand(
+      makeCommand('type', 1, { selector: '#pw', text: 'x' }),
+    ).then(
+      () => null,
+      (err: Error) => err,
+    );
+    expect(failed).toBeInstanceOf(Error);
+    // The failed attempt did not spend the approval.
+    let stored = store.get('policyState') as { grants?: unknown[] };
+    expect(stored.grants ?? []).toHaveLength(1);
+
+    const result = await handleCommand(
+      makeCommand('type', 1, { selector: '#pw', text: 'x' }),
+    );
+    expect(result).toEqual({
+      typed: 'x',
+      url_changed: false,
+      target_intact: true,
+      value_read_back: true,
+    });
+    stored = store.get('policyState') as { grants?: unknown[] };
+    expect(stored.grants ?? []).toHaveLength(0);
+    expect(sentToContentScript).toHaveLength(2);
+  });
+
+  it('keeps the grant when the execution-time sensitive-field recheck refuses, then consumes on a clean retry', async () => {
+    store.set('policyState', {
+      takeover: false,
+      origins: { [APPROVED]: 'always' },
+      grants: [sensitiveGrant()],
+    });
+    contentScriptResponse = async () => ({
+      status: 'error',
+      error: SENSITIVE_FIELD_RECHECK_ERROR,
+    });
+
+    const failure = await handleCommand(
+      makeCommand('type', 1, { selector: '#pw', text: 'x' }),
+    ).then(
+      () => null,
+      (
+        err: Error & {
+          name?: string;
+          denial?: { reason: string; capability?: string };
+        },
+      ) => err,
+    );
+    expect(failure?.name).toBe('PolicyDeniedError');
+    expect(failure?.denial?.reason).toBe('approval_required');
+    expect(failure?.denial?.capability).toBe('sensitive-field');
+    let stored = store.get('policyState') as { grants?: unknown[] };
+    expect(stored.grants ?? []).toHaveLength(1);
+
+    contentScriptResponse = defaultContentScriptResponse;
+    await handleCommand(makeCommand('type', 1, { selector: '#pw', text: 'x' }));
+    stored = store.get('policyState') as { grants?: unknown[] };
+    expect(stored.grants ?? []).toHaveLength(0);
+  });
+
+  it('ignores a grant past its TTL and does not spend it', async () => {
+    store.set('policyState', {
+      takeover: false,
+      origins: { [APPROVED]: 'always' },
+      grants: [sensitiveGrant(Date.now() - 1)],
+    });
+
+    const failure = await handleCommand(
+      makeCommand('type', 1, { selector: '#pw', text: 'x' }),
+    ).then(
+      () => null,
+      (err: Error & { denial?: { reason: string } }) => err,
+    );
+    expect(failure?.denial?.reason).toBe('approval_required');
+    expect(sentToContentScript).toHaveLength(0);
+
+    const stored = store.get('policyState') as { grants?: unknown[] };
+    expect(stored.grants ?? []).toHaveLength(1);
+  });
+
+  it('does not honour a one-shot origin grant', async () => {
+    tabUrls.set(1, 'https://unapproved.site/page');
+    store.set('policyState', {
+      takeover: false,
+      origins: {},
+      grants: [
+        {
+          capability: 'origin',
+          origin: 'https://unapproved.site',
+          expiresAt: Date.now() + HOUR,
+        },
+      ],
+    });
+
+    const failure = await handleCommand(makeCommand('click', 1)).then(
+      () => null,
+      (err: Error & { denial?: { reason: string } }) => err,
+    );
+    expect(failure?.denial?.reason).toBe('origin_not_approved');
+    expect(sentToContentScript).toHaveLength(0);
+    const stored = store.get('policyState') as { grants?: unknown[] };
+    expect(stored.grants ?? []).toHaveLength(1);
   });
 });
 
@@ -1901,8 +2029,8 @@ describe('assertTakeoverUnchanged on its own', () => {
   });
 
   it('consumes nothing', async () => {
-    // It must not be able to spend a grant. decideWithState only writes when
-    // a decision carries `consume`, and takeoverDenied never does — so a
+    // It must not be able to spend a grant. decideWithState only evaluates;
+    // consumption lives in the executor's success path (ADR-0073) — so a
     // re-check that could consume would be a second way to drain one-shot
     // approvals, from a place with no gate in front of it.
     store.set('policyState', {
@@ -1912,7 +2040,6 @@ describe('assertTakeoverUnchanged on its own', () => {
         {
           capability: 'sensitive-field',
           expiresAt: Date.now() + 60_000,
-          singleUse: true,
         },
       ],
     });
@@ -2764,7 +2891,6 @@ describe('screenshot photographs an Agent tab (ADR-0071)', () => {
           capability: 'screenshot',
           origin: ORIGIN,
           expiresAt: Date.now() + HOUR,
-          singleUse: true,
         },
       ],
     });
@@ -2792,7 +2918,6 @@ describe('screenshot photographs an Agent tab (ADR-0071)', () => {
             capability: 'screenshot',
             origin: ORIGIN,
             expiresAt: Date.now() + HOUR,
-            singleUse: true,
           },
         ],
       });
@@ -3158,7 +3283,6 @@ describe('policy:status read-only query (ADR-0074)', () => {
           capability: 'origin',
           origin: ORIGIN,
           expiresAt: Date.now() + HOUR,
-          singleUse: true,
         },
       ],
       recentDenials: [],
