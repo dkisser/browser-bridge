@@ -235,6 +235,17 @@ func TestCommandTools(t *testing.T) {
 			wantText:    "{\n  \"title\": \"T\",\n  \"id\": 1\n}",
 		},
 		{
+			// The policy query renders the extension's answer verbatim:
+			// an origin with no grant comes back explicitly as "none".
+			name:        "policy_status renders the grant levels and mode",
+			tool:        "policy_status",
+			args:        map[string]any{"origin": "https://example.com"},
+			respond:     core.ResponsePayload{Status: "ok", Data: []byte(`{"origin":"https://example.com","read":"session","write":"none","permissionMode":"strict"}`)},
+			wantCommand: "policy:status",
+			wantParams:  map[string]any{"origin": "https://example.com"},
+			wantText:    "{\n  \"origin\": \"https://example.com\",\n  \"read\": \"session\",\n  \"write\": \"none\",\n  \"permissionMode\": \"strict\"\n}",
+		},
+		{
 			name:        "pageinfo with no data renders {}",
 			tool:        "pageinfo",
 			args:        map[string]any{"tab_id": 1},
@@ -330,6 +341,123 @@ func TestCommandTools(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got.params, tt.wantParams) {
 				t.Errorf("params = %#v, want %#v", got.params, tt.wantParams)
+			}
+		})
+	}
+}
+
+// TestPolicyStatusIsReadOnly: the policy query declares itself read-only and
+// sends nothing but the one lookup — no mutation argument exists on the wire
+// or in the schema, so it cannot change a grant or the mode (ADR-0074).
+func TestPolicyStatusIsReadOnly(t *testing.T) {
+	router := &fakeRouter{script: func(capturedCommand) (core.ResponsePayload, bool) {
+		return core.ResponsePayload{
+			Status: "ok",
+			Data:   []byte(`{"origin":"https://example.com","read":"none","write":"none","permissionMode":"standard"}`),
+		}, true
+	}}
+	session := newTestClient(t, newTestServer(router, []core.BrowserConnection{onlineBrowser("b-1")}))
+
+	list, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("tools/list: %v", err)
+	}
+	var annotated bool
+	for _, tool := range list.Tools {
+		if tool.Name == "policy_status" {
+			annotated = tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+		}
+	}
+	if !annotated {
+		t.Fatal("policy_status must declare readOnlyHint")
+	}
+
+	if result := callTool(t, session, "policy_status", map[string]any{"origin": "https://example.com"}); result.IsError {
+		t.Fatalf("policy_status returned an error: %s", resultText(t, result))
+	}
+	commands := router.captured()
+	if len(commands) != 1 {
+		t.Fatalf("router saw %d commands, want 1", len(commands))
+	}
+	if commands[0].command != "policy:status" {
+		t.Errorf("command = %q, want policy:status", commands[0].command)
+	}
+	if got := keysOf(commands[0].params); !reflect.DeepEqual(got, []string{"origin"}) {
+		t.Errorf("wire param keys = %v, want [origin] — the query must carry no mutation", got)
+	}
+}
+
+// TestPolicyStatusErrors: when the extension is not connected or the query
+// fails, the tool reports a readable error rather than guessing "no grant".
+func TestPolicyStatusErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		browsers []core.BrowserConnection
+		pin      string
+		respond  core.ResponsePayload
+		answer   bool // whether the fake router responds at all
+		timeout  time.Duration
+		wantText string
+	}{
+		{
+			name:     "no browser connected",
+			wantText: "Tool 'policy_status' execution failed: No browser connected. Start the extension first.",
+		},
+		{
+			name: "pinned browser offline",
+			browsers: []core.BrowserConnection{
+				{BrowserID: "b-2", UserID: "extension", Status: core.StatusOffline, LastSeen: 1},
+			},
+			pin:      "b-2",
+			wantText: "Tool 'policy_status' execution failed: Browser \"b-2\" is not online (status: offline).",
+		},
+		{
+			name:     "extension answers with an error",
+			browsers: []core.BrowserConnection{onlineBrowser("b-1")},
+			respond:  core.ResponsePayload{Status: "error", Error: "policy state unavailable"},
+			answer:   true,
+			wantText: "Tool 'policy_status' execution failed: policy state unavailable",
+		},
+		{
+			name:     "extension answers with a bare error code",
+			browsers: []core.BrowserConnection{onlineBrowser("b-1")},
+			respond:  core.ResponsePayload{Status: "error", Error: "policy_state_unavailable"},
+			answer:   true,
+			wantText: "Tool 'policy_status' execution failed: policy_state_unavailable",
+		},
+		{
+			name:     "extension never answers",
+			browsers: []core.BrowserConnection{onlineBrowser("b-1")},
+			answer:   false,
+			timeout:  50 * time.Millisecond,
+			wantText: "Tool 'policy_status' execution failed: timeout: no response for command policy:status within 50ms",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router := &fakeRouter{}
+			if tt.answer || tt.respond.Status != "" {
+				router.script = func(capturedCommand) (core.ResponsePayload, bool) {
+					return tt.respond, tt.answer
+				}
+			}
+			srv := newTestServer(router, tt.browsers)
+			if tt.timeout > 0 {
+				srv.defaultTimeout = tt.timeout
+			}
+			session := newTestClient(t, srv)
+			if tt.pin != "" {
+				setResult := callTool(t, session, "set_browser", map[string]any{"browserId": tt.pin})
+				if setResult.IsError {
+					t.Fatalf("set_browser failed: %s", resultText(t, setResult))
+				}
+			}
+			result := callTool(t, session, "policy_status", map[string]any{"origin": "https://example.com"})
+			if !result.IsError {
+				t.Fatalf("result should be isError, got %q", resultText(t, result))
+			}
+			if got := resultText(t, result); got != tt.wantText {
+				t.Errorf("text = %q, want %q", got, tt.wantText)
 			}
 		})
 	}
@@ -870,6 +998,7 @@ func TestToolAnnotations(t *testing.T) {
 		"get_html":        true,
 		"snapshot":        true,
 		"pageinfo":        true,
+		"policy_status":   true,
 		"wait_element":    true,
 		"wait_navigation": true,
 		"memory_list":     true,

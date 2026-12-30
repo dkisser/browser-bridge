@@ -990,5 +990,31 @@
     "annotations": {
       "readOnlyHint": true
     }
+  },
+  {
+    "name": "policy_status",
+    "description": "Report one origin's Read grant and Write grant (none, session or always) and the current Permission mode, so you can tell before sending a command whether it will be held. Read-only: it changes no grant and no mode, works for any origin (approved or not), and fails with an error rather than guessing when the extension cannot answer.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "properties": {
+        "origin": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "timeout_ms": {
+          "maximum": 120000,
+          "minimum": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "origin"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
   }
 ]

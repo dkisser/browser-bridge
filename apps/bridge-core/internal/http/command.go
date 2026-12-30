@@ -57,6 +57,7 @@ type selectParams = core.SelectParams
 type scrollParams = core.ScrollParams
 type snapshotParams = core.SnapshotParams
 type screenshotParams = core.ScreenshotParams
+type policyStatusParams = core.PolicyStatusParams
 type waitParams = core.WaitParams
 
 // --- CommandResultMap ---

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
-import type { Denial } from './policy';
+import type { Denial, PermissionMode } from './policy';
 import type { SnapshotResult } from './snapshot';
 
 export interface Envelope {
@@ -35,6 +35,7 @@ export const COMMAND_TYPES = [
   'snapshot',
   'screenshot',
   'pageinfo',
+  'policy:status',
   'wait:element',
   'wait:navigation',
   'batch',
@@ -105,6 +106,21 @@ export interface PageinfoResult {
   url?: string;
   title?: string;
   active: boolean;
+}
+
+// One level of an Origin grant as the read-only policy query reports it
+// (ADR-0074): `none` when the origin has no grant for that level, otherwise
+// the scope the human granted (ADR-0070).
+export type GrantLevel = 'none' | 'session' | 'always';
+
+// The answer of `policy:status`: the origin's standing grant levels and the
+// current Permission mode, read from the extension — the only holder of
+// policy state. Read-only: asking this changes no grant and no mode.
+export interface PolicyStatusResult {
+  origin: string;
+  read: GrantLevel;
+  write: GrantLevel;
+  permissionMode: PermissionMode;
 }
 
 export interface TabListResultItem {
@@ -263,6 +279,7 @@ export interface CommandResultMap {
   snapshot: SnapshotResult & { documentId: string };
   screenshot: ScreenshotResult;
   pageinfo: PageinfoResult;
+  'policy:status': PolicyStatusResult;
   'wait:element': WaitElementResult;
   'wait:navigation': UrlTitleResult;
 }

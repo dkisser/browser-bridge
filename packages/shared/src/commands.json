@@ -217,6 +217,18 @@
       "targetInParams": false
     },
     {
+      "name": "policy:status",
+      "safety": "observer",
+      "pageContext": false,
+      "readonly": true,
+      "executor": "service-worker",
+      "navigation": false,
+      "landing": false,
+      "hostReporting": false,
+      "batchForbidden": false,
+      "targetInParams": false
+    },
+    {
       "name": "wait:element",
       "safety": "observer",
       "pageContext": true,

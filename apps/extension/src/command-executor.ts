@@ -9,6 +9,7 @@ import {
   type CommandResultMap,
   type CommandType,
   type Denial,
+  originOf,
   SENSITIVE_FIELD_RECHECK_ERROR,
 } from '@browser-bridge/shared';
 import { addTabToAgentGroup, queryAgentGroupIds } from './agent-group';
@@ -17,7 +18,12 @@ import {
   sendToContentScript,
 } from './command-dispatch';
 import { PolicyDeniedError } from './command-errors';
-import { recordDenial, updateBadge, updatePolicyState } from './policy-state';
+import {
+  getPolicyState,
+  recordDenial,
+  updateBadge,
+  updatePolicyState,
+} from './policy-state';
 
 // Fallback when the control plane sends no `timeout` for navigate. Only an
 // older control plane reaches this path — current ones always send their own
@@ -385,6 +391,25 @@ export async function executeCommand(
       const tab = tabId;
       const t = await chrome.tabs.get(tab);
       return { id: t.id, url: t.url, title: t.title, active: t.active };
+    }
+
+    case 'policy:status': {
+      // Read-only query (ADR-0074). The extension is the only holder of
+      // policy state, so the answer comes from the same state the side panel
+      // renders, and nothing is written back.
+      const requested = params.origin;
+      if (typeof requested !== 'string' || requested === '') {
+        throw new Error('policy:status requires an origin');
+      }
+      const origin = originOf(requested) ?? requested;
+      const state = await getPolicyState();
+      const grant = state.origins[origin];
+      return {
+        origin,
+        read: grant?.read ?? 'none',
+        write: grant?.write ?? 'none',
+        permissionMode: state.permissionMode,
+      };
     }
 
     case 'screenshot': {

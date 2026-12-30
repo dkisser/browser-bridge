@@ -13,8 +13,16 @@ import {
   type CommandType,
   SENSITIVE_FIELD_RECHECK_ERROR,
 } from '@browser-bridge/shared';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type * as background from '../src/background';
-import { invalidatePolicyCache, updatePolicyState } from '../src/policy-state';
+import {
+  invalidatePolicyCache,
+  type PolicyState,
+  updatePolicyState,
+} from '../src/policy-state';
+import { PermissionModeControl } from '../src/ui/components/PermissionModeControl';
+import { OriginsPanel } from '../src/ui/panels/OriginsPanel';
 import {
   emitLocalStorageChanges,
   assertTakeoverUnchanged as moduleAssertTakeoverUnchanged,
@@ -205,6 +213,13 @@ function mockResultFor(
       return { dataUrl: '' };
     case 'pageinfo':
       return { active: false };
+    case 'policy:status':
+      return {
+        origin: stringParam(params, 'origin'),
+        read: 'none',
+        write: 'none',
+        permissionMode: 'strict',
+      };
     case 'navigate':
     case 'wait:navigation':
       return { url: undefined, title: undefined };
@@ -2734,6 +2749,224 @@ describe('the gate reads a dismissed stance (ADR-0040)', () => {
       ignoredOrigins: { [ORIGIN]: [{ command: 'click', mode: 'standard' }] },
     });
     expect(await denialReason()).toBe('origin_denied');
+  });
+});
+
+describe('policy:status read-only query (ADR-0074)', () => {
+  const ORIGIN = 'https://query.site';
+  const extensionPageSender = {
+    id: 'test',
+    url: 'chrome-extension://test/sidepanel.html',
+  };
+
+  async function query(
+    origin: string,
+    extra: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return (await handleCommand(
+      makeCommand('policy:status', 0, { origin, ...extra }),
+    )) as unknown as Record<string, unknown>;
+  }
+
+  function sendPolicyOp(op: unknown): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('policy_op was never answered')),
+        1000,
+      );
+      const kept = serviceWorkerListener(
+        { type: 'policy_op', op },
+        extensionPageSender,
+        (response?: unknown) => {
+          clearTimeout(timer);
+          resolve(response);
+        },
+      );
+      expect(kept).toBe(true);
+    });
+  }
+
+  it('reports no grant for an origin with none, and the current permission mode', async () => {
+    for (const mode of ['strict', 'standard', 'relaxed'] as const) {
+      store.set('policyState', {
+        permissionMode: mode,
+        origins: {},
+        deniedOrigins: {},
+      });
+      expect(await query(ORIGIN)).toEqual({
+        origin: ORIGIN,
+        read: 'none',
+        write: 'none',
+        permissionMode: mode,
+      });
+    }
+  });
+
+  it('reports the Read grant and the Write grant separately', async () => {
+    const cases = [
+      { grant: { read: 'always' }, read: 'always', write: 'none' },
+      { grant: { write: 'session' }, read: 'none', write: 'session' },
+      {
+        grant: { read: 'session', write: 'always' },
+        read: 'session',
+        write: 'always',
+      },
+    ] as const;
+    for (const c of cases) {
+      store.set('policyState', {
+        permissionMode: 'strict',
+        origins: { [ORIGIN]: c.grant },
+      });
+      expect(await query(ORIGIN)).toEqual({
+        origin: ORIGIN,
+        read: c.read,
+        write: c.write,
+        permissionMode: 'strict',
+      });
+    }
+  });
+
+  it('treats a legacy single-slot origin entry as read+write at the same scope', async () => {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      origins: { [ORIGIN]: 'always' },
+    });
+    expect(await query(ORIGIN)).toEqual({
+      origin: ORIGIN,
+      read: 'always',
+      write: 'always',
+      permissionMode: 'strict',
+    });
+  });
+
+  it('resolves a URL to its origin before looking up the grant', async () => {
+    store.set('policyState', {
+      permissionMode: 'standard',
+      origins: { [ORIGIN]: { read: 'always' } },
+    });
+    expect(await query(`${ORIGIN}/some/page`)).toEqual({
+      origin: ORIGIN,
+      read: 'always',
+      write: 'none',
+      permissionMode: 'standard',
+    });
+  });
+
+  it('is read-only: no query parameter can change a grant or the mode', async () => {
+    const seeded = {
+      permissionMode: 'strict',
+      origins: { [ORIGIN]: { read: 'session' } },
+      deniedOrigins: { 'https://denied.site': 'always' },
+      blockedOrigins: ['blocked.example'],
+      grants: [
+        {
+          capability: 'origin',
+          origin: ORIGIN,
+          expiresAt: Date.now() + HOUR,
+          singleUse: true,
+        },
+      ],
+      recentDenials: [],
+    };
+    store.set('policyState', structuredClone(seeded));
+
+    expect(
+      await query(ORIGIN, {
+        read: 'always',
+        write: 'always',
+        permissionMode: 'relaxed',
+        mode: 'relaxed',
+        grant: { read: 'always', write: 'always' },
+        op: { op: 'set_permission_mode', mode: 'relaxed' },
+      }),
+    ).toEqual({
+      origin: ORIGIN,
+      read: 'session',
+      write: 'none',
+      permissionMode: 'strict',
+    });
+    expect(store.get('policyState')).toEqual(seeded);
+    expect(badgeTextUpdates).toBe(0);
+  });
+
+  it('answers for an unapproved, denied or blocked origin without asking for approval', async () => {
+    const seeded = {
+      permissionMode: 'strict',
+      origins: {},
+      deniedOrigins: { [ORIGIN]: 'always' },
+      blockedOrigins: ['blocked.example'],
+      recentDenials: [],
+    };
+    store.set('policyState', structuredClone(seeded));
+    expect(await query(ORIGIN)).toEqual({
+      origin: ORIGIN,
+      read: 'none',
+      write: 'none',
+      permissionMode: 'strict',
+    });
+    expect(await query('https://blocked.example')).toEqual({
+      origin: 'https://blocked.example',
+      read: 'none',
+      write: 'none',
+      permissionMode: 'strict',
+    });
+    expect(store.get('policyState')).toEqual(seeded);
+  });
+
+  it('reports the same grants and mode the side panel displays', async () => {
+    store.set('policyState', {
+      takeover: false,
+      permissionMode: 'strict',
+      origins: {
+        [ORIGIN]: { read: 'always', write: 'session' },
+        'https://other.site': { write: 'always' },
+      },
+      deniedOrigins: { 'https://denied.site': 'always' },
+    });
+
+    // Drive the real side-panel channel (policy_op through the service
+    // worker), then render the panel from the state the worker answered
+    // with — the same state the UI renders.
+    await sendPolicyOp({ op: 'set_permission_mode', mode: 'standard' });
+    const response = (await sendPolicyOp({
+      op: 'revoke_grant',
+      origin: ORIGIN,
+      level: 'write',
+    })) as { status: string; data: PolicyState };
+    expect(response.status).toBe('ok');
+
+    const state = response.data;
+    const panel = renderToStaticMarkup(
+      createElement(OriginsPanel, {
+        origins: state.origins,
+        deniedOrigins: state.deniedOrigins,
+        onRevokeGrant: () => {},
+        onRemoveDenied: () => {},
+      }),
+    );
+    const modeControl = renderToStaticMarkup(
+      createElement(PermissionModeControl, {
+        mode: state.permissionMode,
+        onChange: () => {},
+      }),
+    );
+
+    for (const origin of [ORIGIN, 'https://other.site', 'https://none.site']) {
+      const answer = await query(origin);
+      for (const level of ['read', 'write'] as const) {
+        const value = answer[level] as string;
+        if (value === 'none') {
+          expect(panel).not.toContain(`${origin} — ${level} (`);
+        } else {
+          expect(panel).toContain(`${origin} — ${level} (${value})`);
+        }
+      }
+    }
+    const answer = await query(ORIGIN);
+    expect(answer.permissionMode).toBe('standard');
+    expect(modeControl).toMatch(
+      new RegExp(`checked=""[^>]*value="${String(answer.permissionMode)}"`),
+    );
   });
 });
 

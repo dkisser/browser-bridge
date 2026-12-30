@@ -185,6 +185,7 @@ func TestCommandConstruction(t *testing.T) {
 		{name: "gethtml", args: []string{"gethtml", "#btn"}, wantCmd: "gethtml", wantParams: map[string]any{"selector": "#btn"}},
 		{name: "screenshot", args: []string{"screenshot"}, wantCmd: "screenshot", wantParams: map[string]any{}},
 		{name: "pageinfo", args: []string{"pageinfo"}, wantCmd: "pageinfo", wantParams: map[string]any{}},
+		{name: "policy:status", args: []string{"policy:status", "https://example.com"}, wantCmd: "policy:status", wantParams: map[string]any{"origin": "https://example.com"}},
 		{name: "snapshot bare", args: []string{"snapshot"}, wantCmd: "snapshot", wantParams: map[string]any{}, jsonMode: true},
 		{name: "snapshot full options", args: []string{"snapshot", "--selector", "#app", "--filter", "full", "--max-chars", "5000"}, wantCmd: "snapshot", wantParams: map[string]any{"selector": "#app", "filter": "full", "max_chars": float64(5000)}, jsonMode: true},
 		{name: "snapshot force interactive", args: []string{"snapshot", "--filter", "interactive"}, wantCmd: "snapshot", wantParams: map[string]any{"filter": "interactive"}, jsonMode: true},
