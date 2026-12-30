@@ -417,8 +417,12 @@ export async function executeCommand(
         throw new Error('Missing required tabId');
       }
       const tab = tabId;
-      const activeTab = await chrome.tabs.get(tab);
-      const dataUrl = await chrome.tabs.captureVisibleTab(activeTab.windowId, {
+      // captureVisibleTab photographs the window's selected tab, not the one
+      // the command names (ADR-0071). Select the target first and leave it
+      // selected: that is what makes the picture the named tab, and restoring
+      // the previous tab would make consecutive captures flicker.
+      const selected = await chrome.tabs.update(tab, { active: true });
+      const dataUrl = await chrome.tabs.captureVisibleTab(selected.windowId, {
         format: 'png',
       });
       if (!dataUrl) {
@@ -473,22 +477,19 @@ export async function executeCommand(
       //
       // This is the only command group that needs it, and saying so
       // matters more than the check itself. Every other branch's remaining
-      // window is far narrower than this one: `screenshot` does await
-      // `chrome.tabs.get` before capturing, and that is an IPC round trip to
-      // the browser process which a busy or wedged browser can delay
-      // arbitrarily — it is not the non-blocking read an earlier version of
-      // this comment called it. What keeps it out of scope is that the window
-      // is short and its payoff is bounded: `captureVisibleTab` only ever
-      // photographs the window's currently active tab, so the worst case is a
-      // screenshot of a different tab than the one that was approved, not a
-      // mutation the user did not authorize. That is a narrower exposure than
-      // an agent clicking a page they just took back, and paying for it with
-      // a second queue round trip on every screenshot is the worse trade. The
-      // commands that genuinely do wait for a long time, navigate and
-      // wait:navigation, spend it *after* their effect has already happened,
-      // where no re-check could undo anything. wait:element rides along only
-      // because it shares this dispatch path; its own wait happens in the
-      // page, after this check has already run.
+      // window is far narrower than this one: `screenshot` awaits
+      // `chrome.tabs.update` to select the named tab and then captures it —
+      // an IPC round trip to the browser process which a busy or wedged
+      // browser can delay arbitrarily. What keeps it out of scope is that its
+      // payoff is bounded: the capture reads the tab the command named, never
+      // a mutation the user did not authorize (ADR-0071). That is a narrower
+      // exposure than an agent clicking a page they just took back, and
+      // paying for it with a second queue round trip on every screenshot is
+      // the worse trade. The commands that genuinely do wait for a long time,
+      // navigate and wait:navigation, spend it *after* their effect has
+      // already happened, where no re-check could undo anything. wait:element
+      // rides along only because it shares this dispatch path; its own wait
+      // happens in the page, after this check has already run.
       //
       // What this cannot do: recall a mutation that already reached the
       // page. It closes the window, it does not make the control absolute.

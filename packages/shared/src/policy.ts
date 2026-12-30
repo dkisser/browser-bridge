@@ -120,8 +120,9 @@ export interface PolicyContext {
   // that the rule for what a dismissal *means* stays here rather than in
   // whichever context happened to compute it.
   blocklistHit?: boolean;
+  // Whether the target tab was opened by the agent itself (ADR-0071 for
+  // screenshot, and the tab:close binding).
   isAgentTab?: boolean;
-  isVisibleApprovedTab?: boolean;
   sensitiveField?: boolean;
   submit?: boolean;
   tabId?: number;
@@ -186,10 +187,13 @@ const WRITE_COMMANDS = new Set<CommandType>(WRITE_COMMANDS_ARR);
 // An explicit human denial is a boundary, not a threshold, so it holds in
 // every mode. wait:element is in this rail despite being an observer: a denied
 // origin must not become reachable just because the mode stopped asking.
+// screenshot joins it too (ADR-0071): a denial must not be bypassed through a
+// one-shot approval.
 const DENIED_ORIGIN_RAIL = new Set<CommandType>([
   ...READ_COMMANDS_ARR,
   ...WRITE_COMMANDS_ARR,
   'wait:element',
+  'screenshot',
 ]);
 
 // Which levels the current mode holds for an origin approval. Reads and writes
@@ -435,7 +439,12 @@ export function evaluatePolicy(
   }
 
   if (command === 'screenshot') {
-    if (ctx.isVisibleApprovedTab === true) {
+    // ADR-0071: silent only when the target is an Agent tab and that tab's
+    // origin carries a Read grant. Both conditions are required — a human tab
+    // asks even on a read-granted origin, and an Agent tab on an origin with
+    // no Read grant asks too. The extension selects the target before
+    // capturing, so what is photographed is always the named tab.
+    if (ctx.isAgentTab === true && originLevelGranted(ctx, 'read')) {
       return { allow: true };
     }
     const grant = findGrant(ctx, now, 'screenshot');
@@ -445,7 +454,7 @@ export function evaluatePolicy(
       'action_out_of_scope',
       ctx,
       'screenshot',
-      'target tab is not the visible tab of its window or its origin is not approved',
+      'target tab is not an Agent tab or its origin has no Read grant',
     );
   }
 

@@ -157,7 +157,6 @@ describe('permission mode: safety levels', () => {
             command,
             ctx({
               permissionMode: mode,
-              isVisibleApprovedTab: true,
               isAgentTab: true,
             }),
           ).allow,
@@ -274,7 +273,7 @@ describe('permission mode: origin grant levels (ADR-0070)', () => {
 });
 
 describe('permission mode: hard rails', () => {
-  it('denies read, write and wait:element on a denied origin in every mode', () => {
+  it('denies read, write, wait:element and screenshot on a denied origin in every mode', () => {
     for (const command of [
       'navigate',
       'tab:new',
@@ -287,6 +286,7 @@ describe('permission mode: hard rails', () => {
       'scroll',
       'hover',
       'wait:element',
+      'screenshot',
     ] as const) {
       for (const mode of MODES) {
         expectDeny(
@@ -324,6 +324,19 @@ describe('permission mode: hard rails', () => {
             permissionMode: mode,
             originState: 'denied',
             originGrant: { read: 'always', write: 'always' },
+          }),
+        ),
+        'origin_denied',
+      );
+      expectDeny(
+        evaluatePolicy(
+          'screenshot',
+          ctx({
+            permissionMode: mode,
+            isAgentTab: true,
+            originState: 'denied',
+            originGrant: { read: 'always' },
+            grants: [grant({ capability: 'screenshot' })],
           }),
         ),
         'origin_denied',
@@ -449,10 +462,26 @@ describe('permission mode: sensitive bindings', () => {
 
   it('keeps the screenshot and tab:close bindings in every mode', () => {
     for (const mode of MODES) {
+      // ADR-0071: silent only on an Agent tab whose origin has a Read grant.
       expectDeny(
         evaluatePolicy(
           'screenshot',
-          ctx({ permissionMode: mode, isVisibleApprovedTab: false }),
+          ctx({
+            permissionMode: mode,
+            isAgentTab: false,
+            originGrant: { read: 'always', write: 'always' },
+          }),
+        ),
+        'action_out_of_scope',
+      );
+      expectDeny(
+        evaluatePolicy(
+          'screenshot',
+          ctx({
+            permissionMode: mode,
+            isAgentTab: true,
+            originGrant: { write: 'always' },
+          }),
         ),
         'action_out_of_scope',
       );
@@ -466,7 +495,11 @@ describe('permission mode: sensitive bindings', () => {
       expect(
         evaluatePolicy(
           'screenshot',
-          ctx({ permissionMode: mode, isVisibleApprovedTab: true }),
+          ctx({
+            permissionMode: mode,
+            isAgentTab: true,
+            originGrant: { read: 'always' },
+          }),
         ).allow,
       ).toBe(true);
       expect(
