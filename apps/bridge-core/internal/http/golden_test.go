@@ -21,6 +21,10 @@ type goldenTool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"inputSchema"`
+	// Annotations records the ADR-0074 advisory hints. The TS export had
+	// none, so entries that declare nothing omit the key and keep their
+	// bytes; the annotated tools carry it here.
+	Annotations json.RawMessage `json:"annotations,omitempty"`
 }
 
 // updateGolden rewrites the fixture from the tools/list the Go server serves.
@@ -117,6 +121,30 @@ func TestToolsListMatchesTheContract(t *testing.T) {
 			wantPretty, _ := json.MarshalIndent(wantAny, "", "  ")
 			t.Errorf("tool %q inputSchema mismatch:\n got: %s\nwant: %s", want.Name, gotPretty, wantPretty)
 		}
+
+		var gotAnnAny, wantAnnAny any
+		if tool.Annotations != nil {
+			gotAnn, annErr := json.Marshal(tool.Annotations)
+			if annErr != nil {
+				t.Errorf("tool %q: marshal served annotations: %v", want.Name, annErr)
+				continue
+			}
+			if annErr := json.Unmarshal(gotAnn, &gotAnnAny); annErr != nil {
+				t.Errorf("tool %q: re-parse served annotations: %v", want.Name, annErr)
+				continue
+			}
+		}
+		if len(want.Annotations) > 0 {
+			if err := json.Unmarshal(want.Annotations, &wantAnnAny); err != nil {
+				t.Errorf("tool %q: parse fixture annotations: %v", want.Name, err)
+				continue
+			}
+		}
+		if !reflect.DeepEqual(gotAnnAny, wantAnnAny) {
+			gotPretty, _ := json.Marshal(gotAnnAny)
+			wantPretty, _ := json.Marshal(wantAnnAny)
+			t.Errorf("tool %q annotations mismatch:\n got: %s\nwant: %s", want.Name, gotPretty, wantPretty)
+		}
 	}
 
 	for name := range served {
@@ -171,6 +199,13 @@ func writeGoldenFixture(served map[string]*mcp.Tool) error {
 			return err
 		}
 		entry := goldenTool{Name: tool.Name, Description: tool.Description, InputSchema: schema}
+		if tool.Annotations != nil {
+			annotations, annErr := json.Marshal(tool.Annotations)
+			if annErr != nil {
+				return annErr
+			}
+			entry.Annotations = annotations
+		}
 		raw, err := json.Marshal(entry)
 		if err != nil {
 			return err

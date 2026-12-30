@@ -13,7 +13,10 @@
       "additionalProperties": false,
       "$schema": "http://json-schema.org/draft-07/schema#"
     },
-    "name": "list_browsers"
+    "name": "list_browsers",
+    "annotations": {
+      "readOnlyHint": true
+    }
   },
   {
     "description": "Explicitly choose which connected browser to control for this MCP session. Requires a browserId obtained from list_browsers.",
@@ -144,7 +147,10 @@
       "additionalProperties": false,
       "$schema": "http://json-schema.org/draft-07/schema#"
     },
-    "name": "tab_list"
+    "name": "tab_list",
+    "annotations": {
+      "readOnlyHint": true
+    }
   },
   {
     "description": "Open a new tab in the selected browser. Defaults to opening in the background (active=false). New tabs are automatically placed in the 'browser-bridge' tab group.",
@@ -190,7 +196,10 @@
       "additionalProperties": false,
       "$schema": "http://json-schema.org/draft-07/schema#"
     },
-    "name": "tab_close"
+    "name": "tab_close",
+    "annotations": {
+      "destructiveHint": true
+    }
   },
   {
     "description": "Switch to a tab by its ID in the selected browser. Requires a valid tab_id — call tab_list first to discover open tabs.",
@@ -550,7 +559,10 @@
       "additionalProperties": false,
       "$schema": "http://json-schema.org/draft-07/schema#"
     },
-    "name": "get_text"
+    "name": "get_text",
+    "annotations": {
+      "readOnlyHint": true
+    }
   },
   {
     "description": "Get the raw innerHTML of an element by CSS selector. Escape hatch for untouched markup — prefer the snapshot tool for reading and understanding page content. The selector must exist on the page — if you have not seen the DOM yet, call snapshot first and use a rendered selector or its @eN ref. A semantic guess like \"article\" only matches real <article> tags. Requires a valid tab_id — call tab_list first to discover open tabs.",
@@ -607,7 +619,10 @@
       "additionalProperties": false,
       "$schema": "http://json-schema.org/draft-07/schema#"
     },
-    "name": "get_html"
+    "name": "get_html",
+    "annotations": {
+      "readOnlyHint": true
+    }
   },
   {
     "description": "Take a compact, budgeted snapshot of the page: interactive elements (links, buttons, text boxes, checkboxes, combos) and headings, with stable @eN refs you can pass to other tools as selectors (e.g. \"@e12\"). Use this to see what you can ACT ON. The default filter is interactive; pass filter=\"full\" for the complete pseudo-tree including text runs, images and structural containers. To READ page content (article body, email subjects, feed items), use get_text instead — it returns plain text and is the right tool for reading. When output is truncated, text runs may be replaced by placeholders (full filter) or dropped (interactive filter); narrow with selector or raise max_chars. A snapshot returns what the page says and nothing else: no site knowledge rides on it, and the learned read strategies for this host are pulled with memory_show. Requires a valid tab_id — call tab_list first to discover open tabs.",
@@ -676,7 +691,10 @@
       "additionalProperties": false,
       "$schema": "http://json-schema.org/draft-07/schema#"
     },
-    "name": "snapshot"
+    "name": "snapshot",
+    "annotations": {
+      "readOnlyHint": true
+    }
   },
   {
     "description": "Take a screenshot of the selected browser. For getting html or text content, use the get_html or get_text tools first. Requires a valid tab_id — call tab_list first to discover open tabs.",
@@ -722,7 +740,10 @@
       "additionalProperties": false,
       "$schema": "http://json-schema.org/draft-07/schema#"
     },
-    "name": "pageinfo"
+    "name": "pageinfo",
+    "annotations": {
+      "readOnlyHint": true
+    }
   },
   {
     "description": "Wait for an element to appear in the selected browser by CSS selector. The selector must exist on the page — if you have not seen the DOM yet, call snapshot first and use a rendered selector or its @eN ref. A semantic guess like \"article\" only matches real <article> tags. Requires a valid tab_id — call tab_list first to discover open tabs.",
@@ -776,7 +797,10 @@
       "additionalProperties": false,
       "$schema": "http://json-schema.org/draft-07/schema#"
     },
-    "name": "wait_element"
+    "name": "wait_element",
+    "annotations": {
+      "readOnlyHint": true
+    }
   },
   {
     "description": "Wait for navigation to complete in the selected browser. Requires a valid tab_id — call tab_list first to discover open tabs.",
@@ -799,7 +823,10 @@
       "additionalProperties": false,
       "$schema": "http://json-schema.org/draft-07/schema#"
     },
-    "name": "wait_navigation"
+    "name": "wait_navigation",
+    "annotations": {
+      "readOnlyHint": true
+    }
   },
   {
     "description": "List every host Browser Bridge has learned read strategies for. Read-only, and it does not touch the browser. Call memory_show with a host from this list to pull the strategies.",
@@ -809,11 +836,14 @@
       "properties": {},
       "type": "object"
     },
-    "name": "memory_list"
+    "name": "memory_list",
+    "annotations": {
+      "readOnlyHint": true
+    }
   },
   {
     "name": "memory_show",
-    "description": "Pull the read strategies Browser Bridge has learned for one host. Pass the url you observed — the url a snapshot reports — to get the strategies scoped to that page view, each with its purpose, its status, the structural conditions it requires, the last time it was adopted and the recall_id that executes it. Pass no url to get every strategy for the host, labelled as matched to no page. The conditions are UNVERIFIED: a pull reads the store and checks nothing against a page, so a strategy is a hypothesis until it matches. Execute one by its recall_id — that is the only form that carries the strategy's scope, and the extension rechecks host, path and landmarks before it reads, refusing on a mismatch and never widening the read to the whole page. A stored structural selector issued on its own is an ordinary read: scoped to that selector, never widened, but not checked against the view the strategy was learned on. Any human-written site guide for the host follows the strategies. \"no strategies for \u003chost\u003e\" is a normal answer, not a failure — carry on without one. Pass raw=true for the structured pull instead of the rendering. Read-only: strategies are machine-owned and guides are written at a human's request, so neither is editable from here.",
+    "description": "Pull the read strategies Browser Bridge has learned for one host. Pass the url you observed — the url a snapshot reports — to get the strategies scoped to that page view, each with its purpose, its status, the structural conditions it requires, the last time it was adopted and the recall_id that executes it. Pass no url to get every strategy for the host, labelled as matched to no page. The conditions are UNVERIFIED: a pull reads the store and checks nothing against a page, so a strategy is a hypothesis until it matches. Execute one by its recall_id — that is the only form that carries the strategy's scope, and the extension rechecks host, path and landmarks before it reads, refusing on a mismatch and never widening the read to the whole page. A stored structural selector issued on its own is an ordinary read: scoped to that selector, never widened, but not checked against the view the strategy was learned on. Any human-written site guide for the host follows the strategies. \"no strategies for <host>\" is a normal answer, not a failure — carry on without one. Pass raw=true for the structured pull instead of the rendering. Read-only: strategies are machine-owned and guides are written at a human's request, so neither is editable from here.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -834,6 +864,9 @@
         "host"
       ],
       "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true
     }
   },
   {
@@ -953,6 +986,9 @@
         "host"
       ],
       "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
     }
   }
 ]
