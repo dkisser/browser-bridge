@@ -111,7 +111,6 @@ export async function applyPolicyGate(
   const blankNewTab = command === 'tab:new' && !params.url;
 
   let origin: string | null = null;
-  let isActiveTab = false;
 
   if (!readOnly && (command === 'navigate' || command === 'tab:new')) {
     origin = originOf(params.url as string | undefined);
@@ -123,13 +122,6 @@ export async function applyPolicyGate(
     // id that means nothing in this command.
     const tab = await chrome.tabs.get(tabId);
     origin = originOf(tab.url);
-    if (command === 'screenshot') {
-      const [activeTab] = await chrome.tabs.query({
-        windowId: tab.windowId,
-        active: true,
-      });
-      isActiveTab = activeTab?.id === tabId;
-    }
   }
 
   let sensitiveField: boolean | undefined;
@@ -185,14 +177,14 @@ export async function applyPolicyGate(
         }
       }
     }
-    if (command === 'screenshot') {
-      // The read level is the one that can make a screenshot silent; a
-      // write-only grant does not (ADR-0070; ADR-0071 refines the rest).
-      ctx.isVisibleApprovedTab =
-        isActiveTab && ctx.originGrant?.read !== undefined;
-    }
-    if (command === 'tab:close') {
-      ctx.isAgentTab = fresh.agentTabs.includes(params.tabId as number);
+    if (command === 'screenshot' || command === 'tab:close') {
+      // ADR-0071: screenshot is silent only on an Agent tab whose origin has
+      // a Read grant; the tab:close binding uses the same ownership test.
+      const targetTabId =
+        command === 'tab:close' ? (params.tabId as number) : tabId;
+      ctx.isAgentTab =
+        typeof targetTabId === 'number' &&
+        fresh.agentTabs.includes(targetTabId);
     }
     return evaluatePolicy(command, ctx);
   });

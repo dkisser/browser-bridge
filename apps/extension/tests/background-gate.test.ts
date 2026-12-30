@@ -45,6 +45,16 @@ class PolicyStorageStub extends Map<string, unknown> {
 }
 const store = new PolicyStorageStub();
 const tabUrls = new Map<number, string>();
+// Which tab each window is displaying; captureVisibleTab photographs it.
+const activeTabByWindow = new Map<number, number>();
+const tabUpdates: {
+  tabId: number;
+  props: { url?: string; active?: boolean };
+}[] = [];
+const capturedWindows: number[] = [];
+// null captures the active tab and returns a data URL naming it; an empty
+// string models Chrome's empty capture, which the handler reports as failure.
+let captureDataUrl: string | null = null;
 const sentToContentScript: Record<string, unknown>[] = [];
 // What the worker broadcast out over chrome.runtime.sendMessage, so the
 // side panel's connection row can be tested as a push rather than a poll.
@@ -342,7 +352,7 @@ beforeAll(async () => {
         id: tabId,
         url: tabUrls.get(tabId) ?? 'about:blank',
         windowId: 1,
-        active: true,
+        active: (activeTabByWindow.get(1) ?? 1) === tabId,
         status: tabStatuses.get(tabId) ?? 'loading',
       }),
       // Faithful to Chrome in the way that matters here: tabs.update
@@ -351,9 +361,23 @@ beforeAll(async () => {
       // mock models at status==='complete'. An unfaithful mock — one that
       // rewrote tabUrls immediately — would hide the exact race
       // waitForTabComplete's re-check has to survive.
-      update: async (tabId: number, props: { url?: string }) => {
+      update: async (
+        tabId: number,
+        props: { url?: string; active?: boolean },
+      ) => {
+        tabUpdates.push({ tabId, props });
+        if (props.active === true) activeTabByWindow.set(1, tabId);
         if (props.url !== undefined) pendingNavUrl.set(tabId, props.url);
         return { id: tabId, url: tabUrls.get(tabId), windowId: 1 };
+      },
+      captureVisibleTab: async (
+        windowId: number,
+        _options?: { format?: string },
+      ) => {
+        capturedWindows.push(windowId);
+        if (captureDataUrl !== null) return captureDataUrl;
+        const active = activeTabByWindow.get(windowId) ?? 1;
+        return `data:image/png;base64,tab-${active}`;
       },
       // History moves are modelled the same way tabs.update is: the call
       // *initiates* a navigation and the URL changes when the new document
@@ -498,6 +522,10 @@ beforeAll(async () => {
 beforeEach(() => {
   store.clear();
   tabUrls.clear();
+  activeTabByWindow.clear();
+  tabUpdates.length = 0;
+  capturedWindows.length = 0;
+  captureDataUrl = null;
   onExecuteScript = null;
   pingFailuresBeforeInjection = 0;
   injectedTabs = new Set<number>();
@@ -822,10 +850,9 @@ describe('takeover covers the whole dispatch path', () => {
     // actually shipped a blank tab into the user's browser.
     expect(createdTabs).toHaveLength(0);
     expect(sentToContentScript).toHaveLength(0);
-    // tab:list's handler queries with `{}`. The gate's own screenshot probe
-    // uses {windowId, active:true}, which legitimately runs *before* the
-    // decision, so match on the handler's exact call rather than "no query".
-    expect(queriedTabs).not.toContainEqual({});
+    // No handler ran, and the gate no longer probes the window's active tab
+    // for screenshot (ADR-0071) — so nothing queried at all.
+    expect(queriedTabs).toHaveLength(0);
   });
 
   it('leaves the pre-approved grants unconsumed while takeover is active', async () => {
@@ -2443,6 +2470,192 @@ describe('origin grant levels at the gate (ADR-0070)', () => {
         mode,
         outcome: 'human_assist_active',
       });
+    }
+  });
+});
+
+describe('screenshot photographs an Agent tab (ADR-0071)', () => {
+  const ORIGIN = 'https://granted.site';
+  const HUMAN_TAB = 1;
+  const AGENT_TAB = 2;
+  const MODES = ['strict', 'standard', 'relaxed'] as const;
+
+  type Attempt =
+    | { ok: true; result: CommandResultMap['screenshot'] }
+    | {
+        ok: false;
+        err: Error & { denial?: { reason?: string; capability?: string } };
+      };
+
+  async function attempt(tabId: number): Promise<Attempt> {
+    try {
+      const result = await handleCommand(makeCommand('screenshot', tabId));
+      return { ok: true, result: result as CommandResultMap['screenshot'] };
+    } catch (err) {
+      return {
+        ok: false,
+        err: err as Error & {
+          denial?: { reason?: string; capability?: string };
+        },
+      };
+    }
+  }
+
+  function state(overrides: Record<string, unknown> = {}): void {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      origins: { [ORIGIN]: { read: 'always' } },
+      agentTabs: [AGENT_TAB],
+      ...overrides,
+    });
+  }
+
+  beforeEach(() => {
+    tabUrls.set(HUMAN_TAB, `${ORIGIN}/human`);
+    tabUrls.set(AGENT_TAB, `${ORIGIN}/agent`);
+    activeTabByWindow.set(1, HUMAN_TAB);
+  });
+
+  it('runs silent on an Agent tab with a Read grant, selects it first and leaves it selected', async () => {
+    for (const mode of MODES) {
+      store.clear();
+      activeTabByWindow.set(1, HUMAN_TAB);
+      tabUpdates.length = 0;
+      capturedWindows.length = 0;
+      state({ permissionMode: mode });
+
+      const outcome = await attempt(AGENT_TAB);
+
+      expect(outcome).toEqual({
+        ok: true,
+        result: { dataUrl: `data:image/png;base64,tab-${AGENT_TAB}` },
+      });
+      // Selected before the capture (the captured data names the agent tab),
+      // and not restored afterwards.
+      expect(tabUpdates).toEqual([
+        { tabId: AGENT_TAB, props: { active: true } },
+      ]);
+      expect(activeTabByWindow.get(1)).toBe(AGENT_TAB);
+      const stored = store.get('policyState') as {
+        recentDenials?: unknown[];
+      };
+      expect(stored.recentDenials ?? []).toHaveLength(0);
+    }
+  });
+
+  it('asks every time on a human tab, even with a Read grant', async () => {
+    for (const mode of MODES) {
+      store.clear();
+      tabUpdates.length = 0;
+      capturedWindows.length = 0;
+      state({
+        permissionMode: mode,
+        origins: { [ORIGIN]: { read: 'always', write: 'always' } },
+      });
+
+      const outcome = await attempt(HUMAN_TAB);
+
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.err.name).toBe('PolicyDeniedError');
+        expect(outcome.err.denial?.reason).toBe('action_out_of_scope');
+        expect(outcome.err.denial?.capability).toBe('screenshot');
+      }
+      expect(capturedWindows).toHaveLength(0);
+      expect(tabUpdates).toHaveLength(0);
+      expect(activeTabByWindow.get(1)).toBe(HUMAN_TAB);
+    }
+  });
+
+  it('asks on an Agent tab whose origin has no Read grant', async () => {
+    const cases: Record<
+      string,
+      { read?: 'session' | 'always'; write?: 'session' | 'always' }
+    >[] = [{}, { [ORIGIN]: { write: 'always' } }];
+    for (const origins of cases) {
+      store.clear();
+      capturedWindows.length = 0;
+      state({ origins });
+
+      const outcome = await attempt(AGENT_TAB);
+
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.err.denial?.reason).toBe('action_out_of_scope');
+        expect(outcome.err.denial?.capability).toBe('screenshot');
+      }
+      expect(capturedWindows).toHaveLength(0);
+    }
+  });
+
+  it('lets a one-shot screenshot grant pass a non-silent capture once and consumes it', async () => {
+    state({
+      agentTabs: [],
+      grants: [
+        {
+          capability: 'screenshot',
+          origin: ORIGIN,
+          expiresAt: Date.now() + HOUR,
+          singleUse: true,
+        },
+      ],
+    });
+
+    const outcome = await attempt(HUMAN_TAB);
+
+    expect(outcome).toEqual({
+      ok: true,
+      result: { dataUrl: `data:image/png;base64,tab-${HUMAN_TAB}` },
+    });
+    const stored = store.get('policyState') as { grants: unknown[] };
+    expect(stored.grants).toHaveLength(0);
+  });
+
+  it('hard-denies a denied origin and offers no one-shot grant', async () => {
+    for (const mode of MODES) {
+      store.clear();
+      capturedWindows.length = 0;
+      state({
+        permissionMode: mode,
+        origins: {},
+        deniedOrigins: { [ORIGIN]: 'always' },
+        grants: [
+          {
+            capability: 'screenshot',
+            origin: ORIGIN,
+            expiresAt: Date.now() + HOUR,
+            singleUse: true,
+          },
+        ],
+      });
+
+      const outcome = await attempt(AGENT_TAB);
+
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.err.denial?.reason).toBe('origin_denied');
+        // No capability means the card cannot mint a one-shot approval.
+        expect(outcome.err.denial?.capability).toBeUndefined();
+      }
+      expect(capturedWindows).toHaveLength(0);
+      const stored = store.get('policyState') as { grants: unknown[] };
+      expect(stored.grants).toHaveLength(1);
+    }
+  });
+
+  it('keeps the { dataUrl } result shape and the empty-capture failure', async () => {
+    state();
+    const ok = await attempt(AGENT_TAB);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(Object.keys(ok.result)).toEqual(['dataUrl']);
+
+    captureDataUrl = '';
+    const failed = await attempt(AGENT_TAB);
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) {
+      expect(failed.err.message).toBe(
+        'Unable to capture screenshot: tab must be active in a visible window',
+      );
     }
   });
 });

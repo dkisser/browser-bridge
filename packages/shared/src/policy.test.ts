@@ -399,30 +399,66 @@ describe('type: submit and sensitive fields', () => {
   });
 });
 
-describe('screenshot', () => {
-  it('allows when the target tab is the visible approved tab', () => {
-    expect(
-      evaluatePolicy('screenshot', ctx({ isVisibleApprovedTab: true })).allow,
-    ).toBe(true);
+describe('screenshot (ADR-0071)', () => {
+  it('allows silently on an Agent tab whose origin has a Read grant', () => {
+    for (const read of ['session', 'always'] as const) {
+      expect(
+        evaluatePolicy(
+          'screenshot',
+          ctx({ isAgentTab: true, originGrant: { read } }),
+        ).allow,
+      ).toBe(true);
+    }
   });
 
-  it('denies out-of-scope screenshots with the screenshot capability', () => {
-    const decision = evaluatePolicy(
-      'screenshot',
-      ctx({ isVisibleApprovedTab: false }),
-    );
-    expectDeny(decision, 'action_out_of_scope');
-    if (!decision.allow) expect(decision.denial.capability).toBe('screenshot');
+  it('asks on a human tab even when the origin has a Read grant', () => {
+    for (const isAgentTab of [false, undefined] as const) {
+      const decision = evaluatePolicy(
+        'screenshot',
+        ctx({
+          isAgentTab,
+          originGrant: { read: 'always', write: 'always' },
+        }),
+      );
+      expectDeny(decision, 'action_out_of_scope');
+      if (!decision.allow)
+        expect(decision.denial.capability).toBe('screenshot');
+    }
+  });
+
+  it('asks on an Agent tab whose origin has no Read grant', () => {
+    for (const originGrant of [undefined, { write: 'always' as const }]) {
+      const decision = evaluatePolicy(
+        'screenshot',
+        ctx({ isAgentTab: true, originGrant }),
+      );
+      expectDeny(decision, 'action_out_of_scope');
+      if (!decision.allow)
+        expect(decision.denial.capability).toBe('screenshot');
+    }
   });
 
   it('screenshot grant allows a one-time bypass and is consumed', () => {
     const g = grant({ capability: 'screenshot' });
     const decision = evaluatePolicy(
       'screenshot',
-      ctx({ isVisibleApprovedTab: false, grants: [g] }),
+      ctx({ isAgentTab: false, grants: [g] }),
     );
     expect(decision.allow).toBe(true);
     if (decision.allow) expect(decision.consume).toEqual([g]);
+  });
+
+  it('hard-denies a denied origin, with or without a one-shot grant', () => {
+    const decision = evaluatePolicy(
+      'screenshot',
+      ctx({
+        isAgentTab: true,
+        originState: 'denied',
+        grants: [grant({ capability: 'screenshot' })],
+      }),
+    );
+    expectDeny(decision, 'origin_denied');
+    if (!decision.allow) expect(decision.denial.capability).toBeUndefined();
   });
 });
 
