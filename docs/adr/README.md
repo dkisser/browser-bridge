@@ -87,6 +87,7 @@ ADR records what changed since. Read the chain, not just the newest file.
 | [0066](./0066-the-default-snapshot-carries-a-table-skeleton.md) | The default snapshot carries a table skeleton | 0001, 0002, 0064 |
 | [0067](./0067-verify-after-acting-in-the-same-round-trip.md) | Verify after acting, in the same round trip | 0049, 0050, 0064 |
 | [0068](./0068-a-failure-run-is-the-unit-we-can-measure.md) | A failure run is the unit we can measure | 0054, 0020, 0048 |
+| [0069](./0069-the-first-table-skeleton-and-post-action-facts.md) | The first version of the table skeleton and post-action facts | 0066, 0067 |
 
 ## The foundations (0001–0016)
 

@@ -35,11 +35,11 @@ A check the extension runs before an action and refuses it when the observation 
 _Avoid_: validation, preflight, safety check
 
 **Post-action verification**:
-The facts an action's own response reports about the page after it ran — whether the URL changed, whether the target survived with unchanged semantics, whether a typed value landed. An observation of the page, never a claim about the site (ADR-0067; decided, not implemented).
+The facts an action's own response reports about the page after it ran — whether the URL changed, whether the target survived with unchanged semantics, whether a typed value landed. An observation of the page, never a claim about the site (ADR-0067).
 _Avoid_: result check, assertion, confirmation
 
 **Table skeleton**:
-What a table renders as in the default Snapshot: the table's own line with a Ref, its column names, one or two Sample rows and a note line — enough to locate the container, never the data itself (ADR-0066; decided, not implemented).
+What a table renders as in the default Snapshot: the table's own line with a Ref, its column names, one or two Sample rows and a note line — enough to locate the container, never the data itself (ADR-0066).
 _Avoid_: table summary, table preview, structured read
 
 **Sample row**:

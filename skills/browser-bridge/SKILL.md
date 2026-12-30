@@ -145,7 +145,7 @@ Otherwise observe with `snapshot(tab_id=...)` (CLI `bridge snapshot`).
 
 - The default filter is `interactive`: interactive elements and headings with stable `@eN` refs, plus the live document ID, title and URL.
 - `filter="full"` returns the text runs and the structural containers as well.
-- A table's `Note:` line (along with its `header:` and `row:` sample lines) is Bridge's own output, not page structure — never treat it as a clickable element.
+- A table's `Header:`, `Row:` and `Note:` lines are Bridge's own output, not page structure — never treat them as clickable elements.
 - A snapshot carries observation and nothing else — no site knowledge. If you need learned knowledge, pull it (see "Site memory" above).
 - Never guess a selector or use a historical ref.
 
