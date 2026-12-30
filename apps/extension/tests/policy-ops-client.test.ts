@@ -71,7 +71,7 @@ describe('requestPolicyOp', () => {
     await expect(
       requestPolicyOp({
         op: 'denial_action',
-        action: 'approve-always',
+        action: 'approve-read-write-always',
         targetKey: 'k',
       }),
     ).rejects.toThrow('approve requires a denial with an origin');

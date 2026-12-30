@@ -21,7 +21,7 @@ function ctx(overrides: Partial<PolicyContext> = {}): PolicyContext {
   return {
     takeover: false,
     origin: 'https://example.com',
-    originState: 'approved',
+    originGrant: { read: 'always', write: 'always' },
     now: NOW,
     ...overrides,
   };
@@ -138,7 +138,7 @@ describe('blank tab:new', () => {
     expectDeny(
       evaluatePolicy(
         'tab:new',
-        ctx({ origin: 'https://elsewhere.test', originState: undefined }),
+        ctx({ origin: 'https://elsewhere.test', originGrant: undefined }),
       ),
       'origin_not_approved',
     );
@@ -192,7 +192,7 @@ describe('protected context and blocklist', () => {
       'click',
       ctx({
         origin: 'https://chromewebstore.google.com',
-        originState: 'approved',
+        originGrant: { read: 'always', write: 'always' },
         blocklistHit: true,
       }),
     );
@@ -244,7 +244,7 @@ describe('origin gate', () => {
       expectDeny(
         evaluatePolicy(
           command,
-          ctx({ origin: 'https://unapproved.site', originState: undefined }),
+          ctx({ origin: 'https://unapproved.site', originGrant: undefined }),
         ),
         'origin_not_approved',
       );
@@ -254,7 +254,7 @@ describe('origin gate', () => {
   it('denies with origin_not_approved on unknown origins', () => {
     const decision = evaluatePolicy(
       'click',
-      ctx({ origin: 'https://new.site', originState: undefined }),
+      ctx({ origin: 'https://new.site', originGrant: undefined }),
     );
     expectDeny(decision, 'origin_not_approved');
     if (!decision.allow)
@@ -265,14 +265,14 @@ describe('origin gate', () => {
     expectDeny(
       evaluatePolicy(
         'navigate',
-        ctx({ origin: 'https://new.site', originState: undefined }),
+        ctx({ origin: 'https://new.site', originGrant: undefined }),
       ),
       'origin_not_approved',
     );
     expectDeny(
       evaluatePolicy(
         'tab:new',
-        ctx({ origin: 'https://new.site', originState: undefined }),
+        ctx({ origin: 'https://new.site', originGrant: undefined }),
       ),
       'origin_not_approved',
     );
@@ -289,7 +289,7 @@ describe('origin gate', () => {
     const g = grant();
     const decision = evaluatePolicy(
       'click',
-      ctx({ originState: undefined, grants: [g] }),
+      ctx({ originGrant: undefined, grants: [g] }),
     );
     expect(decision.allow).toBe(true);
     if (decision.allow) expect(decision.consume).toEqual([g]);
@@ -310,7 +310,7 @@ describe('origin gate', () => {
       evaluatePolicy(
         'click',
         ctx({
-          originState: undefined,
+          originGrant: undefined,
           grants: [grant({ expiresAt: NOW - 1 })],
         }),
       ),
@@ -324,7 +324,7 @@ describe('origin gate', () => {
         'click',
         ctx({
           origin: 'https://other.site',
-          originState: undefined,
+          originGrant: undefined,
           grants: [grant({ origin: 'https://example.com' })],
         }),
       ),
@@ -360,7 +360,7 @@ describe('type: submit and sensitive fields', () => {
     const decision = evaluatePolicy(
       'type',
       ctx({
-        originState: undefined,
+        originGrant: undefined,
         sensitiveField: true,
         grants: [grant()],
       }),
@@ -377,7 +377,7 @@ describe('type: submit and sensitive fields', () => {
     const decision = evaluatePolicy(
       'type',
       ctx({
-        originState: undefined,
+        originGrant: undefined,
         submit: true,
         sensitiveField: true,
         grants: [originGrant, g1, g2],
@@ -536,6 +536,7 @@ describe('dismissed stance', () => {
   const IGNORED = {
     origin: 'https://unapproved.site',
     originState: 'ignored' as const,
+    originGrant: undefined,
   };
 
   const READ_GATED: CommandType[] = [

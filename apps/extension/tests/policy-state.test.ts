@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it } from 'bun:test';
 import { evaluatePolicy, type PolicyContext } from '@browser-bridge/shared';
 import { applyPolicyOp } from '../src/policy-operations';
 import {
+  clearSessionScoped,
   decideWithState,
   getPolicyState,
   invalidatePolicyCache,
+  normalizePolicyState,
   recordDenial,
   updatePolicyState,
 } from '../src/policy-state';
@@ -133,6 +135,65 @@ describe('policy-state serialization', () => {
     expect(decision.allow).toBe(false);
     const stored = await getPolicyState();
     expect(stored.grants).toHaveLength(1);
+  });
+});
+
+describe('origin grant migration and session expiry (ADR-0070)', () => {
+  beforeEach(() => {
+    store.clear();
+  });
+
+  it('migrates a legacy single-slot origin entry to read+write at the same scope', () => {
+    const state = normalizePolicyState({
+      origins: {
+        'https://always.example': 'always',
+        'https://session.example': 'session',
+      },
+    });
+    expect(state.origins).toEqual({
+      'https://always.example': { read: 'always', write: 'always' },
+      'https://session.example': { read: 'session', write: 'session' },
+    });
+  });
+
+  it('keeps an already two-level origin entry as stored', () => {
+    const state = normalizePolicyState({
+      origins: { 'https://a.example': { read: 'always', write: 'session' } },
+    });
+    expect(state.origins['https://a.example']).toEqual({
+      read: 'always',
+      write: 'session',
+    });
+  });
+
+  it('a migrated session-scoped legacy entry expires with the session', async () => {
+    store.set('policyState', {
+      origins: { 'https://legacy-session.example': 'session' },
+    });
+    expect((await getPolicyState()).origins).toEqual({
+      'https://legacy-session.example': { read: 'session', write: 'session' },
+    });
+
+    await clearSessionScoped();
+    expect((await getPolicyState()).origins).toEqual({});
+  });
+
+  it('clearSessionScoped drops session-scoped levels without touching always ones', async () => {
+    await updatePolicyState(() => ({
+      origins: {
+        'https://both-session.example': { read: 'session', write: 'session' },
+        'https://mixed.example': { read: 'session', write: 'always' },
+        'https://both-always.example': { read: 'always', write: 'always' },
+      },
+    }));
+
+    await clearSessionScoped();
+
+    const stored = await getPolicyState();
+    expect(stored.origins).toEqual({
+      'https://mixed.example': { write: 'always' },
+      'https://both-always.example': { read: 'always', write: 'always' },
+    });
   });
 });
 

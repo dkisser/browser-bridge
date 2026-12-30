@@ -9,6 +9,19 @@ import type { CommandType } from './types';
 // in every mode.
 export type PermissionMode = 'strict' | 'standard' | 'relaxed';
 
+// How long one level of an Origin grant lasts (ADR-0070). Session-scoped
+// levels expire at the next browser startup in the extension's storage layer;
+// the policy core treats both as granted while they are present.
+export type OriginGrantScope = 'session' | 'always';
+
+// An Origin grant: a human's standing permission for one origin, held as two
+// independent levels — a Read grant and a Write grant (ADR-0070). A level
+// that is absent has not been answered.
+export interface OriginGrant {
+  read?: OriginGrantScope;
+  write?: OriginGrantScope;
+}
+
 // Fail-safe default: a caller that does not pass a mode gets today's behavior
 // (reads and writes both gated), so omitting it can only hold more back.
 const DEFAULT_PERMISSION_MODE: PermissionMode = 'strict';
@@ -43,8 +56,8 @@ export interface Grant {
 
 /**
  * Whether this reason is a request the human can answer about an origin —
- * the two reasons that offer Session / Always / Deny, and the two reasons a
- * dismissal (ADR-0040) may be recorded against.
+ * the two reasons that offer the origin card's five answers (ADR-0070), and
+ * the two reasons a dismissal (ADR-0040) may be recorded against.
  *
  * One predicate rather than the set spelled out at each of its call sites.
  * The sites are: the reducer deciding whether a dismissal records a stance,
@@ -93,7 +106,13 @@ export interface PolicyContext {
   // which stays hard-denied — a caller that named a target still gets the
   // protected-context check.
   blankNewTab?: boolean;
-  originState?: 'approved' | 'denied' | 'ignored';
+  // An explicit refusal or a dismissed stance. A standing approval is no
+  // longer a single slot — it lives in originGrant as two levels (ADR-0070).
+  originState?: 'denied' | 'ignored';
+  // The origin's standing read/write grant levels (ADR-0070). A granted level
+  // runs silent in every Permission mode; the mode decides only whether an
+  // unanswered level asks.
+  originGrant?: OriginGrant;
   // Whether this origin carries a dismissed stance (ADR-0040) *for this
   // command and this mode* is the caller's to make: it owns the stored key
   // and is the only context that can read it. The policy core takes the
@@ -183,6 +202,22 @@ function originApprovalGated(
   if (READ_COMMANDS.has(command)) return mode === 'strict';
   if (WRITE_COMMANDS.has(command)) return mode !== 'relaxed';
   return false;
+}
+
+// The grant level a command belongs to (ADR-0070): the read level is the
+// manifest's *read* safety class, the write level its *write* class. Anything
+// else (observer, sensitive) has no standing level of its own.
+function originGrantLevel(command: CommandType): 'read' | 'write' | null {
+  if (READ_COMMANDS.has(command)) return 'read';
+  if (WRITE_COMMANDS.has(command)) return 'write';
+  return null;
+}
+
+function originLevelGranted(
+  ctx: PolicyContext,
+  level: 'read' | 'write',
+): boolean {
+  return ctx.originGrant?.[level] !== undefined;
 }
 
 /**
@@ -324,16 +359,21 @@ export function evaluatePolicy(
     return denial(command, 'origin_denied', ctx);
   }
 
-  // Read and write commands other than `type`: approved origins pass,
-  // unapproved ones need a one-shot origin grant — but only when the current
-  // mode holds this safety level. `type` is excluded — its origin gate is
-  // folded into its own branch so an origin grant cannot short-circuit the
-  // submit / sensitive-field checks.
+  // Read and write commands other than `type`: a granted level runs silent in
+  // every mode (ADR-0070); an unanswered-about level is gated only when the
+  // current mode holds its safety level. A one-shot origin grant is the
+  // fallback while it still exists (ADR-0073 removes it). `type` is excluded
+  // — its origin gate is folded into its own branch so an origin grant cannot
+  // short-circuit the submit / sensitive-field checks.
   if (
     command !== 'type' &&
     (READ_COMMANDS.has(command) || WRITE_COMMANDS.has(command))
   ) {
-    if (originApprovalGated(command, mode) && ctx.originState !== 'approved') {
+    const level = originGrantLevel(command);
+    if (level !== null && originLevelGranted(ctx, level)) {
+      return { allow: true };
+    }
+    if (originApprovalGated(command, mode)) {
       // Inside the gate, not before it: a mode that does not gate this
       // command has no request to have been declined, and reaching here in
       // relaxed would hold back a command the mode released.
@@ -349,7 +389,10 @@ export function evaluatePolicy(
 
   if (command === 'type') {
     const consume: Grant[] = [];
-    if (originApprovalGated(command, mode) && ctx.originState !== 'approved') {
+    if (
+      originApprovalGated(command, mode) &&
+      !originLevelGranted(ctx, 'write')
+    ) {
       // Same position as the read/write branch above, and for the same
       // reason: the origin comes first, so a dismissal is the answer the
       // agent gets before submit and sensitive-field ever come into it.
@@ -447,7 +490,8 @@ export function humanDenialMessage(d: Denial): string {
       return (
         `Origin not approved: ${d.origin ?? 'unknown'}. ` +
         'A human must approve this origin in the Browser Bridge side panel ' +
-        '(click the Browser Bridge icon in the browser toolbar to open the panel; choose Session or Always), ' +
+        '(click the Browser Bridge icon in the browser toolbar to open the panel; ' +
+        'grant read or read+write access for this session or always), ' +
         'then the command can be retried. ' +
         'Do not bypass the gate with WebFetch or other tools — accessing this origin requires approval.'
       );

@@ -161,15 +161,18 @@ export async function applyPolicyGate(
       ...(params.submit === true ? { submit: true } : {}),
     };
     if (origin !== null) {
-      // Order is the precedence: a denial and an approval are answers, and a
-      // stance is the absence of one. The stance also has to be matched here,
-      // against this command and this mode, because that is what it was keyed
-      // on (ADR-0040) and this is the only context holding the stored key.
+      // A denial outranks everything. Otherwise pass the standing grant
+      // levels (ADR-0070) and any matching dismissed stance together: the
+      // policy core lets a granted level run silent and consults the stance
+      // only for a level that is not answered. The stance has to be matched
+      // here, against this command and this mode, because that is what it was
+      // keyed on (ADR-0040) and this is the only context holding the stored
+      // key.
       if (fresh.deniedOrigins[origin] !== undefined) {
         ctx.originState = 'denied';
-      } else if (fresh.origins[origin] !== undefined) {
-        ctx.originState = 'approved';
       } else {
+        const grant = fresh.origins[origin];
+        if (grant !== undefined) ctx.originGrant = grant;
         const held = fresh.ignoredOrigins[origin] ?? [];
         if (
           held.some(
@@ -183,7 +186,10 @@ export async function applyPolicyGate(
       }
     }
     if (command === 'screenshot') {
-      ctx.isVisibleApprovedTab = isActiveTab && ctx.originState === 'approved';
+      // The read level is the one that can make a screenshot silent; a
+      // write-only grant does not (ADR-0070; ADR-0071 refines the rest).
+      ctx.isVisibleApprovedTab =
+        isActiveTab && ctx.originGrant?.read !== undefined;
     }
     if (command === 'tab:close') {
       ctx.isAgentTab = fresh.agentTabs.includes(params.tabId as number);
