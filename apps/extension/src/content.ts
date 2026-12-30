@@ -259,6 +259,30 @@ function signature(el: Element): string {
   ]);
 }
 
+// Post-action facts compare the page at response time against a baseline
+// captured while acting (ADR-0067). The URL baseline is always taken before
+// the action; type and select pass the URL captured before their own write,
+// since their semantics baseline is captured after it.
+interface ActionBaseline {
+  url: string;
+  signature: string;
+}
+
+function captureBaseline(el: Element, url = location.href): ActionBaseline {
+  return { url, signature: signature(el) };
+}
+
+function postActionFacts(
+  el: Element,
+  baseline: ActionBaseline,
+): { url_changed: boolean; target_intact: boolean } {
+  return {
+    url_changed: location.href !== baseline.url,
+    target_intact:
+      el.getRootNode() === document && signature(el) === baseline.signature,
+  };
+}
+
 function resolveSelector(selector: string, expected?: unknown): Element {
   const el = findTarget(selector);
   if (expected !== undefined) {
@@ -757,14 +781,11 @@ function executeCommand(
       // so an unchanged URL is not "the action failed", and an intact target
       // is not "the result is correct" (ADR-0067). The baseline is taken
       // immediately before acting, so an earlier URL change is not counted.
-      const urlBefore = location.href;
-      const signatureBefore = signature(el);
+      const baseline = captureBaseline(el);
       (el as HTMLElement).click();
       return {
         clicked: params.selector as string,
-        url_changed: location.href !== urlBefore,
-        target_intact:
-          el.getRootNode() === document && signature(el) === signatureBefore,
+        ...postActionFacts(el, baseline),
       };
     }
 
@@ -787,7 +808,7 @@ function executeCommand(
       // Our own write is the acknowledged change, reported by
       // value_read_back; the semantics baseline is taken after it so only
       // what page handlers change is reported as target_intact.
-      const signatureBefore = signature(input);
+      const baseline = captureBaseline(input, urlBefore);
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
       if (params.submit === true && input.form) {
@@ -799,10 +820,7 @@ function executeCommand(
       }
       return {
         typed: params.text as string,
-        url_changed: location.href !== urlBefore,
-        target_intact:
-          input.getRootNode() === document &&
-          signature(input) === signatureBefore,
+        ...postActionFacts(input, baseline),
         value_read_back: input.value === (params.text as string),
       };
     }
@@ -815,14 +833,11 @@ function executeCommand(
       // The selected option's text feeds a combobox's semantics name, so the
       // baseline is taken after our own write: the selection we just made is
       // the acknowledged change, not the target changing meaning.
-      const signatureBefore = signature(select);
+      const baseline = captureBaseline(select, urlBefore);
       select.dispatchEvent(new Event('change', { bubbles: true }));
       return {
         selected: params.value as string,
-        url_changed: location.href !== urlBefore,
-        target_intact:
-          select.getRootNode() === document &&
-          signature(select) === signatureBefore,
+        ...postActionFacts(select, baseline),
         value_read_back: select.value === (params.value as string),
       };
     }

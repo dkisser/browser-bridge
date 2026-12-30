@@ -61,13 +61,10 @@ type waitParams = core.WaitParams
 
 // --- CommandResultMap ---
 
-type clickResult = core.ClickResult
 type gettextResult = core.GettextResult
 type gethtmlResult = core.GethtmlResult
-type selectResult = core.SelectResult
 type snapshotResult = core.SnapshotResult
 type screenshotResult = core.ScreenshotResult
-type typeResult = core.TypeResult
 
 // sendCommand is sendCommand in src/mcp/command-client.ts with the WS client
 // hop replaced by an in-process router.HandleInboundCommand call. The router

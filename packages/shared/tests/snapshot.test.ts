@@ -303,7 +303,10 @@ describe('renderSnapshotTree', () => {
             node({
               role: 'row',
               children: cells.map((content) =>
-                cell(content, hasHeader && index === 0 ? 'columnheader' : 'cell'),
+                cell(
+                  content,
+                  hasHeader && index === 0 ? 'columnheader' : 'cell',
+                ),
               ),
             }),
           ),

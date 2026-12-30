@@ -111,22 +111,9 @@ func appendLearning(text string, result core.ResponsePayload) string {
 }
 
 // runMessageTool is the shared shape of tools whose success output is
-// `result.message ?? fallback`.
-func (s *MCPServer) runMessageTool(ctx context.Context, req *mcp.CallToolRequest, toolName string, spec commandSpec, timeoutMS *int, errFallback, okFallback string) (*mcp.CallToolResult, any, error) {
-	result, fail := s.dispatch(ctx, req, toolName, spec, timeoutMS, errFallback)
-	if fail != nil {
-		return fail, nil, nil
-	}
-	if result.Message != "" {
-		return toolText(appendLearning(result.Message, result)), nil, nil
-	}
-	return toolText(appendLearning(okFallback, result)), nil, nil
-}
-
-// runPostActionTool is runMessageTool for the acting commands, with the
-// post-action facts line inserted between the acknowledgement and any
-// learning note.
-func (s *MCPServer) runPostActionTool(ctx context.Context, req *mcp.CallToolRequest, toolName string, spec commandSpec, timeoutMS *int, errFallback, okFallback string, appendFacts func(string, json.RawMessage) string) (*mcp.CallToolResult, any, error) {
+// `result.message ?? fallback`. transform, when non-nil, rewrites the
+// acknowledgement before the learning note is appended.
+func (s *MCPServer) runMessageTool(ctx context.Context, req *mcp.CallToolRequest, toolName string, spec commandSpec, timeoutMS *int, errFallback, okFallback string, transform func(string, json.RawMessage) string) (*mcp.CallToolResult, any, error) {
 	result, fail := s.dispatch(ctx, req, toolName, spec, timeoutMS, errFallback)
 	if fail != nil {
 		return fail, nil, nil
@@ -135,7 +122,10 @@ func (s *MCPServer) runPostActionTool(ctx context.Context, req *mcp.CallToolRequ
 	if result.Message != "" {
 		text = result.Message
 	}
-	return toolText(appendLearning(appendFacts(text, result.Data), result)), nil, nil
+	if transform != nil {
+		text = transform(text, result.Data)
+	}
+	return toolText(appendLearning(text, result)), nil, nil
 }
 
 // channelSender is the core.TextSender half of the in-process
@@ -451,7 +441,7 @@ func (s *MCPServer) executeNavigate(ctx context.Context, req *mcp.CallToolReques
 		// signals that params carries an in-page budget.
 		budget: budget,
 	}, args.TimeoutMS, "Navigation failed",
-		fmt.Sprintf("Navigated to %s in tab %d", args.URL, args.TabID))
+		fmt.Sprintf("Navigated to %s in tab %d", args.URL, args.TabID), nil)
 }
 
 // goBack and goForward wait for the navigation to settle, so they get the same
@@ -473,7 +463,7 @@ func (s *MCPServer) executeGoBack(ctx context.Context, req *mcp.CallToolRequest,
 		tabID:  args.TabID,
 		params: waitParams{Timeout: int(budget.Milliseconds()), TabID: args.TabID},
 		budget: budget,
-	}, args.TimeoutMS, "Go back failed", "Went back")
+	}, args.TimeoutMS, "Go back failed", "Went back", nil)
 }
 
 func (s *MCPServer) executeGoForward(ctx context.Context, req *mcp.CallToolRequest, args tabIDTimeoutArgs) (*mcp.CallToolResult, any, error) {
@@ -483,7 +473,7 @@ func (s *MCPServer) executeGoForward(ctx context.Context, req *mcp.CallToolReque
 		tabID:  args.TabID,
 		params: waitParams{Timeout: int(budget.Milliseconds()), TabID: args.TabID},
 		budget: budget,
-	}, args.TimeoutMS, "Go forward failed", "Went forward")
+	}, args.TimeoutMS, "Go forward failed", "Went forward", nil)
 }
 
 func (s *MCPServer) executeRefresh(ctx context.Context, req *mcp.CallToolRequest, args tabIDTimeoutArgs) (*mcp.CallToolResult, any, error) {
@@ -491,7 +481,7 @@ func (s *MCPServer) executeRefresh(ctx context.Context, req *mcp.CallToolRequest
 		name:   "refresh",
 		tabID:  args.TabID,
 		params: tabParams{TabID: args.TabID},
-	}, args.TimeoutMS, "Refresh failed", "Refreshed")
+	}, args.TimeoutMS, "Refresh failed", "Refreshed", nil)
 }
 
 // --- Tabs ---
@@ -505,7 +495,7 @@ func (s *MCPServer) executeTabNew(ctx context.Context, req *mcp.CallToolRequest,
 			URL:    args.URL,
 			Active: args.Active,
 		},
-	}, args.TimeoutMS, "tab:new failed", "New tab opened")
+	}, args.TimeoutMS, "tab:new failed", "New tab opened", nil)
 }
 
 func (s *MCPServer) executeTabClose(ctx context.Context, req *mcp.CallToolRequest, args tabIDTimeoutArgs) (*mcp.CallToolResult, any, error) {
@@ -513,7 +503,7 @@ func (s *MCPServer) executeTabClose(ctx context.Context, req *mcp.CallToolReques
 		name:   "tab:close",
 		tabID:  args.TabID,
 		params: tabParams{TabID: args.TabID},
-	}, args.TimeoutMS, "tab:close failed", fmt.Sprintf("Tab %d closed", args.TabID))
+	}, args.TimeoutMS, "tab:close failed", fmt.Sprintf("Tab %d closed", args.TabID), nil)
 }
 
 func (s *MCPServer) executeTabSwitch(ctx context.Context, req *mcp.CallToolRequest, args tabIDTimeoutArgs) (*mcp.CallToolResult, any, error) {
@@ -521,17 +511,17 @@ func (s *MCPServer) executeTabSwitch(ctx context.Context, req *mcp.CallToolReque
 		name:   "tab:switch",
 		tabID:  args.TabID,
 		params: tabParams{TabID: args.TabID},
-	}, args.TimeoutMS, "tab:switch failed", fmt.Sprintf("Switched to tab %d", args.TabID))
+	}, args.TimeoutMS, "tab:switch failed", fmt.Sprintf("Switched to tab %d", args.TabID), nil)
 }
 
 // --- Interaction ---
 
 func (s *MCPServer) executeClick(ctx context.Context, req *mcp.CallToolRequest, args selectorTabArgs) (*mcp.CallToolResult, any, error) {
-	return s.runPostActionTool(ctx, req, "click", commandSpec{
+	return s.runMessageTool(ctx, req, "click", commandSpec{
 		name:   "click",
 		tabID:  args.TabID,
 		params: selectorTabParams{DOMGuard: args.guard(), Selector: args.Selector, TabID: args.TabID},
-	}, args.TimeoutMS, "Click failed", fmt.Sprintf("Clicked %s", args.Selector), appendClickFacts)
+	}, args.TimeoutMS, "Click failed", fmt.Sprintf("Clicked %s", args.Selector), appendPostActionFacts)
 }
 
 // postActionFactsLine shows the post-action facts the extension read in the
@@ -555,32 +545,23 @@ func postActionFactsLine(text string, facts core.PostActionFacts, valueReadBack 
 	return text + "\n" + strings.Join(rendered, ", ")
 }
 
-func appendClickFacts(text string, data json.RawMessage) string {
-	var click clickResult
-	if len(data) == 0 || json.Unmarshal(data, &click) != nil {
+// appendPostActionFacts decodes the fact fields shared by click, type and
+// select — unknown result fields (`clicked`, `typed`, `selected`) are ignored
+// — and appends them after the acknowledgement. An older extension response
+// without the fields yields a nil pointer, so the line is omitted.
+func appendPostActionFacts(text string, data json.RawMessage) string {
+	var facts struct {
+		core.PostActionFacts
+		core.ValueReadbackFact
+	}
+	if len(data) == 0 || json.Unmarshal(data, &facts) != nil {
 		return text
 	}
-	return postActionFactsLine(text, click.PostActionFacts, nil)
-}
-
-func appendTypeFacts(text string, data json.RawMessage) string {
-	var typed typeResult
-	if len(data) == 0 || json.Unmarshal(data, &typed) != nil {
-		return text
-	}
-	return postActionFactsLine(text, typed.PostActionFacts, typed.ValueReadBack)
-}
-
-func appendSelectFacts(text string, data json.RawMessage) string {
-	var selected selectResult
-	if len(data) == 0 || json.Unmarshal(data, &selected) != nil {
-		return text
-	}
-	return postActionFactsLine(text, selected.PostActionFacts, selected.ValueReadBack)
+	return postActionFactsLine(text, facts.PostActionFacts, facts.ValueReadBack)
 }
 
 func (s *MCPServer) executeType(ctx context.Context, req *mcp.CallToolRequest, args typeArgs) (*mcp.CallToolResult, any, error) {
-	return s.runPostActionTool(ctx, req, "type", commandSpec{
+	return s.runMessageTool(ctx, req, "type", commandSpec{
 		name:  "type",
 		tabID: args.TabID,
 		params: typeParams{
@@ -590,11 +571,11 @@ func (s *MCPServer) executeType(ctx context.Context, req *mcp.CallToolRequest, a
 			Submit:   args.Submit,
 			TabID:    args.TabID,
 		},
-	}, args.TimeoutMS, "Type failed", fmt.Sprintf("Typed into %s", args.Selector), appendTypeFacts)
+	}, args.TimeoutMS, "Type failed", fmt.Sprintf("Typed into %s", args.Selector), appendPostActionFacts)
 }
 
 func (s *MCPServer) executeSelect(ctx context.Context, req *mcp.CallToolRequest, args selectArgs) (*mcp.CallToolResult, any, error) {
-	return s.runPostActionTool(ctx, req, "select", commandSpec{
+	return s.runMessageTool(ctx, req, "select", commandSpec{
 		name:  "select",
 		tabID: args.TabID,
 		params: selectParams{
@@ -603,7 +584,7 @@ func (s *MCPServer) executeSelect(ctx context.Context, req *mcp.CallToolRequest,
 			Value:    args.Value,
 			TabID:    args.TabID,
 		},
-	}, args.TimeoutMS, "Select failed", fmt.Sprintf("Selected %s in %s", args.Value, args.Selector), appendSelectFacts)
+	}, args.TimeoutMS, "Select failed", fmt.Sprintf("Selected %s in %s", args.Value, args.Selector), appendPostActionFacts)
 }
 
 func (s *MCPServer) executeScroll(ctx context.Context, req *mcp.CallToolRequest, args scrollArgs) (*mcp.CallToolResult, any, error) {
@@ -617,7 +598,7 @@ func (s *MCPServer) executeScroll(ctx context.Context, req *mcp.CallToolRequest,
 			Y:        args.Y,
 			TabID:    args.TabID,
 		},
-	}, args.TimeoutMS, "Scroll failed", fmt.Sprintf("Scrolled to (%d, %d)", args.X, args.Y))
+	}, args.TimeoutMS, "Scroll failed", fmt.Sprintf("Scrolled to (%d, %d)", args.X, args.Y), nil)
 }
 
 func (s *MCPServer) executeHover(ctx context.Context, req *mcp.CallToolRequest, args selectorTabArgs) (*mcp.CallToolResult, any, error) {
@@ -625,7 +606,7 @@ func (s *MCPServer) executeHover(ctx context.Context, req *mcp.CallToolRequest, 
 		name:   "hover",
 		tabID:  args.TabID,
 		params: selectorTabParams{DOMGuard: args.guard(), Selector: args.Selector, TabID: args.TabID},
-	}, args.TimeoutMS, "Hover failed", fmt.Sprintf("Hovered %s", args.Selector))
+	}, args.TimeoutMS, "Hover failed", fmt.Sprintf("Hovered %s", args.Selector), nil)
 }
 
 // --- Waits ---
@@ -653,7 +634,7 @@ func (s *MCPServer) executeWaitElement(ctx context.Context, req *mcp.CallToolReq
 			TabID:    args.TabID,
 		},
 		budget: budget,
-	}, args.TimeoutMS, "Wait element failed", fmt.Sprintf("Element %s found", args.Selector))
+	}, args.TimeoutMS, "Wait element failed", fmt.Sprintf("Element %s found", args.Selector), nil)
 }
 
 func (s *MCPServer) executeWaitNavigation(ctx context.Context, req *mcp.CallToolRequest, args tabIDTimeoutArgs) (*mcp.CallToolResult, any, error) {
@@ -663,5 +644,5 @@ func (s *MCPServer) executeWaitNavigation(ctx context.Context, req *mcp.CallTool
 		tabID:  args.TabID,
 		params: waitParams{Timeout: int(budget.Milliseconds()), TabID: args.TabID},
 		budget: budget,
-	}, args.TimeoutMS, "Wait navigation failed", "Navigation complete")
+	}, args.TimeoutMS, "Wait navigation failed", "Navigation complete", nil)
 }
