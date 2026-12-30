@@ -10,8 +10,9 @@ import {
 export const REMINDER_PERMISSION = { permissions: ['notifications'] };
 export const REMINDER_ID = 'pending-approvals';
 
-// ADR-0046. A dismissed origin can come back as a card (ADR-0040), but
-// asking about it again on the desktop would defeat the dismissal.
+// ADR-0046. A legacy ADR-0040 dismissed-origin card (origin_ignored) may
+// still be in a stored queue, but asking about it on the desktop would defeat
+// the dismissal. Under ADR-0072 a retry under a stance raises no card at all.
 function requests(denials: Denial[]): Set<string> {
   return new Set(
     denials

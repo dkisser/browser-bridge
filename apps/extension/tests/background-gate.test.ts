@@ -2428,7 +2428,7 @@ describe('origin grant levels at the gate (ADR-0070)', () => {
       permissionMode: 'strict',
       origins: { [ORIGIN]: { read: 'always' } },
       ignoredOrigins: {
-        [ORIGIN]: [{ command: 'gettext', mode: 'strict' }],
+        [ORIGIN]: [{ command: 'gettext', capability: 'origin' }],
       },
     });
     expect(await outcome('gettext', { selector: '#a' })).toBe('allowed');
@@ -2675,30 +2675,79 @@ describe('screenshot photographs an Agent tab (ADR-0071)', () => {
   });
 });
 
-describe('the gate reads a dismissed stance (ADR-0040)', () => {
+describe('the gate reads a dismissed stance (ADR-0072)', () => {
   const ORIGIN = 'https://unapproved.site';
   const TAB = 1;
+  const extensionPageSender = {
+    id: 'test',
+    url: 'chrome-extension://test/sidepanel.html',
+  };
 
-  function stance(overrides: { command?: string; mode?: string } = {}): void {
+  function sendPolicyOp(op: unknown): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('policy_op was never answered')),
+        1000,
+      );
+      const kept = serviceWorkerListener(
+        { type: 'policy_op', op },
+        extensionPageSender,
+        (response?: unknown) => {
+          clearTimeout(timer);
+          resolve(response);
+        },
+      );
+      expect(kept).toBe(true);
+    });
+  }
+
+  // The stance a closed origin card leaves: keyed on origin, command and
+  // capability, deliberately with no Permission mode (ADR-0072).
+  function stance(
+    overrides: {
+      command?: string;
+      capability?: string;
+      mode?: string;
+      extra?: Record<string, unknown>;
+    } = {},
+  ): void {
     store.set('policyState', {
       permissionMode: overrides.mode ?? 'standard',
       ignoredOrigins: {
         [ORIGIN]: [
           {
             command: overrides.command ?? 'click',
-            mode: overrides.mode ?? 'standard',
+            capability: overrides.capability ?? 'origin',
           },
         ],
       },
+      ...overrides.extra,
     });
   }
 
-  async function denialReason(): Promise<string> {
+  async function attempt(
+    command: CommandType = 'click',
+    params: Record<string, unknown> = {},
+  ): Promise<{
+    ok: boolean;
+    reason?: string;
+    capability?: string;
+    message?: string;
+  }> {
     try {
-      await handleCommand(makeCommand('click', TAB));
-      throw new Error('expected the command to be denied');
+      await handleCommand(makeCommand(command, TAB, params));
+      return { ok: true };
     } catch (err) {
-      return (err as { denial?: { reason: string } }).denial?.reason ?? 'none';
+      const e = err as {
+        denial?: { reason: string; capability?: string };
+        message: string;
+      };
+      return {
+        ok: false,
+        reason: e.denial?.reason ?? 'none',
+        capability: e.denial?.capability,
+        message: e.message,
+      };
     }
   }
 
@@ -2708,47 +2757,140 @@ describe('the gate reads a dismissed stance (ADR-0040)', () => {
     tabUrls.set(TAB, `${ORIGIN}/page`);
   });
 
-  it('answers as ignored when the command and the mode both match', async () => {
-    stance();
-    expect(await denialReason()).toBe('origin_ignored');
+  it('answers a retry under a stance as dismissed, in any gated mode', async () => {
+    for (const mode of ['strict', 'standard'] as const) {
+      stance({ mode });
+      const outcome = await attempt('click');
+      expect({
+        mode,
+        ok: outcome.ok,
+        reason: outcome.reason,
+        capability: outcome.capability,
+      }).toEqual({
+        mode,
+        ok: false,
+        reason: 'request_dismissed',
+        capability: 'origin',
+      });
+      // The agent is told the human did not approve and not to repeat it.
+      expect(outcome.message).toMatch(/did not approve/i);
+      expect(outcome.message).toMatch(/do not repeat/i);
+    }
   });
 
-  it('asks again in a stricter mode than the one the stance was given in', async () => {
-    // The key carries the mode (ADR-0040): a dismissal at standard is not a
-    // statement about strict, so the human gets asked there.
+  it('keeps the stance across a Permission mode change', async () => {
+    // ADR-0072 drops the mode from the key: a dismissal made in standard
+    // still holds after switching to strict, instead of asking again.
     stance({ mode: 'standard' });
-    store.set('policyState', {
-      permissionMode: 'strict',
-      ignoredOrigins: { [ORIGIN]: [{ command: 'click', mode: 'standard' }] },
-    });
-    expect(await denialReason()).toBe('origin_not_approved');
+    await sendPolicyOp({ op: 'set_permission_mode', mode: 'strict' });
+    expect((await attempt('click')).reason).toBe('request_dismissed');
   });
 
   it('asks again for a command the stance does not cover', async () => {
     stance({ command: 'tab:new' });
-    expect(await denialReason()).toBe('origin_not_approved');
+    expect((await attempt('click')).reason).toBe('origin_not_approved');
   });
 
-  it('still raises the card, so the human can change their mind', async () => {
+  it('raises no card and adds nothing to the badge', async () => {
     stance();
-    await denialReason();
+    await attempt('click');
 
     const stored = store.get('policyState') as {
-      recentDenials: { reason: string; origin?: string }[];
+      recentDenials?: { reason: string }[];
     };
-    expect(stored.recentDenials).toHaveLength(1);
-    expect(stored.recentDenials[0].reason).toBe('origin_ignored');
-    expect(stored.recentDenials[0].origin).toBe(ORIGIN);
+    expect(stored.recentDenials ?? []).toEqual([]);
+    expect(lastBadgeText).toEqual({ text: '' });
   });
 
   it('lets a denial outrank the stance', async () => {
-    stance();
-    store.set('policyState', {
-      permissionMode: 'standard',
-      deniedOrigins: { [ORIGIN]: 'always' },
-      ignoredOrigins: { [ORIGIN]: [{ command: 'click', mode: 'standard' }] },
+    stance({
+      extra: {
+        deniedOrigins: { [ORIGIN]: 'always' },
+      },
     });
-    expect(await denialReason()).toBe('origin_denied');
+    expect((await attempt('click')).reason).toBe('origin_denied');
+  });
+
+  it('closing an origin card writes a stance; revoking it brings the card back', async () => {
+    store.set('policyState', { permissionMode: 'strict' });
+    expect((await attempt('click')).reason).toBe('origin_not_approved');
+    expect(lastBadgeText).toEqual({ text: '1' });
+
+    await sendPolicyOp({
+      op: 'denial_action',
+      action: 'dismiss',
+      targetKey: `origin_not_approved|${ORIGIN}|click`,
+    });
+    const dismissed = store.get('policyState') as PolicyState;
+    expect(dismissed.recentDenials).toEqual([]);
+    expect(dismissed.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'click', capability: 'origin' },
+    ]);
+
+    // The retry under the stance raises no card and no badge count.
+    expect((await attempt('click')).reason).toBe('request_dismissed');
+    expect((store.get('policyState') as PolicyState).recentDenials).toEqual([]);
+    expect(lastBadgeText).toEqual({ text: '' });
+
+    // Revoking the stance makes the same request ask again.
+    await sendPolicyOp({
+      op: 'revoke_stance',
+      origin: ORIGIN,
+      command: 'click',
+      capability: 'origin',
+    });
+    expect((store.get('policyState') as PolicyState).ignoredOrigins).toEqual(
+      {},
+    );
+    expect((await attempt('click')).reason).toBe('origin_not_approved');
+    const stored = store.get('policyState') as PolicyState;
+    expect(stored.recentDenials).toHaveLength(1);
+    expect(stored.recentDenials[0].reason).toBe('origin_not_approved');
+    expect(lastBadgeText).toEqual({ text: '1' });
+  });
+
+  it('closing a one-shot submit card writes a stance keyed by its capability', async () => {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      origins: { [ORIGIN]: { write: 'always' } },
+    });
+    expect(
+      (await attempt('type', { selector: '#form', text: 'x', submit: true }))
+        .reason,
+    ).toBe('approval_required');
+
+    await sendPolicyOp({
+      op: 'denial_action',
+      action: 'dismiss',
+      targetKey: `approval_required|${ORIGIN}|type`,
+    });
+    expect(
+      (store.get('policyState') as PolicyState).ignoredOrigins[ORIGIN],
+    ).toEqual([{ command: 'type', capability: 'submit' }]);
+
+    const retry = await attempt('type', {
+      selector: '#form',
+      text: 'x',
+      submit: true,
+    });
+    expect(retry.reason).toBe('request_dismissed');
+    expect(retry.capability).toBe('submit');
+  });
+
+  it('a screenshot stance denies without capturing or raising a card', async () => {
+    stance({
+      mode: 'strict',
+      command: 'screenshot',
+      capability: 'screenshot',
+      extra: { agentTabs: [] },
+    });
+    const outcome = await attempt('screenshot');
+    expect(outcome.reason).toBe('request_dismissed');
+    expect(outcome.capability).toBe('screenshot');
+    expect(capturedWindows).toHaveLength(0);
+    expect(
+      (store.get('policyState') as PolicyState).recentDenials ?? [],
+    ).toEqual([]);
   });
 });
 
@@ -2940,8 +3082,10 @@ describe('policy:status read-only query (ADR-0074)', () => {
       createElement(OriginsPanel, {
         origins: state.origins,
         deniedOrigins: state.deniedOrigins,
+        ignoredOrigins: state.ignoredOrigins,
         onRevokeGrant: () => {},
         onRemoveDenied: () => {},
+        onRevokeStance: () => {},
       }),
     );
     const modeControl = renderToStaticMarkup(

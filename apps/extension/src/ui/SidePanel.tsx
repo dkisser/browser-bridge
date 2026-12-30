@@ -24,10 +24,13 @@ import { BlocklistPanel } from './panels/BlocklistPanel';
 import { DownloadsPanel } from './panels/DownloadsPanel';
 import { OriginsPanel } from './panels/OriginsPanel';
 import {
+  type CommandType,
   type DenialAction,
+  type GrantCapability,
   type OriginLevel,
   removeOriginEntry,
   revokeGrantEntry,
+  revokeStanceEntry,
   handleDenialAction as runDenialAction,
 } from './policy-actions';
 import { requestPolicyOp } from './policy-ops';
@@ -261,6 +264,19 @@ export function SidePanel() {
     [setMessage],
   );
 
+  const handleRevokeStance = useCallback(
+    (
+      origin: string,
+      command: CommandType,
+      capability: GrantCapability,
+    ): void => {
+      void revokeStanceEntry(origin, command, capability).catch(
+        (error: unknown) => setMessage(toErrorMessage(error)),
+      );
+    },
+    [setMessage],
+  );
+
   const policy: PolicyState | null = state;
 
   const dismissMessage = useCallback((): void => {
@@ -353,8 +369,10 @@ export function SidePanel() {
               <OriginsPanel
                 origins={policy?.origins ?? {}}
                 deniedOrigins={policy?.deniedOrigins ?? {}}
+                ignoredOrigins={policy?.ignoredOrigins ?? {}}
                 onRevokeGrant={handleRevokeGrant}
                 onRemoveDenied={handleRemoveDenied}
+                onRevokeStance={handleRevokeStance}
               />
             </section>
             <section

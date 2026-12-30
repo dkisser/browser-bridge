@@ -25,6 +25,7 @@ describe('which approvals earn desktop reminders', () => {
       once,
       { ...site, reason: 'action_out_of_scope' },
       ignored,
+      { ...site, reason: 'request_dismissed' },
       { ...site, reason: 'human_assist_active' },
       { ...site, reason: 'origin_blocked' },
       { ...site, reason: 'origin_denied' },

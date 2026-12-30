@@ -2,26 +2,40 @@
 // SPDX-License-Identifier: MIT
 import type { PolicyState } from '../../policy-state';
 import { EmptyState } from '../components/EmptyState';
-import type { OriginLevel } from '../policy-actions';
+import type {
+  CommandType,
+  GrantCapability,
+  OriginLevel,
+} from '../policy-actions';
 import styles from './panels.module.css';
 
 interface OriginsPanelProps {
   origins: PolicyState['origins'];
   deniedOrigins: PolicyState['deniedOrigins'];
+  ignoredOrigins: PolicyState['ignoredOrigins'];
   onRevokeGrant: (origin: string, level: OriginLevel) => void;
   onRemoveDenied: (origin: string) => void;
+  onRevokeStance: (
+    origin: string,
+    command: CommandType,
+    capability: GrantCapability,
+  ) => void;
 }
 
 const LEVELS: OriginLevel[] = ['read', 'write'];
 
 // One row per granted level (ADR-0070): a Read grant and a Write grant are
 // revoked independently, so revoking one never touches the other. Denied
-// origins stay one row — a refusal is not level-scoped.
+// origins stay one row — a refusal is not level-scoped. Dismissed stances
+// (ADR-0072) get one row each, keyed on (origin, command, capability), and
+// revoking one makes that request ask again.
 export function OriginsPanel({
   origins,
   deniedOrigins,
+  ignoredOrigins,
   onRevokeGrant,
   onRemoveDenied,
+  onRevokeStance,
 }: OriginsPanelProps) {
   const grantRows = Object.entries(origins).flatMap(([origin, grant]) =>
     LEVELS.filter((level) => grant[level] !== undefined).map((level) => ({
@@ -34,10 +48,15 @@ export function OriginsPanel({
     origin,
     scope,
   }));
+  const stanceRows = Object.entries(ignoredOrigins).flatMap(
+    ([origin, stances]) => stances.map((stance) => ({ origin, ...stance })),
+  );
 
   return (
     <div>
-      {grantRows.length === 0 && deniedRows.length === 0 ? (
+      {grantRows.length === 0 &&
+      deniedRows.length === 0 &&
+      stanceRows.length === 0 ? (
         <EmptyState text="No origins approved or denied yet." />
       ) : (
         <>
@@ -77,6 +96,29 @@ export function OriginsPanel({
                 onClick={() => onRemoveDenied(entry.origin)}
               >
                 Remove
+              </button>
+            </div>
+          ))}
+          {stanceRows.map((entry) => (
+            <div
+              key={`stance:${entry.origin}:${entry.command}:${entry.capability}`}
+              className={styles.row}
+            >
+              <div
+                className={styles.rowLabel}
+                title={`${entry.origin} — ${entry.command} (${entry.capability})`}
+              >
+                {entry.origin} — {entry.command} ({entry.capability})
+              </div>
+              <button
+                type="button"
+                className={styles.rowButton}
+                aria-label={`Revoke dismissal for ${entry.origin} ${entry.command} (${entry.capability})`}
+                onClick={() =>
+                  onRevokeStance(entry.origin, entry.command, entry.capability)
+                }
+              >
+                Revoke
               </button>
             </div>
           ))}

@@ -104,12 +104,10 @@ function DenialCard({
 // and then quietly record nothing — the rejected pure-UI outcome, wearing a
 // better icon.
 //
-// origin_ignored is included, which it was not at first. The card the human
-// closed comes back on the agent's retry, and with no close on it they cannot
-// remove the card they just closed — the badge stays at one for as long as the
-// agent keeps asking. Pressing the close is a no-op on the stance, which is
-// already recorded and unchanged by withStance replacing an identical entry
-// with itself; it takes the card away, which is what pressing it asked for.
+// origin_ignored is included so a legacy ADR-0040 card stored before
+// ADR-0072 stays closable; under ADR-0072 a retry under a stance raises no
+// card at all, so the close is only ever offered on a card the human can
+// answer (five answers) or a legacy one they already closed.
 function closable(denial: Denial): boolean {
   return isOriginRequestReason(denial.reason) && denial.origin !== undefined;
 }

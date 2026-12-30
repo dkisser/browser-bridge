@@ -11,7 +11,9 @@ import {
   type DenialAction,
   handleDenialAction,
   revokeGrantEntry,
+  revokeStanceEntry,
 } from '../src/ui/policy-actions';
+import { requestPolicyOp } from '../src/ui/policy-ops';
 
 // In-memory chrome.storage.local stand-in. Mirrors the fixture used by
 // tests/policy-state.test.ts so the two suites stay self-contained.
@@ -315,14 +317,14 @@ describe('handleDenialAction — origin map hygiene', () => {
   });
 });
 
-describe('dismissed stance (ADR-0040)', () => {
+describe('dismissed stance (ADR-0072)', () => {
   const ORIGIN = 'https://a.example';
 
   beforeEach(() => {
     store.clear();
   });
 
-  it('records the stance keyed on origin, command and the mode it was given in', async () => {
+  it('records the stance keyed on origin, command and capability, with no mode', async () => {
     await updatePolicyState(() => ({ permissionMode: 'standard' }));
     await recordDenial(clickDenial(ORIGIN, 'click'));
 
@@ -333,29 +335,15 @@ describe('dismissed stance (ADR-0040)', () => {
 
     const after = await getPolicyState();
     expect(after.ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'click', mode: 'standard' },
+      { command: 'click', capability: 'origin' },
     ]);
+    expect(after.ignoredOrigins[ORIGIN][0]).not.toHaveProperty('mode');
     expect(after.recentDenials).toEqual([]);
   });
 
-  it('keeps the stance scoped to the command that was closed', async () => {
-    await updatePolicyState(() => ({ permissionMode: 'standard' }));
-    await recordDenial(clickDenial(ORIGIN, 'tab:new'));
-
-    await handleDenialAction(
-      'dismiss',
-      'origin_not_approved|https://a.example|tab:new',
-    );
-
-    const after = await getPolicyState();
-    expect(after.ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'tab:new', mode: 'standard' },
-    ]);
-  });
-
-  it('records nothing for a denial that is not about an origin', async () => {
-    // Allow-once cards carry a dismiss button too, and a human closing one
-    // of those has not declined to answer anything about an origin.
+  it('records a stance when a one-shot action card is closed', async () => {
+    // ADR-0072 unifies origin and action cards: closing the submit card on
+    // `type` leaves a stance about that capability, not about the origin.
     await recordDenial({
       reason: 'approval_required',
       command: 'type',
@@ -370,11 +358,68 @@ describe('dismissed stance (ADR-0040)', () => {
 
     const after = await getPolicyState();
     expect(after.recentDenials).toEqual([]);
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'type', capability: 'submit' },
+    ]);
+  });
+
+  it('records a stance when a screenshot or tab-close card is closed', async () => {
+    for (const [reason, command, capability] of [
+      ['action_out_of_scope', 'screenshot', 'screenshot'],
+      ['action_out_of_scope', 'tab:close', 'tab-close'],
+    ] as const) {
+      store.clear();
+      await recordDenial({
+        reason,
+        command,
+        origin: ORIGIN,
+        capability,
+      });
+      await handleDenialAction(
+        'dismiss',
+        `${reason}|https://a.example|${command}`,
+      );
+
+      const after = await getPolicyState();
+      expect(after.ignoredOrigins[ORIGIN]).toEqual([{ command, capability }]);
+    }
+  });
+
+  it('records nothing when closing a card that is not a request', async () => {
+    // origin_denied carries only a Dismiss button to take the record away;
+    // the human already refused the origin, and a stance is not a refusal.
+    await recordDenial({
+      reason: 'origin_denied',
+      command: 'click',
+      origin: ORIGIN,
+    });
+
+    await handleDenialAction(
+      'dismiss',
+      'origin_denied|https://a.example|click',
+    );
+
+    const after = await getPolicyState();
+    expect(after.recentDenials).toEqual([]);
     expect(after.ignoredOrigins[ORIGIN]).toBeUndefined();
   });
 
-  it('drops the stance when the human grants the origin', async () => {
+  it('keeps the stance scoped to the command that was closed', async () => {
     await updatePolicyState(() => ({ permissionMode: 'standard' }));
+    await recordDenial(clickDenial(ORIGIN, 'tab:new'));
+
+    await handleDenialAction(
+      'dismiss',
+      'origin_not_approved|https://a.example|tab:new',
+    );
+
+    const after = await getPolicyState();
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'tab:new', capability: 'origin' },
+    ]);
+  });
+
+  it('drops the stance when the human grants the origin', async () => {
     await recordDenial(clickDenial(ORIGIN));
     await handleDenialAction(
       'dismiss',
@@ -398,7 +443,6 @@ describe('dismissed stance (ADR-0040)', () => {
   });
 
   it('drops the stance when the human denies the origin outright', async () => {
-    await updatePolicyState(() => ({ permissionMode: 'standard' }));
     await recordDenial(clickDenial(ORIGIN));
     await handleDenialAction(
       'dismiss',
@@ -417,9 +461,8 @@ describe('dismissed stance (ADR-0040)', () => {
   });
 
   it('is idempotent across repeated dismissals of the same request', async () => {
-    // The agent retries and raises the card again; closing it a second time
-    // must not stack a second stance or widen one.
-    await updatePolicyState(() => ({ permissionMode: 'standard' }));
+    // Closing the same request twice must not stack a second stance or widen
+    // one.
     for (let i = 0; i < 2; i++) {
       await recordDenial(clickDenial(ORIGIN));
       await handleDenialAction(
@@ -431,12 +474,11 @@ describe('dismissed stance (ADR-0040)', () => {
     const after = await getPolicyState();
     expect(Object.keys(after.ignoredOrigins)).toEqual([ORIGIN]);
     expect(after.ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'click', mode: 'standard' },
+      { command: 'click', capability: 'origin' },
     ]);
   });
 
   it('does not touch other origins stances', async () => {
-    await updatePolicyState(() => ({ permissionMode: 'standard' }));
     await recordDenial(clickDenial('https://b.example'));
     await handleDenialAction(
       'dismiss',
@@ -471,10 +513,8 @@ describe('dismissed stance (ADR-0040)', () => {
       'origin_not_approved|https://a.example|click',
     );
 
-    // And the mode it records is the one this profile resolves to, which for
-    // a pre-mode profile is the upgrade default rather than strict.
     expect((await getPolicyState()).ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'click', mode: 'standard' },
+      { command: 'click', capability: 'origin' },
     ]);
   });
 });
@@ -490,16 +530,15 @@ describe('dismissed stance — regressions for the ways it first shipped wrong',
     // One slot per origin made the second close overwrite the first, which is
     // exactly the widening ADR-0040 rejects: closing `click` must never decide
     // anything about `type` on the same origin.
-    await updatePolicyState(() => ({ permissionMode: 'standard' }));
     await recordDenial(clickDenial(ORIGIN, 'click'));
     await handleDenialAction(
       'dismiss',
       'origin_not_approved|https://a.example|click',
     );
 
-    // The agent retries with a different command at a stricter mode, is asked
-    // again, and the human closes that one too.
-    await recordDenial({ ...clickDenial(ORIGIN, 'type'), mode: 'strict' });
+    // The agent retries with a different command, is asked again, and the
+    // human closes that one too.
+    await recordDenial(clickDenial(ORIGIN, 'type'));
     await handleDenialAction(
       'dismiss',
       'origin_not_approved|https://a.example|type',
@@ -507,34 +546,68 @@ describe('dismissed stance — regressions for the ways it first shipped wrong',
 
     const after = await getPolicyState();
     expect(after.ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'click', mode: 'standard' },
-      { command: 'type', mode: 'strict' },
+      { command: 'click', capability: 'origin' },
+      { command: 'type', capability: 'origin' },
     ]);
   });
 
-  it('records the mode the request was raised under, not the mode at click time', async () => {
-    // The card was raised in standard; the human switches to relaxed before
-    // pressing the close. Keying on the mode at click time would produce a
-    // stance that can never match — relaxed gates no writes — so the human's
-    // action would be a silent no-op.
-    await recordDenial({ ...clickDenial(ORIGIN), mode: 'standard' });
-    await updatePolicyState(() => ({ permissionMode: 'relaxed' }));
+  it('keeps the same command apart by capability', async () => {
+    // Closing the submit card on `type` is not a statement about a password
+    // field on the same command (ADR-0072).
+    await recordDenial({
+      reason: 'approval_required',
+      command: 'type',
+      origin: ORIGIN,
+      capability: 'submit',
+    });
+    await handleDenialAction(
+      'dismiss',
+      'approval_required|https://a.example|type',
+    );
 
+    await recordDenial({
+      reason: 'approval_required',
+      command: 'type',
+      origin: ORIGIN,
+      capability: 'sensitive-field',
+    });
+    await handleDenialAction(
+      'dismiss',
+      'approval_required|https://a.example|type',
+    );
+
+    const after = await getPolicyState();
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'type', capability: 'submit' },
+      { command: 'type', capability: 'sensitive-field' },
+    ]);
+  });
+
+  it('switching permission mode leaves the stance unchanged', async () => {
+    // ADR-0072 drops the mode from the key: a human who switched mode would
+    // otherwise be asked again about something they already closed.
+    await updatePolicyState(() => ({ permissionMode: 'standard' }));
+    await recordDenial(clickDenial(ORIGIN));
     await handleDenialAction(
       'dismiss',
       'origin_not_approved|https://a.example|click',
     );
+    const before = (await getPolicyState()).ignoredOrigins[ORIGIN];
 
-    expect((await getPolicyState()).ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'click', mode: 'standard' },
+    await requestPolicyOp({ op: 'set_permission_mode', mode: 'strict' });
+
+    const after = await getPolicyState();
+    expect(after.permissionMode).toBe('strict');
+    expect(after.ignoredOrigins[ORIGIN]).toEqual(before);
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'click', capability: 'origin' },
     ]);
   });
 
-  it('keeps one card when a dismissed request is retried', async () => {
-    // The retry comes back as origin_ignored and the earlier card as
-    // origin_not_approved. denialKey includes the reason, so keying on it
-    // alone would leave the human two cards for one request, one calling the
-    // origin unapproved and the other calling it closed.
+  it('a retry under a stance raises no card and leaves the queue empty', async () => {
+    // Under ADR-0072 the gate answers a retry under a stance with
+    // request_dismissed and records nothing, so the earlier card cannot be
+    // replaced by a new one.
     await recordDenial({ ...clickDenial(ORIGIN), mode: 'standard' });
     await handleDenialAction(
       'dismiss',
@@ -542,15 +615,59 @@ describe('dismissed stance — regressions for the ways it first shipped wrong',
     );
 
     await recordDenial({
-      reason: 'origin_ignored',
+      reason: 'request_dismissed',
       command: 'click',
       origin: ORIGIN,
-      mode: 'standard',
+      capability: 'origin',
     });
 
     const after = await getPolicyState();
-    expect(after.recentDenials).toHaveLength(1);
-    expect(after.recentDenials[0].reason).toBe('origin_ignored');
+    expect(after.recentDenials).toEqual([]);
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'click', capability: 'origin' },
+    ]);
+  });
+});
+
+describe('revoking a dismissed stance (ADR-0072)', () => {
+  const ORIGIN = 'https://a.example';
+
+  beforeEach(() => {
+    store.clear();
+    store.set('policyState', {
+      ignoredOrigins: {
+        [ORIGIN]: [
+          { command: 'click', capability: 'origin' },
+          { command: 'type', capability: 'submit' },
+        ],
+        'https://b.example': [
+          { command: 'screenshot', capability: 'screenshot' },
+        ],
+      },
+    });
+  });
+
+  it('removes only the matching stance and leaves its siblings alone', async () => {
+    await revokeStanceEntry(ORIGIN, 'click', 'origin');
+
+    const after = await getPolicyState();
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'type', capability: 'submit' },
+    ]);
+    expect(after.ignoredOrigins['https://b.example']).toHaveLength(1);
+  });
+
+  it('drops the origin key once its last stance is revoked', async () => {
+    await revokeStanceEntry('https://b.example', 'screenshot', 'screenshot');
+
+    const after = await getPolicyState();
+    expect(after.ignoredOrigins['https://b.example']).toBeUndefined();
+  });
+
+  it('is a no-op for a stance that is not there', async () => {
+    const before = (await getPolicyState()).ignoredOrigins;
+    await revokeStanceEntry(ORIGIN, 'click', 'submit');
+    expect((await getPolicyState()).ignoredOrigins).toEqual(before);
   });
 });
 
@@ -588,7 +705,7 @@ describe('allow-once is not an answer about the origin (ADR-0040)', () => {
 
     const after = await getPolicyState();
     expect(after.ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'click', mode: 'standard' },
+      { command: 'click', capability: 'origin' },
     ]);
     // The one-shot grant was still written — that is what was asked for.
     expect(after.grants).toHaveLength(1);
@@ -648,12 +765,13 @@ describe('origin grant levels (ADR-0070)', () => {
   });
 
   it('a read-only grant still clears a conflicting denial and stance', async () => {
-    await updatePolicyState(() => ({ permissionMode: 'standard' }));
     await updatePolicyState((state) => ({
       deniedOrigins: { ...state.deniedOrigins, [ORIGIN]: 'always' },
       ignoredOrigins: {
         ...state.ignoredOrigins,
-        [ORIGIN]: [{ command: 'click' as const, mode: 'standard' as const }],
+        [ORIGIN]: [
+          { command: 'click' as const, capability: 'origin' as const },
+        ],
       },
     }));
 
