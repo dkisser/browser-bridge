@@ -129,15 +129,33 @@ export interface TabSwitchResult {
   title?: string;
 }
 
-export interface ClickResult {
+// What an element-addressing command observed in the page at response time
+// (ADR-0067). An observation, not a verdict: navigation commits
+// asynchronously, so an unchanged URL does not mean the action failed, and an
+// intact target does not mean the result is correct.
+export interface PostActionFacts {
+  // The URL differed before the action and at response time.
+  url_changed: boolean;
+  // The target was still in the document with its Target semantics unchanged.
+  target_intact: boolean;
+}
+
+// type and select also report whether the value they wrote read back from
+// the control at response time: a masked or rejecting control can hold
+// something other than the value that was written.
+export interface ValueReadbackFact {
+  value_read_back: boolean;
+}
+
+export interface ClickResult extends PostActionFacts {
   clicked: string;
 }
 
-export interface TypeResult {
+export interface TypeResult extends PostActionFacts, ValueReadbackFact {
   typed: string;
 }
 
-export interface SelectResult {
+export interface SelectResult extends PostActionFacts, ValueReadbackFact {
   selected: string;
 }
 

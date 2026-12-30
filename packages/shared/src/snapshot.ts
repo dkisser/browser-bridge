@@ -19,6 +19,7 @@ export type SnapshotRole =
   | 'table'
   | 'row'
   | 'cell'
+  | 'columnheader'
   | 'text'
   | 'generic';
 
@@ -87,13 +88,15 @@ function isEmittable(node: SnapshotNode): boolean {
   return node.children.some(isEmittable);
 }
 
-// Interactive-filter pass: interactive elements and headings always emit;
-// named or attributed generics often act as clickable nav items (e.g. Gmail
-// labels), so they stay addressable. Text runs, images and bare structural
-// containers are dropped as lines, but their descendants are still walked.
+// Interactive-filter pass: interactive elements, headings and tables always
+// emit; named or attributed generics often act as clickable nav items (e.g.
+// Gmail labels), so they stay addressable. A table's own line lets the agent
+// locate the container to read it; its rows and cells stay dropped as lines
+// (ADR-0066). Text runs, images and other bare structural containers are
+// dropped as lines, but their descendants are still walked.
 function isInteractiveKept(node: SnapshotNode): boolean {
   if (INTERACTIVE_ROLES.has(node.role)) return true;
-  if (node.role === 'heading') return true;
+  if (node.role === 'heading' || node.role === 'table') return true;
   if (node.role === 'generic') {
     return displayName(node) !== undefined || hasAttrs(node);
   }
@@ -134,6 +137,104 @@ function formatLine(
   return `${INDENT.repeat(depth)}${role}${formatName(node, tier)}${formatAttrs(node)}${ref}`;
 }
 
+function cellText(node: SnapshotNode): string {
+  if (node.role === 'table') return '';
+  if (node.role === 'text') return node.text ?? '';
+  return node.children.map(cellText).join(' ').replace(/\s+/g, ' ').trim();
+}
+
+// Descendants matching isTarget, stopping at a barrier and at a match. One
+// walker serves both a table's rows and a row's cells.
+function collectDescendants(
+  root: SnapshotNode,
+  isTarget: (node: SnapshotNode) => boolean,
+  isBarrier: (node: SnapshotNode) => boolean,
+): SnapshotNode[] {
+  const found: SnapshotNode[] = [];
+  const visit = (parent: SnapshotNode): void => {
+    for (const child of parent.children) {
+      if (isBarrier(child)) continue;
+      if (isTarget(child)) {
+        found.push(child);
+        continue;
+      }
+      visit(child);
+    }
+  };
+  visit(root);
+  return found;
+}
+
+// Rows are gathered without descending into a nested table, which renders its
+// own skeleton with its own note. A row is the header only when it contains a
+// `columnheader` cell (a `th`, ADR-0069); a table with no `th` has no header
+// and every walked row is a data row. The note reports how many of those
+// rendered rows are shown — the DOM's mounted rows, never a total the page may
+// hold elsewhere.
+function collectTableRows(table: SnapshotNode): SnapshotNode[] {
+  return collectDescendants(
+    table,
+    (node) => node.role === 'row',
+    (node) => node.role === 'table',
+  );
+}
+
+function collectRowCellNodes(row: SnapshotNode): SnapshotNode[] {
+  return collectDescendants(
+    row,
+    (node) => node.role === 'cell' || node.role === 'columnheader',
+    (node) => node.role === 'table' || node.role === 'row',
+  );
+}
+
+function collectRowCells(row: SnapshotNode): string[] {
+  return collectRowCellNodes(row).map(cellText);
+}
+
+// Every skeleton line starts with a capital so the memory-side parser reads
+// an empty role token and drops the line: our own output must not enter the
+// page's structure or its shape fingerprint (ADR-0066, ADR-0069). None of the
+// lines carries a Ref, so sample cell text never reaches the digest either —
+// not even cell text ending in " @e12".
+interface RenderOptions {
+  filter: SnapshotFilter;
+  walkTruncated: boolean;
+}
+
+function tableSkeletonLines(
+  table: SnapshotNode,
+  depth: number,
+  options: RenderOptions,
+): string[] {
+  const rows = collectTableRows(table);
+  const header =
+    rows[0] !== undefined &&
+    collectRowCellNodes(rows[0]).some((cell) => cell.role === 'columnheader')
+      ? rows[0]
+      : undefined;
+  const dataRows = header === undefined ? rows : rows.slice(1);
+  const indent = INDENT.repeat(depth);
+  const lines: string[] = [];
+  if (header !== undefined) {
+    const names = collectRowCells(header);
+    if (names.some((name) => name !== '')) {
+      lines.push(`${indent}Header: ${names.join(' | ')}`);
+    }
+  }
+  const samples = dataRows
+    .map(collectRowCells)
+    .filter((cells) => cells.some((content) => content !== ''))
+    .slice(0, 2);
+  for (const cells of samples) {
+    lines.push(`${indent}Row: ${cells.join(' | ')}`);
+  }
+  const note = options.walkTruncated
+    ? 'Note: sample only - page walk truncated; use get_text for all data'
+    : `Note: sample only - showing ${samples.length} of ${dataRows.length} rendered rows; use get_text for all data`;
+  lines.push(`${indent}${note}`);
+  return lines;
+}
+
 interface Rendered {
   body: string;
   nodesEmitted: number;
@@ -143,9 +244,10 @@ function renderNode(
   node: SnapshotNode,
   depth: number,
   tier: SnapshotTier,
-  filter: SnapshotFilter,
+  options: RenderOptions,
   lines: string[],
 ): void {
+  const { filter } = options;
   const suppressedByTier =
     filter === 'full' && tier >= 2 && node.role === 'text';
   const emit =
@@ -153,6 +255,9 @@ function renderNode(
     (filter === 'full' ? isEmittable(node) : isInteractiveKept(node));
   if (emit) {
     lines.push(formatLine(node, depth, tier));
+    if (filter === 'interactive' && node.role === 'table') {
+      lines.push(...tableSkeletonLines(node, depth + 1, options));
+    }
   } else if (suppressedByTier) {
     // Leave a placeholder so a suppressed cell is distinguishable from one
     // that was genuinely empty.
@@ -160,7 +265,7 @@ function renderNode(
   }
   const childDepth = emit ? depth + 1 : depth;
   for (const child of node.children) {
-    renderNode(child, childDepth, tier, filter, lines);
+    renderNode(child, childDepth, tier, options, lines);
   }
 }
 
@@ -194,7 +299,7 @@ function collapseWrapperGenerics(node: SnapshotNode): SnapshotNode {
 function renderAtTier(
   root: SnapshotNode,
   tier: SnapshotTier,
-  filter: SnapshotFilter,
+  options: RenderOptions,
 ): Rendered {
   const lines: string[] = [];
   // A nameless, attr-less generic root (e.g. document.body) is a pure
@@ -206,10 +311,10 @@ function renderAtTier(
     root.ref === undefined;
   if (suppressRoot) {
     for (const child of root.children) {
-      renderNode(child, 0, tier, filter, lines);
+      renderNode(child, 0, tier, options, lines);
     }
   } else {
-    renderNode(root, 0, tier, filter, lines);
+    renderNode(root, 0, tier, options, lines);
   }
   return { body: lines.join('\n'), nodesEmitted: lines.length };
 }
@@ -219,6 +324,7 @@ export function renderSnapshotTree(
   maxChars?: number,
   meta?: SnapshotMeta,
   filter: SnapshotFilter = 'interactive',
+  walkTruncated = false,
 ): SnapshotResult {
   const budget = maxChars ?? defaultMaxCharsForFilter(filter);
   const nodesTotal = countNodes(root);
@@ -227,18 +333,19 @@ export function renderSnapshotTree(
     meta !== undefined ? `Page: ${meta.title} | ${meta.url}` : '';
   const prefix = metaLine === '' ? '' : `${metaLine}\n`;
 
+  const options: RenderOptions = { filter, walkTruncated };
   let tier: SnapshotTier = 0;
-  let { body, nodesEmitted } = renderAtTier(tree, tier, filter);
+  let { body, nodesEmitted } = renderAtTier(tree, tier, options);
   let truncated = false;
 
   if (body.length > budget) {
     truncated = true;
     tier = 1;
-    ({ body, nodesEmitted } = renderAtTier(tree, tier, filter));
+    ({ body, nodesEmitted } = renderAtTier(tree, tier, options));
   }
   if (body.length > budget) {
     tier = 2;
-    ({ body, nodesEmitted } = renderAtTier(tree, tier, filter));
+    ({ body, nodesEmitted } = renderAtTier(tree, tier, options));
   }
   if (body.length > budget) {
     const cut = body.slice(0, budget);

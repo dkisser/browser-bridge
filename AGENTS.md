@@ -90,3 +90,7 @@ missing tag reads as "somebody has this covered".
 
 On this branch the only runtime binary is Go: `bridge` (stateless CLI + `service` lifecycle + the hidden `serve` control-plane subcommand, ADR-0013). It is built with plain `go build` (see `bun run build:binaries` / `.github/scripts/build-binaries.sh`, which injects the package.json version via `-ldflags "-X main.version=..."`); the old `bun build --compile` fragility class (dynamic `import()` of optional peers like `xsschema` inside compiled binaries) is gone by construction — ADR-0012.
 
+## Agent skills (optional)
+
+A locally installed skill suite (`mattpocock/skills`, under `.agents/skills/`) reads its per-repo configuration from `docs/matt-skills-config/agents/`: `issue-tracker.md` (issues live in GitHub Issues, operated with `gh`), `triage-labels.md` (the triage label vocabulary) and `domain.md` (how to consume `GLOSSARY.md` and `docs/adr/`). Those files describe conventions for that suite only — if you do not have it installed, ignore this section; it does not affect how the project is built, tested or reviewed.
+

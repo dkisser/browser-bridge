@@ -155,11 +155,25 @@ function mockResultFor(
 ): CommandResultMap[CommandType] {
   switch (cmd) {
     case 'click':
-      return { clicked: stringParam(params, 'selector') };
+      return {
+        clicked: stringParam(params, 'selector'),
+        url_changed: false,
+        target_intact: true,
+      };
     case 'type':
-      return { typed: stringParam(params, 'text') };
+      return {
+        typed: stringParam(params, 'text'),
+        url_changed: false,
+        target_intact: true,
+        value_read_back: true,
+      };
     case 'select':
-      return { selected: stringParam(params, 'value') };
+      return {
+        selected: stringParam(params, 'value'),
+        url_changed: false,
+        target_intact: true,
+        value_read_back: true,
+      };
     case 'scroll':
       return { scrolled: true };
     case 'hover':
@@ -1000,7 +1014,11 @@ describe('takeover is re-checked at the execution point', () => {
       makeCommand('click', 1, { selector: '#a' }),
     );
 
-    expect(result).toEqual({ clicked: '#a' });
+    expect(result).toEqual({
+      clicked: '#a',
+      url_changed: false,
+      target_intact: true,
+    });
     expect(sentToContentScript.length).toBeGreaterThan(0);
   });
 
@@ -1012,7 +1030,11 @@ describe('takeover is re-checked at the execution point', () => {
       makeCommand('click', 1, { selector: '#a' }),
     );
 
-    expect(result).toEqual({ clicked: '#a' });
+    expect(result).toEqual({
+      clicked: '#a',
+      url_changed: false,
+      target_intact: true,
+    });
     expect(sentToContentScript.length).toBeGreaterThan(0);
   });
 

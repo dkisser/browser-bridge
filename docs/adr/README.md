@@ -80,6 +80,15 @@ ADR records what changed since. Read the chain, not just the newest file.
 | [0064](./0064-snapshot-observes-and-memory-is-pulled.md) | Snapshot observes; memory is pulled, as view-level read strategies | supersedes 0019, 0024, 0056, 0057, 0061; amends 0022, 0025, 0026, 0034, 0060 |
 | [0065](./0065-tighten-the-purpose-and-role-admission-rules.md) | Tighten the purpose and role admission rules | 0062, 0063 |
 
+## Observation, verification and measurement (0066+)
+
+| ADR | Decision | Amends |
+| --- | --- | --- |
+| [0066](./0066-the-default-snapshot-carries-a-table-skeleton.md) | The default snapshot carries a table skeleton | 0001, 0002, 0064 |
+| [0067](./0067-verify-after-acting-in-the-same-round-trip.md) | Verify after acting, in the same round trip | 0049, 0050, 0064 |
+| [0068](./0068-a-failure-run-is-the-unit-we-can-measure.md) | A failure run is the unit we can measure | 0054, 0020, 0048 |
+| [0069](./0069-the-first-table-skeleton-and-post-action-facts.md) | The first version of the table skeleton and post-action facts | 0066, 0067 |
+
 ## The foundations (0001–0016)
 
 0001–0011 record the Bun/TypeScript era. Most of their *decisions* still stand;

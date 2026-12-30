@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import {
   DEFAULT_INTERACTIVE_MAX_CHARS,
   DEFAULT_SNAPSHOT_MAX_CHARS,
@@ -198,12 +199,13 @@ describe('renderSnapshotTree', () => {
   });
 
   describe('interactive filter (the default)', () => {
-    it('surfaces nested interactive children at re-based depth', () => {
+    it('surfaces the table line and nests interactive children under it', () => {
       const tree = node({
         role: 'generic',
         children: [
           node({
             role: 'table',
+            ref: 'e0',
             children: [
               node({
                 role: 'row',
@@ -230,9 +232,288 @@ describe('renderSnapshotTree', () => {
       expect(result.snapshot).toBe(
         [
           'Page: Example | https://example.com',
-          'link [Open] href="/x" @e1',
+          'table @e0',
+          '  Note: sample only - showing 0 of 1 rendered rows; use get_text for all data',
+          '  link [Open] href="/x" @e1',
         ].join('\n'),
       );
+      expect(result.nodes_total).toBe(6);
+      expect(result.nodes_emitted).toBe(3);
+    });
+
+    it('counts the skeleton lines toward the interactive budget', () => {
+      const tree = node({
+        role: 'generic',
+        children: [
+          node({
+            role: 'table',
+            ref: 'e0',
+            children: [
+              node({
+                role: 'row',
+                children: [
+                  node({
+                    role: 'cell',
+                    children: [
+                      node({
+                        role: 'link',
+                        name: 'Open',
+                        attrs: { href: '/x' },
+                        ref: 'e1',
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      });
+      const result = renderSnapshotTree(tree, 30, META);
+      expect(result.truncated).toBe(true);
+      expect(result.tier).toBe(2);
+      expect(result.nodes_emitted).toBe(2);
+      expect(result.snapshot).toBe(
+        [
+          'Page: Example | https://example.com',
+          'table @e0',
+          '  Note: sample only ',
+          '... [truncated]',
+        ].join('\n'),
+      );
+    });
+
+    describe('table skeleton', () => {
+      function cell(
+        content: string,
+        role: 'cell' | 'columnheader' = 'cell',
+      ): SnapshotNode {
+        return node({ role, children: [text(content)] });
+      }
+
+      function table(
+        rows: string[][],
+        ref = 'e1',
+        hasHeader = true,
+      ): SnapshotNode {
+        return node({
+          role: 'table',
+          ref,
+          children: rows.map((cells, index) =>
+            node({
+              role: 'row',
+              children: cells.map((content) =>
+                cell(
+                  content,
+                  hasHeader && index === 0 ? 'columnheader' : 'cell',
+                ),
+              ),
+            }),
+          ),
+        });
+      }
+
+      it('renders header names, two sample rows and a note with the rendered row count', () => {
+        const tree = node({
+          role: 'generic',
+          children: [
+            table(
+              [
+                ['Order', 'Status'],
+                ['#1001', 'Paid'],
+                ['#1002', 'Open'],
+                ['#1003', 'Shipped'],
+              ],
+              'e1',
+            ),
+          ],
+        });
+        const result = renderSnapshotTree(tree, 3000, META);
+        expect(result.snapshot).toBe(
+          [
+            'Page: Example | https://example.com',
+            'table @e1',
+            '  Header: Order | Status',
+            '  Row: #1001 | Paid',
+            '  Row: #1002 | Open',
+            '  Note: sample only - showing 2 of 3 rendered rows; use get_text for all data',
+          ].join('\n'),
+        );
+        expect(result.nodes_emitted).toBe(5);
+      });
+
+      it('keeps the cross-language fixture equal to the renderer output', () => {
+        const tree = node({
+          role: 'generic',
+          children: [
+            table(
+              [
+                ['Order', 'Status'],
+                ['#1001', 'Paid @e12'],
+                ['#1002', 'Open'],
+                ['#1003', 'Shipped'],
+              ],
+              'e1',
+            ),
+          ],
+        });
+        const fixture = readFileSync(
+          new URL(
+            '../../../apps/bridge-core/internal/memory/testdata/table-skeleton.txt',
+            import.meta.url,
+          ),
+          'utf8',
+        );
+        const meta = { title: 'Orders', url: 'https://shop.example.com/' };
+        expect(renderSnapshotTree(tree, 3000, meta).snapshot + '\n').toBe(
+          fixture,
+        );
+      });
+
+      it('renders no header line and treats every row as data when there is no th cell', () => {
+        const tree = node({
+          role: 'generic',
+          children: [
+            table(
+              [
+                ['#1001', 'Paid'],
+                ['#1002', 'Open'],
+                ['#1003', 'Shipped'],
+              ],
+              'e1',
+              false,
+            ),
+          ],
+        });
+        const result = renderSnapshotTree(tree, 3000, META);
+        expect(result.snapshot).toBe(
+          [
+            'Page: Example | https://example.com',
+            'table @e1',
+            '  Row: #1001 | Paid',
+            '  Row: #1002 | Open',
+            '  Note: sample only - showing 2 of 3 rendered rows; use get_text for all data',
+          ].join('\n'),
+        );
+      });
+
+      it('gives each table its own note indented under its own table', () => {
+        const tree = node({
+          role: 'generic',
+          children: [
+            node({
+              role: 'generic',
+              name: 'Panel',
+              children: [
+                table([['Order'], ['#1'], ['#2'], ['#3']], 'e1'),
+                table([['Name'], ['Widget']], 'e2'),
+              ],
+            }),
+          ],
+        });
+        const result = renderSnapshotTree(tree, 3000, META);
+        expect(result.snapshot).toBe(
+          [
+            'Page: Example | https://example.com',
+            'generic [Panel]',
+            '  table @e1',
+            '    Header: Order',
+            '    Row: #1',
+            '    Row: #2',
+            '    Note: sample only - showing 2 of 3 rendered rows; use get_text for all data',
+            '  table @e2',
+            '    Header: Name',
+            '    Row: Widget',
+            '    Note: sample only - showing 1 of 1 rendered rows; use get_text for all data',
+          ].join('\n'),
+        );
+      });
+
+      it('omits the row count when the page walk was truncated', () => {
+        const tree = node({
+          role: 'generic',
+          children: [
+            table(
+              [
+                ['Order', 'Status'],
+                ['#1001', 'Paid'],
+              ],
+              'e1',
+            ),
+          ],
+        });
+        const result = renderSnapshotTree(
+          tree,
+          3000,
+          META,
+          'interactive',
+          true,
+        );
+        const noteLine = result.snapshot
+          .split('\n')
+          .find((line) => line.includes('Note:'));
+        expect(noteLine).toBe(
+          '  Note: sample only - page walk truncated; use get_text for all data',
+        );
+        expect(noteLine).not.toMatch(/\d/);
+      });
+
+      it('renders the same skeleton when the tier escalates', () => {
+        const tree = node({
+          role: 'generic',
+          children: [
+            table(
+              [
+                ['Order', 'Status'],
+                ['#1001', 'Paid'],
+              ],
+              'e1',
+            ),
+            node({
+              role: 'link',
+              name: 'x'.repeat(500),
+              attrs: { href: '/long' },
+              ref: 'e2',
+            }),
+          ],
+        });
+        const full = renderSnapshotTree(tree, 3000, META).snapshot.split('\n');
+        const cut = renderSnapshotTree(tree, 300, META).snapshot.split('\n');
+        expect(cut.at(-1)).toBe('... [truncated]');
+        const skeleton = (lines: string[]) =>
+          lines.filter(
+            (line) =>
+              line.trimStart().startsWith('Header:') ||
+              line.trimStart().startsWith('Row:') ||
+              line.includes('Note:'),
+          );
+        expect(skeleton(full)).toEqual([
+          '  Header: Order | Status',
+          '  Row: #1001 | Paid',
+          '  Note: sample only - showing 1 of 1 rendered rows; use get_text for all data',
+        ]);
+        expect(skeleton(cut)).toEqual(skeleton(full));
+      });
+
+      it('leaves the full filter without skeleton lines', () => {
+        const tree = node({
+          role: 'generic',
+          children: [
+            table(
+              [
+                ['Order', 'Status'],
+                ['#1001', 'Paid'],
+              ],
+              'e1',
+            ),
+          ],
+        });
+        const result = renderSnapshotTree(tree, 3000, META, 'full');
+        expect(result.snapshot).not.toContain('Note:');
+        expect(result.snapshot).not.toContain('Header:');
+        expect(result.snapshot).not.toContain('Row:');
+        expect(result.snapshot).toContain('table @e1');
+      });
     });
 
     it('keeps named generics but drops images', () => {
@@ -334,6 +615,34 @@ describe('renderSnapshotTree', () => {
           '  text [two]',
         ].join('\n'),
       );
+    });
+
+    it('keeps the table line unchanged across tiers', () => {
+      const longText = 'word '.repeat(20).trim(); // 99 chars
+      const tree = node({
+        role: 'generic',
+        children: [
+          node({
+            role: 'table',
+            ref: 'e1',
+            children: [
+              node({
+                role: 'row',
+                children: [node({ role: 'cell', children: [text(longText)] })],
+              }),
+            ],
+          }),
+        ],
+      });
+      const tier0 = renderSnapshotTree(tree, 3000, META, 'full');
+      const tier1 = renderSnapshotTree(tree, 90, META, 'full');
+      const tier2 = renderSnapshotTree(tree, 70, META, 'full');
+      expect(tier0.tier).toBe(0);
+      expect(tier1.tier).toBe(1);
+      expect(tier2.tier).toBe(2);
+      for (const result of [tier0, tier1, tier2]) {
+        expect(result.snapshot.split('\n')).toContain('table @e1');
+      }
     });
 
     it('does not collapse wrappers in the interactive filter', () => {

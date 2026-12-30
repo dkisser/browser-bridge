@@ -259,6 +259,30 @@ function signature(el: Element): string {
   ]);
 }
 
+// Post-action facts compare the page at response time against a baseline
+// captured while acting (ADR-0067). The URL baseline is always taken before
+// the action; type and select pass the URL captured before their own write,
+// since their semantics baseline is captured after it.
+interface ActionBaseline {
+  url: string;
+  signature: string;
+}
+
+function captureBaseline(el: Element, url = location.href): ActionBaseline {
+  return { url, signature: signature(el) };
+}
+
+function postActionFacts(
+  el: Element,
+  baseline: ActionBaseline,
+): { url_changed: boolean; target_intact: boolean } {
+  return {
+    url_changed: location.href !== baseline.url,
+    target_intact:
+      el.getRootNode() === document && signature(el) === baseline.signature,
+  };
+}
+
 function resolveSelector(selector: string, expected?: unknown): Element {
   const el = findTarget(selector);
   if (expected !== undefined) {
@@ -335,6 +359,7 @@ const REF_ROLES = new Set<SnapshotRole>([
   'combobox',
   'heading',
   'img',
+  'table',
 ]);
 
 interface WalkState {
@@ -440,7 +465,8 @@ function mapRole(el: Element): { role: SnapshotRole; level?: number } {
   if (tag === 'li') return { role: 'listitem' };
   if (tag === 'table') return { role: 'table' };
   if (tag === 'tr') return { role: 'row' };
-  if (tag === 'td' || tag === 'th') return { role: 'cell' };
+  if (tag === 'td') return { role: 'cell' };
+  if (tag === 'th') return { role: 'columnheader' };
   if (tag === 'input') {
     const type = (el.getAttribute('type') ?? 'text').toLowerCase();
     if (type === 'button' || type === 'submit' || type === 'reset') {
@@ -502,8 +528,14 @@ function collectAttrs(
   return Object.keys(attrs).length > 0 ? attrs : undefined;
 }
 
+// Rows and cells (td and th alike) never get a Ref even when they carry an
+// id or data-* attribute: they are structure, not targets, and a Ref is what
+// feeds the page digest, where sample cell text must not land (ADR-0066).
 function isNotable(el: Element, role: SnapshotRole): boolean {
   if (REF_ROLES.has(role)) return true;
+  if (role === 'row' || role === 'cell' || role === 'columnheader') {
+    return false;
+  }
   if (el.id !== '') return true;
   for (const attr of Array.from(el.attributes)) {
     if (attr.name.startsWith('data-')) return true;
@@ -745,8 +777,16 @@ function executeCommand(
   switch (command) {
     case 'click': {
       const el = target();
+      // Read the facts at response time: navigation commits asynchronously,
+      // so an unchanged URL is not "the action failed", and an intact target
+      // is not "the result is correct" (ADR-0067). The baseline is taken
+      // immediately before acting, so an earlier URL change is not counted.
+      const baseline = captureBaseline(el);
       (el as HTMLElement).click();
-      return { clicked: params.selector as string };
+      return {
+        clicked: params.selector as string,
+        ...postActionFacts(el, baseline),
+      };
     }
 
     case 'type': {
@@ -755,6 +795,9 @@ function executeCommand(
         throw new Error(SENSITIVE_FIELD_RECHECK_ERROR);
       }
       const input = el as HTMLInputElement;
+      // Facts are read at response time (ADR-0067); the URL baseline is
+      // taken before acting so an earlier change is not counted.
+      const urlBefore = location.href;
       input.focus();
       if (target() !== input)
         throw new Error('Target changed on focus. Take a fresh snapshot.');
@@ -762,6 +805,10 @@ function executeCommand(
         throw new Error(SENSITIVE_FIELD_RECHECK_ERROR);
       }
       input.value = params.text as string;
+      // Our own write is the acknowledged change, reported by
+      // value_read_back; the semantics baseline is taken after it so only
+      // what page handlers change is reported as target_intact.
+      const baseline = captureBaseline(input, urlBefore);
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
       if (params.submit === true && input.form) {
@@ -771,15 +818,28 @@ function executeCommand(
           );
         input.form.requestSubmit();
       }
-      return { typed: params.text as string };
+      return {
+        typed: params.text as string,
+        ...postActionFacts(input, baseline),
+        value_read_back: input.value === (params.text as string),
+      };
     }
 
     case 'select': {
       const el = target();
       const select = el as HTMLSelectElement;
+      const urlBefore = location.href;
       select.value = params.value as string;
+      // The selected option's text feeds a combobox's semantics name, so the
+      // baseline is taken after our own write: the selection we just made is
+      // the acknowledged change, not the target changing meaning.
+      const baseline = captureBaseline(select, urlBefore);
       select.dispatchEvent(new Event('change', { bubbles: true }));
-      return { selected: params.value as string };
+      return {
+        selected: params.value as string,
+        ...postActionFacts(select, baseline),
+        value_read_back: select.value === (params.value as string),
+      };
     }
 
     case 'scroll': {
@@ -838,6 +898,7 @@ function executeCommand(
         normalizeMaxChars(params.max_chars, filter),
         { title: document.title, url: location.href },
         filter,
+        state.truncated,
       );
       snapshotTargets = state.targets;
       return {

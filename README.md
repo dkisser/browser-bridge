@@ -121,7 +121,7 @@ The tools enforce three mechanisms instead of leaving them to the model's judgme
 
 Use the **documentId** from the original snapshot for DOM actions and all Ref reads (CLI `--document-id`, MCP `document_id`, batch `params.documentId`). After navigation take a fresh snapshot. Upgrade the extension and client together.
 
-1. **Observe, or read what you already know.** A `snapshot` returns observation and nothing else: the interactive tree by default (`--filter interactive`), or the text runs and structure with `--filter full`. A read whose strategy is already verified can also be issued directly — by recall id, or by the strategy's stored structural selector — without observing the page first.
+1. **Observe, or read what you already know.** A `snapshot` returns observation and nothing else: the interactive tree by default (`--filter interactive`), or the text runs and structure with `--filter full`. A read whose strategy is already verified can also be issued directly — by recall id, or by the strategy's stored structural selector — without observing the page first. Only the recall id carries the strategy's scope: the extension rechecks host, path and landmarks before it reads, and refuses on a mismatch. A stored selector issued on its own is an ordinary read — still scoped to that selector and never widened to the page, but not checked against the view it was learned on.
 2. **Read the container, not the page.** Follow an `@eN` ref, or a candidate container from an error message, and `get_text` only the node that holds the signal. Rendered text also skips hidden subtrees, scripts, and styles.
 3. **Hard caps as guardrails.** Results over 100K characters are rejected before they can enter the context window; the rejection reports the exact size, so even a failed dump teaches the model to read narrower.
 
@@ -269,8 +269,10 @@ learned read strategies for /mail/u/0 (host mail.example.com) — conditions are
 A few things worth knowing before you rely on it:
 
 - **It is a hypothesis, not a command.** A pull reads the store and checks
-  nothing against a page. If the conditions do not hold, the read is refused —
-  and it is never widened to the whole page. Observing the page is the fallback.
+  nothing against a page. On the recall-id path the conditions are rechecked at
+  execution and a mismatch refuses the read — never widening it to the whole
+  page; a stored selector issued on its own is an ordinary read with no such
+  recheck. Observing the page is the fallback.
 - **Nothing about your browsing is written down in the clear.** The record is
   structural: the command, the purpose, and the page's shape (the path and the
   landmark mask). No page text, no page title, no typed input, and not a query
@@ -279,6 +281,11 @@ A few things worth knowing before you rely on it:
   `[data-message-subject=…]`. That is a real trade and it is the right way round:
   "a data-message-subject selector does not resolve here" is the lesson, and it
   holds for the next message too, where the literal would not.
+- **One thing does carry a page's words.** The *accessible name* of a control
+  the snapshot could address — a link's or a button's label — is kept in the
+  trace (the `page` digest of a `stream.jsonl` record), truncated to 40
+  characters, because a name is what says which control a record is about.
+  Prose, the page title and anything typed are not.
 - **A strategy is only created from evidence.** It takes an explicit report of a
   read's outcome — `bridge memory feedback <operation-id> success --purpose "Read
   the first email's subject."` — so a host nobody reported a success on has no

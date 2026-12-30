@@ -1,0 +1,6 @@
+Page: Orders | https://shop.example.com/
+table @e1
+  Header: Order | Status
+  Row: #1001 | Paid @e12
+  Row: #1002 | Open
+  Note: sample only - showing 2 of 3 rendered rows; use get_text for all data

@@ -5,6 +5,7 @@ package memory
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -166,6 +167,84 @@ link [A] href="/a" @e1
 `)
 	if a.Shape == b.Shape {
 		t.Error("shape did not change when the page gained a heading")
+	}
+}
+
+// The interactive snapshot's table skeleton is Bridge's own output, rendered
+// by packages/shared/src/snapshot.ts. testdata/table-skeleton.txt is pinned to
+// the renderer's real output by a shared-package test, so this feeds the
+// parser the shape it actually receives rather than a hand-written sketch.
+//
+// The table's own line carries a Ref and enters the digest. Every skeleton
+// line starts with a capital letter, so parseSnapshotLine reads an empty role
+// and drops it: no row/header/cell node enters the digest, no sample or note
+// text reaches disk, and the shape fingerprint is the page's alone
+// (ADR-0066, ADR-0069). The fixture's first sample cell ends in " @e12" on
+// purpose — a lowercase `row:` line would have that parsed as a Ref.
+func TestParseSnapshotDropsTheRenderedTableSkeleton(t *testing.T) {
+	raw, err := os.ReadFile("testdata/table-skeleton.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := string(raw)
+
+	var page strings.Builder
+	skeleton := 0
+	for _, line := range strings.Split(snapshot, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "Header: ") ||
+			strings.HasPrefix(trimmed, "Row: ") ||
+			strings.HasPrefix(trimmed, "Note: ") {
+			skeleton++
+			if _, ok := parseSnapshotLine(line); ok {
+				t.Errorf("a skeleton line parsed as a page node: %q", line)
+			}
+			continue
+		}
+		page.WriteString(line)
+		page.WriteString("\n")
+	}
+	if skeleton == 0 {
+		t.Fatal("no skeleton lines in the fixture; the renderer format changed")
+	}
+
+	d := digestOfText(t, snapshot)
+	var table *NodeSig
+	for i := range d.Nodes {
+		switch d.Nodes[i].Role {
+		case "row", "cell", "columnheader", "header":
+			t.Fatalf("a %s node entered the digest: %+v", d.Nodes[i].Role, d.Nodes[i])
+		}
+		if d.Nodes[i].Role == "table" {
+			table = &d.Nodes[i]
+		}
+	}
+	if table == nil {
+		t.Fatalf("table node missing from the digest: %+v", d.Nodes)
+	}
+	if table.Ref != "e1" {
+		t.Errorf("table ref = %q, want e1", table.Ref)
+	}
+
+	serialized, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{
+		"Header:", "Row:", "Note:",
+		"Order", "Status", "#1001", "Paid", "#1002", "Open", "#1003", "Shipped",
+		"@e12", `"e12"`,
+	} {
+		if strings.Contains(string(serialized), forbidden) {
+			t.Errorf("%q from the skeleton reached the serialized digest: %s", forbidden, serialized)
+		}
+	}
+
+	// The same page without the skeleton lines must fingerprint identically:
+	// our output is not page structure.
+	without := digestOfText(t, page.String())
+	if d.Shape != without.Shape {
+		t.Errorf("skeleton lines changed the shape fingerprint: %s vs %s", d.Shape, without.Shape)
 	}
 }
 

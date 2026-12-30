@@ -82,6 +82,7 @@ export type {
   HoverResult,
   OkResult,
   PageinfoResult,
+  PostActionFacts,
   ResponsePayload,
   ScreenshotResult,
   ScrollResult,
@@ -91,6 +92,7 @@ export type {
   TabSwitchResult,
   TypeResult,
   UrlTitleResult,
+  ValueReadbackFact,
   WaitElementResult,
 } from './types';
 export { COMMAND_TYPES } from './types';
