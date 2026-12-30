@@ -58,7 +58,6 @@ export interface Grant {
   origin?: string;
   tabId?: number;
   expiresAt: number;
-  singleUse: boolean;
 }
 
 /**
@@ -94,8 +93,9 @@ export interface Denial {
 }
 
 export type PolicyDecision =
-  | { allow: true; consume?: Grant[] }
-  | { allow: false; denial: Denial };
+  // A one-shot grant is matched here but not consumed: the executor consumes
+  // it only when the command succeeds (ADR-0073).
+  { allow: true; matchedGrants?: Grant[] } | { allow: false; denial: Denial };
 
 export interface PolicyContext {
   takeover: boolean;
@@ -378,10 +378,10 @@ export function evaluatePolicy(
 
   // Read and write commands other than `type`: a granted level runs silent in
   // every mode (ADR-0070); an unanswered-about level is gated only when the
-  // current mode holds its safety level. A one-shot origin grant is the
-  // fallback while it still exists (ADR-0073 removes it). `type` is excluded
-  // — its origin gate is folded into its own branch so an origin grant cannot
-  // short-circuit the submit / sensitive-field checks.
+  // current mode holds its safety level. There is no one-shot origin fallback
+  // (ADR-0073): a one-time grant is never an answer about an origin. `type`
+  // is excluded — its origin gate is folded into its own branch so a standing
+  // origin grant cannot short-circuit the submit / sensitive-field checks.
   if (
     command !== 'type' &&
     (READ_COMMANDS.has(command) || WRITE_COMMANDS.has(command))
@@ -397,15 +397,13 @@ export function evaluatePolicy(
       if (dismissed(ctx, 'origin')) {
         return denial(command, 'request_dismissed', ctx, 'origin');
       }
-      const grant = findGrant(ctx, now, 'origin');
-      if (grant) return { allow: true, consume: [grant] };
       return denial(command, 'origin_not_approved', ctx, 'origin');
     }
     return { allow: true };
   }
 
   if (command === 'type') {
-    const consume: Grant[] = [];
+    const matchedGrants: Grant[] = [];
     if (
       originApprovalGated(command, mode) &&
       !originLevelGranted(ctx, 'write')
@@ -416,11 +414,7 @@ export function evaluatePolicy(
       if (dismissed(ctx, 'origin')) {
         return denial(command, 'request_dismissed', ctx, 'origin');
       }
-      const originGrant = findGrant(ctx, now, 'origin');
-      if (!originGrant) {
-        return denial(command, 'origin_not_approved', ctx, 'origin');
-      }
-      consume.push(originGrant);
+      return denial(command, 'origin_not_approved', ctx, 'origin');
     }
     if (ctx.submit === true) {
       if (dismissed(ctx, 'submit')) {
@@ -442,7 +436,7 @@ export function evaluatePolicy(
           'form submission always requires approval',
         );
       }
-      consume.push(grant);
+      matchedGrants.push(grant);
     }
     if (ctx.sensitiveField === true) {
       if (dismissed(ctx, 'sensitive-field')) {
@@ -464,9 +458,12 @@ export function evaluatePolicy(
           'password or credit-card fields always require approval',
         );
       }
-      consume.push(grant);
+      matchedGrants.push(grant);
     }
-    return { allow: true, ...(consume.length > 0 ? { consume } : {}) };
+    return {
+      allow: true,
+      ...(matchedGrants.length > 0 ? { matchedGrants } : {}),
+    };
   }
 
   if (command === 'screenshot') {
@@ -488,7 +485,7 @@ export function evaluatePolicy(
       );
     }
     const grant = findGrant(ctx, now, 'screenshot');
-    if (grant) return { allow: true, consume: [grant] };
+    if (grant) return { allow: true, matchedGrants: [grant] };
     return denial(
       command,
       'action_out_of_scope',
@@ -512,7 +509,7 @@ export function evaluatePolicy(
       );
     }
     const grant = findGrant(ctx, now, 'tab-close');
-    if (grant) return { allow: true, consume: [grant] };
+    if (grant) return { allow: true, matchedGrants: [grant] };
     return denial(
       command,
       'action_out_of_scope',

@@ -33,10 +33,9 @@ function ctx(overrides: Partial<PolicyContext> = {}): PolicyContext {
 
 function grant(overrides: Partial<Grant> = {}): Grant {
   return {
-    capability: 'origin',
+    capability: 'submit',
     origin: 'https://example.com',
     expiresAt: NOW + HOUR,
-    singleUse: true,
     ...overrides,
   };
 }
@@ -115,8 +114,11 @@ describe('permission mode: safety levels', () => {
     }
   });
 
-  it('lets an origin grant stand in the modes that gate it', () => {
-    const g = grant({ origin: 'https://unapproved.site' });
+  it('does not let a one-shot origin grant stand in the modes that gate it (ADR-0073)', () => {
+    const g = grant({
+      capability: 'origin',
+      origin: 'https://unapproved.site',
+    });
     for (const mode of ['strict', 'standard'] as const) {
       const decision = evaluatePolicy(
         'click',
@@ -126,8 +128,7 @@ describe('permission mode: safety levels', () => {
           grants: [g],
         }),
       );
-      expect(decision.allow).toBe(true);
-      if (decision.allow) expect(decision.consume).toEqual([g]);
+      expectDeny(decision, 'origin_not_approved');
     }
   });
 

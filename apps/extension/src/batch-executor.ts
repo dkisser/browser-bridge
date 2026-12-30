@@ -279,6 +279,8 @@ export async function executeBatch(
       return await executeCommand(cmd.command, tabId, memberParams, {
         origin: gate.origin,
         sensitiveApproved: gate.sensitiveApproved,
+        matchedGrants: gate.matchedGrants,
+        policyContext: gate.policyContext,
         skipEnsure: tabId !== undefined && ensuredTabs.has(tabId),
       });
     };

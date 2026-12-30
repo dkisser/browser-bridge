@@ -240,7 +240,6 @@ export function applyDenialAction(
         capability: denial.capability ?? 'submit',
         ...(denial.origin !== undefined ? { origin: denial.origin } : {}),
         expiresAt: Date.now() + GRANT_TTL_MS,
-        singleUse: true,
       };
       // Deliberately no ignoredOrigins here, and deliberately not the
       // "answers retire the stance" rule above either. Allow-once is scoped to

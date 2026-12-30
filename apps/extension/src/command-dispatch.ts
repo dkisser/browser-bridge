@@ -9,6 +9,7 @@ import {
   blocklistHit,
   type CommandType,
   evaluatePolicy,
+  type Grant,
   isReadOnlyCommand,
   originOf,
   type PolicyContext,
@@ -96,6 +97,8 @@ export async function applyPolicyGate(
   state: PolicyState;
   origin: string | null;
   sensitiveApproved: boolean;
+  matchedGrants: Grant[];
+  policyContext: PolicyContext;
 }> {
   // Read-only commands read browser state rather than acting on a page, so
   // they skip the origin lookups below — but they still run through
@@ -132,9 +135,11 @@ export async function applyPolicyGate(
     sensitiveField = preflight.sensitive;
   }
 
-  // Decide against fresh state inside the serialized write queue: the
-  // decision and any grant consumption below are atomic with respect to
-  // concurrent commands, so a singleUse grant cannot be double-consumed.
+  // Decide against fresh state inside the serialized queue. The gate only
+  // matches one-shot grants; consumption is the executor's on success
+  // (ADR-0073), so two concurrent commands can both match the same grant and
+  // the one that claims it at execution consumes it.
+  let policyContext!: PolicyContext;
   const { decision, state } = await decideWithState((fresh) => {
     const ctx: PolicyContext = {
       takeover: fresh.takeover,
@@ -180,6 +185,7 @@ export async function applyPolicyGate(
         typeof targetTabId === 'number' &&
         fresh.agentTabs.includes(targetTabId);
     }
+    policyContext = ctx;
     return evaluatePolicy(command, ctx);
   });
 
@@ -188,10 +194,11 @@ export async function applyPolicyGate(
     await updateBadge();
     throw new PolicyDeniedError(decision.denial);
   }
-  const sensitiveApproved = (decision.consume ?? []).some(
+  const matchedGrants = decision.matchedGrants ?? [];
+  const sensitiveApproved = matchedGrants.some(
     (grant) => grant.capability === 'sensitive-field',
   );
-  return { state, origin, sensitiveApproved };
+  return { state, origin, sensitiveApproved, matchedGrants, policyContext };
 }
 
 export async function sendToContentScript(
