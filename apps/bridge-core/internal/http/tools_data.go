@@ -63,6 +63,26 @@ func (s *MCPServer) executePageinfo(ctx context.Context, req *mcp.CallToolReques
 	return toolText(text), nil, nil
 }
 
+// executePolicyStatus reports one origin's Read grant, Write grant and the
+// current Permission mode (ADR-0074). The extension is the only holder of
+// policy state, so this asks it and renders its answer verbatim — including
+// an explicit "none" for an origin with no grant. No local fallback: an
+// unreachable or failing extension is an error, never a guessed answer.
+func (s *MCPServer) executePolicyStatus(ctx context.Context, req *mcp.CallToolRequest, args policyStatusArgs) (*mcp.CallToolResult, any, error) {
+	result, fail := s.dispatch(ctx, req, "policy_status", commandSpec{
+		name:   "policy:status",
+		params: policyStatusParams{Origin: args.Origin},
+	}, args.TimeoutMS, "policy:status failed")
+	if fail != nil {
+		return fail, nil, nil
+	}
+	text, err := core.IndentJSON(result.Data, "{}")
+	if err != nil {
+		return toolError("policy_status", fmt.Sprintf("policy:status failed: %v", err)), nil, nil
+	}
+	return toolText(text), nil, nil
+}
+
 // executeTabList is executeTabList in src/mcp/tools/tab-list.ts.
 func (s *MCPServer) executeTabList(ctx context.Context, req *mcp.CallToolRequest, args timeoutOnlyArgs) (*mcp.CallToolResult, any, error) {
 	result, fail := s.dispatch(ctx, req, "tab_list", commandSpec{

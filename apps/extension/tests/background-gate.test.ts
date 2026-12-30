@@ -2,8 +2,8 @@
 // through handleCommand against a mocked chrome.* surface. The storage-layer
 // queue (policy-state.test.ts) and the policy core (shared) are tested in
 // isolation; what only this file covers is the pipeline between them —
-// origin lookup → preflight → decide+consume → execute — including the two
-// paths the review called out: concurrent singleUse consumption and the
+// origin lookup → preflight → decide → execute → consume on success — including
+// the two paths the review called out: concurrent one-shot consumption and the
 // execution-time sensitive-field recheck rejection.
 
 import { beforeAll, beforeEach, describe, expect, it } from 'bun:test';
@@ -13,8 +13,16 @@ import {
   type CommandType,
   SENSITIVE_FIELD_RECHECK_ERROR,
 } from '@browser-bridge/shared';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type * as background from '../src/background';
-import { invalidatePolicyCache, updatePolicyState } from '../src/policy-state';
+import {
+  invalidatePolicyCache,
+  type PolicyState,
+  updatePolicyState,
+} from '../src/policy-state';
+import { PermissionModeControl } from '../src/ui/components/PermissionModeControl';
+import { OriginsPanel } from '../src/ui/panels/OriginsPanel';
 import {
   emitLocalStorageChanges,
   assertTakeoverUnchanged as moduleAssertTakeoverUnchanged,
@@ -45,6 +53,16 @@ class PolicyStorageStub extends Map<string, unknown> {
 }
 const store = new PolicyStorageStub();
 const tabUrls = new Map<number, string>();
+// Which tab each window is displaying; captureVisibleTab photographs it.
+const activeTabByWindow = new Map<number, number>();
+const tabUpdates: {
+  tabId: number;
+  props: { url?: string; active?: boolean };
+}[] = [];
+const capturedWindows: number[] = [];
+// null captures the active tab and returns a data URL naming it; an empty
+// string models Chrome's empty capture, which the handler reports as failure.
+let captureDataUrl: string | null = null;
 const sentToContentScript: Record<string, unknown>[] = [];
 // What the worker broadcast out over chrome.runtime.sendMessage, so the
 // side panel's connection row can be tested as a push rather than a poll.
@@ -195,6 +213,13 @@ function mockResultFor(
       return { dataUrl: '' };
     case 'pageinfo':
       return { active: false };
+    case 'policy:status':
+      return {
+        origin: stringParam(params, 'origin'),
+        read: 'none',
+        write: 'none',
+        permissionMode: 'strict',
+      };
     case 'navigate':
     case 'wait:navigation':
       return { url: undefined, title: undefined };
@@ -259,6 +284,102 @@ function makeCommand(
     payload: { command, tabId, params },
     timestamp: Date.now(),
   };
+}
+
+// What the side panel looks like to the worker: one of the extension's own
+// pages. The sender check rejects anything else, so every policy_op test
+// has to present a real one or it is testing the rejection path.
+const extensionPageSender = {
+  id: 'test',
+  url: 'chrome-extension://test/sidepanel.html',
+};
+
+// Drive a real `policy_op` through the real service-worker listener, shared
+// by every describe that exercises the worker channel so each does not keep
+// its own copy of the same promise wrapper.
+function sendPolicyOp(op: unknown): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error('policy_op was never answered')),
+      1000,
+    );
+    const kept = serviceWorkerListener(
+      { type: 'policy_op', op },
+      extensionPageSender,
+      (response?: unknown) => {
+        clearTimeout(timer);
+        resolve(response);
+      },
+    );
+    // Returning true is what keeps the message channel open for an async
+    // response; returning falsy would close it before the handler replied.
+    expect(kept).toBe(true);
+  });
+}
+
+// Run one command through the gate and report either 'allowed' or the denial
+// reason, for the origin-grant and hand-added-grant tables.
+async function outcome(
+  command: CommandType,
+  params: Record<string, unknown> = {},
+  tabId = 1,
+): Promise<string> {
+  try {
+    await handleCommand(makeCommand(command, tabId, params));
+    return 'allowed';
+  } catch (err) {
+    const denial = (err as { denial?: { reason?: string } }).denial;
+    return denial?.reason ?? (err as Error).name ?? 'error';
+  }
+}
+
+type ScreenshotAttempt =
+  | { ok: true; result: CommandResultMap['screenshot'] }
+  | {
+      ok: false;
+      err: Error & { denial?: { reason?: string; capability?: string } };
+    };
+
+async function screenshotAttempt(tabId: number): Promise<ScreenshotAttempt> {
+  try {
+    const result = await handleCommand(makeCommand('screenshot', tabId));
+    return { ok: true, result: result as CommandResultMap['screenshot'] };
+  } catch (err) {
+    return {
+      ok: false,
+      err: err as Error & {
+        denial?: { reason?: string; capability?: string };
+      },
+    };
+  }
+}
+
+// Run a command through the gate and return the denial fields a stance test
+// inspects, rather than just the reason.
+async function gateAttempt(
+  command: CommandType = 'click',
+  params: Record<string, unknown> = {},
+): Promise<{
+  ok: boolean;
+  reason?: string;
+  capability?: string;
+  message?: string;
+}> {
+  try {
+    await handleCommand(makeCommand(command, 1, params));
+    return { ok: true };
+  } catch (err) {
+    const e = err as {
+      denial?: { reason: string; capability?: string };
+      message: string;
+    };
+    return {
+      ok: false,
+      reason: e.denial?.reason ?? 'none',
+      capability: e.denial?.capability,
+      message: e.message,
+    };
+  }
 }
 
 beforeAll(async () => {
@@ -342,7 +463,7 @@ beforeAll(async () => {
         id: tabId,
         url: tabUrls.get(tabId) ?? 'about:blank',
         windowId: 1,
-        active: true,
+        active: (activeTabByWindow.get(1) ?? 1) === tabId,
         status: tabStatuses.get(tabId) ?? 'loading',
       }),
       // Faithful to Chrome in the way that matters here: tabs.update
@@ -351,9 +472,23 @@ beforeAll(async () => {
       // mock models at status==='complete'. An unfaithful mock — one that
       // rewrote tabUrls immediately — would hide the exact race
       // waitForTabComplete's re-check has to survive.
-      update: async (tabId: number, props: { url?: string }) => {
+      update: async (
+        tabId: number,
+        props: { url?: string; active?: boolean },
+      ) => {
+        tabUpdates.push({ tabId, props });
+        if (props.active === true) activeTabByWindow.set(1, tabId);
         if (props.url !== undefined) pendingNavUrl.set(tabId, props.url);
         return { id: tabId, url: tabUrls.get(tabId), windowId: 1 };
+      },
+      captureVisibleTab: async (
+        windowId: number,
+        _options?: { format?: string },
+      ) => {
+        capturedWindows.push(windowId);
+        if (captureDataUrl !== null) return captureDataUrl;
+        const active = activeTabByWindow.get(windowId) ?? 1;
+        return `data:image/png;base64,tab-${active}`;
       },
       // History moves are modelled the same way tabs.update is: the call
       // *initiates* a navigation and the URL changes when the new document
@@ -498,6 +633,10 @@ beforeAll(async () => {
 beforeEach(() => {
   store.clear();
   tabUrls.clear();
+  activeTabByWindow.clear();
+  tabUpdates.length = 0;
+  capturedWindows.length = 0;
+  captureDataUrl = null;
   onExecuteScript = null;
   pingFailuresBeforeInjection = 0;
   injectedTabs = new Set<number>();
@@ -553,21 +692,32 @@ describe('background policy gate orchestration', () => {
     expect(lastBadgeText).toEqual({ text: '3' });
   });
 
-  it('consumes a singleUse origin grant exactly once across concurrent commands', async () => {
-    tabUrls.set(1, 'https://unapproved.site/page');
+  it('consumes a one-shot grant exactly once across concurrent commands', async () => {
+    // Two commands can both match the same grant at the gate now that
+    // consumption is on the success path (ADR-0073); the command that claims
+    // and actually executes is the one that spends it. The loser is refused
+    // with the gate's own reason for the missing capability.
+    tabUrls.set(1, 'https://approved.site/page');
     store.set('policyState', {
+      origins: { 'https://approved.site': 'always' },
       grants: [
         {
-          capability: 'origin',
-          origin: 'https://unapproved.site',
+          capability: 'submit',
           expiresAt: Date.now() + HOUR,
-          singleUse: true,
         },
       ],
     });
 
     const results = await Promise.allSettled(
-      Array.from({ length: 5 }, () => handleCommand(makeCommand('click', 1))),
+      Array.from({ length: 5 }, () =>
+        handleCommand(
+          makeCommand('type', 1, {
+            selector: '#q',
+            text: 'x',
+            submit: true,
+          }),
+        ),
+      ),
     );
 
     const fulfilled = results.filter((r) => r.status === 'fulfilled');
@@ -577,11 +727,14 @@ describe('background policy gate orchestration', () => {
     for (const r of rejected) {
       const reason = (r as PromiseRejectedResult).reason as {
         name: string;
-        denial: { reason: string };
+        denial: { reason: string; capability?: string };
       };
       expect(reason.name).toBe('PolicyDeniedError');
-      expect(reason.denial.reason).toBe('origin_not_approved');
+      expect(reason.denial.reason).toBe('approval_required');
+      expect(reason.denial.capability).toBe('submit');
     }
+    // Only the command that consumed the grant reached the content script.
+    expect(sentToContentScript).toHaveLength(1);
 
     const stored = store.get('policyState') as { grants: unknown[] };
     expect(stored.grants).toHaveLength(0);
@@ -596,7 +749,6 @@ describe('background policy gate orchestration', () => {
         {
           capability: 'sensitive-field',
           expiresAt: Date.now() + HOUR,
-          singleUse: true,
         },
       ],
     });
@@ -728,15 +880,12 @@ describe('takeover covers the whole dispatch path', () => {
       origins: { [APPROVED]: 'always' },
       grants: [
         {
-          capability: 'origin',
-          origin: APPROVED,
+          capability: 'submit',
           expiresAt: Date.now() + HOUR,
-          singleUse: true,
         },
         {
           capability: 'sensitive-field',
           expiresAt: Date.now() + HOUR,
-          singleUse: true,
         },
       ],
     });
@@ -822,10 +971,9 @@ describe('takeover covers the whole dispatch path', () => {
     // actually shipped a blank tab into the user's browser.
     expect(createdTabs).toHaveLength(0);
     expect(sentToContentScript).toHaveLength(0);
-    // tab:list's handler queries with `{}`. The gate's own screenshot probe
-    // uses {windowId, active:true}, which legitimately runs *before* the
-    // decision, so match on the handler's exact call rather than "no query".
-    expect(queriedTabs).not.toContainEqual({});
+    // No handler ran, and the gate no longer probes the window's active tab
+    // for screenshot (ADR-0071) — so nothing queried at all.
+    expect(queriedTabs).toHaveLength(0);
   });
 
   it('leaves the pre-approved grants unconsumed while takeover is active', async () => {
@@ -1425,36 +1573,6 @@ describe('history landings answer with the URL that resulted', () => {
 // the side panel's promise would hang, and the takeover switch would flip back
 // to "human assist active" while storage said the agent had the browser.
 describe('policy_op through the real service-worker listener', () => {
-  const listener = () => serviceWorkerListener;
-
-  // What the side panel looks like to the worker: one of the extension's own
-  // pages. The sender check rejects anything else, so every policy_op test
-  // here has to present a real one or it is testing the rejection path.
-  const extensionPageSender = {
-    id: 'test',
-    url: 'chrome-extension://test/sidepanel.html',
-  };
-
-  function sendPolicyOp(op: unknown): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error('policy_op was never answered')),
-        1000,
-      );
-      const kept = listener()?.(
-        { type: 'policy_op', op },
-        extensionPageSender,
-        (response?: unknown) => {
-          clearTimeout(timer);
-          resolve(response);
-        },
-      );
-      // Returning true is what keeps the message channel open for an async
-      // response; returning falsy would close it before the handler replied.
-      expect(kept).toBe(true);
-    });
-  }
-
   beforeEach(() => {
     store.set('policyState', { takeover: false, origins: {} });
   });
@@ -1514,7 +1632,7 @@ describe('policy_op through the real service-worker listener', () => {
 
     const response = (await sendPolicyOp({
       op: 'denial_action',
-      action: 'approve-always',
+      action: 'approve-read-write-always',
       targetKey: 'approval_required||click',
     })) as { status: string; error: string };
 
@@ -1527,10 +1645,12 @@ describe('policy_op through the real service-worker listener', () => {
     // panel and the settings page) acting at once must not lose an update.
     // Each op is a read-modify-write of the same object, so unserialized
     // they would restore each other's fields — which is how a consumed
-    // singleUse grant came back to life.
+    // one-shot grant came back to life.
     store.set('policyState', {
       takeover: false,
-      origins: { 'https://a.example': 'always' },
+      origins: {
+        'https://a.example': { read: 'always', write: 'always' },
+      },
       blockedOrigins: [],
       recentDenials: [
         {
@@ -1548,7 +1668,7 @@ describe('policy_op through the real service-worker listener', () => {
     const [approve, block] = (await Promise.all([
       sendPolicyOp({
         op: 'denial_action',
-        action: 'approve-always',
+        action: 'approve-read-write-always',
         targetKey: 'origin_not_approved|https://b.example|click',
       }),
       sendPolicyOp({ op: 'add_block', entry: 'evil.example' }),
@@ -1558,13 +1678,71 @@ describe('policy_op through the real service-worker listener', () => {
     expect(block.status).toBe('ok');
 
     const stored = store.get('policyState') as {
-      origins: Record<string, string>;
+      origins: Record<string, { read?: string; write?: string }>;
       blockedOrigins: string[];
     };
     // Both writes survived, whatever order the queue ran them in.
-    expect(stored.origins['https://a.example']).toBe('always');
-    expect(stored.origins['https://b.example']).toBe('always');
+    expect(stored.origins['https://a.example']).toEqual({
+      read: 'always',
+      write: 'always',
+    });
+    expect(stored.origins['https://b.example']).toEqual({
+      read: 'always',
+      write: 'always',
+    });
     expect(stored.blockedOrigins).toContain('evil.example');
+  });
+
+  it('revoking one grant level makes only that level ask again', async () => {
+    store.set('policyState', {
+      takeover: false,
+      permissionMode: 'strict',
+      origins: {
+        'https://a.example': { read: 'always', write: 'always' },
+      },
+    });
+    tabUrls.set(1, 'https://a.example/page');
+
+    const revoked = (await sendPolicyOp({
+      op: 'revoke_grant',
+      origin: 'https://a.example',
+      level: 'read',
+    })) as {
+      status: string;
+      data: { origins: Record<string, { read?: string; write?: string }> };
+    };
+
+    expect(revoked.status).toBe('ok');
+    expect(revoked.data.origins['https://a.example']).toEqual({
+      write: 'always',
+    });
+
+    const outcome = async (command: CommandType): Promise<string> => {
+      try {
+        await handleCommand(
+          makeCommand(
+            command,
+            1,
+            command === 'click' ? { selector: '#a' } : {},
+          ),
+        );
+        return 'allowed';
+      } catch (err) {
+        return (
+          (err as { denial?: { reason?: string } }).denial?.reason ?? 'error'
+        );
+      }
+    };
+
+    expect(await outcome('gettext')).toBe('origin_not_approved');
+    expect(await outcome('click')).toBe('allowed');
+
+    await sendPolicyOp({
+      op: 'revoke_grant',
+      origin: 'https://a.example',
+      level: 'write',
+    });
+    expect(await outcome('click')).toBe('origin_not_approved');
   });
 
   it('answers with an error when the storage write itself fails', async () => {
@@ -1608,7 +1786,7 @@ describe('policy_op through the real service-worker listener', () => {
     });
     await sendPolicyOp({
       op: 'denial_action',
-      action: 'approve-always',
+      action: 'approve-read-write-always',
       targetKey: 'approval_required||click',
     });
 
@@ -1622,19 +1800,12 @@ describe('policy_op through the real service-worker listener', () => {
   });
 });
 
-// The withdrawal above is fail-closed but not free: the gate consumed and
-// persisted the grant before the re-check ran, so a command the re-check then
-// refuses has spent a one-shot approval without ever reaching the page. The
-// surrounding test uses `click`, which consumes nothing, so this interaction
-// was invisible until it was written down.
-//
-// Refunding is not the fix — consumption is what makes a grant
-// un-double-spendable, and putting it back after an await would resurrect one
-// a concurrent command is entitled to believe is gone. So the behaviour is
-// pinned instead: one-shot means one attempt, and the wrong direction to fail
-// in, which is worth a test precisely because it is easy to "fix" later
-// without noticing what the fix would re-open.
-describe('a withdrawn command has still spent its grant', () => {
+// Consumption is on the command's success path (ADR-0073). A command refused
+// at the execution point — the Takeover re-check above, or the sensitive-field
+// recheck below — has not executed, so it must not spend the human's one-shot
+// approval; neither must a command that fails on its own. The approval stays
+// available for the retry until it succeeds or its TTL expires.
+describe('a withdrawn command keeps its grant', () => {
   const APPROVED = 'https://approved.site';
 
   beforeEach(() => {
@@ -1649,7 +1820,7 @@ describe('a withdrawn command has still spent its grant', () => {
     preflightResult = { sensitive: true };
   });
 
-  it('burns a one-shot sensitive-field grant without reaching the page', async () => {
+  it('keeps a one-shot sensitive-field grant when the takeover re-check refuses the command', async () => {
     store.set('policyState', {
       takeover: false,
       origins: { [APPROVED]: 'always' },
@@ -1657,20 +1828,17 @@ describe('a withdrawn command has still spent its grant', () => {
         {
           capability: 'sensitive-field',
           expiresAt: Date.now() + 60 * 60 * 1000,
-          singleUse: true,
         },
       ],
     });
 
-    // The user engages takeover after the gate has already consumed, but
-    // before the command would have been dispatched.
+    // The user engages takeover after the gate has allowed, but before the
+    // command would have been dispatched.
     //
-    // The hook must SPREAD the state it is replacing. This used to set a fresh
-    // object literal with no `grants` key at all, which made the assertion
-    // below read `?? []` on an object that had never held a grant — so it
-    // passed even with the gate's consumption branch deleted outright, which
-    // is the stronger half of the claim it was making. Spreading keeps the
-    // consumed array visible as an empty one, which is what "burned" means.
+    // The hook must SPREAD the state it is replacing: a fresh object literal
+    // with no `grants` key would make the assertion read `?? []` on an object
+    // that had never held a grant, so it would pass even with consumption
+    // broken. Spreading keeps the live grant array visible.
     onNthStorageRead = {
       n: 1,
       run: () => {
@@ -1688,19 +1856,12 @@ describe('a withdrawn command has still spent its grant', () => {
     expect(failure?.denial?.reason).toBe('human_assist_active');
     // Never dispatched — the control worked.
     expect(sentToContentScript).toHaveLength(0);
-    // And the grant is spent anyway. This is the assertion that makes the
-    // behaviour a decision: it fails if someone "fixes" the asymmetry by
-    // refunding, which is the fix that would re-open double-spend, and it
-    // fails if the gate stops consuming at all. Verified: with the
-    // consumption branch removed from `decideWithState`, this is red.
+    // The refusal came before any execution, so the approval is still there.
     const stored = store.get('policyState') as { grants?: unknown[] };
-    expect(stored.grants ?? []).toHaveLength(0);
+    expect(stored.grants ?? []).toHaveLength(1);
   });
 
-  it('leaves the grant alone when the re-check does not fire', async () => {
-    // The direction that would be a real regression: a healthy command must
-    // still be able to spend exactly one grant, and a second identical
-    // command must be denied.
+  it('consumes the grant on success, so a second attempt is denied', async () => {
     store.set('policyState', {
       takeover: false,
       origins: { [APPROVED]: 'always' },
@@ -1708,7 +1869,6 @@ describe('a withdrawn command has still spent its grant', () => {
         {
           capability: 'sensitive-field',
           expiresAt: Date.now() + 60 * 60 * 1000,
-          singleUse: true,
         },
       ],
     });
@@ -1731,6 +1891,142 @@ describe('a withdrawn command has still spent its grant', () => {
       (err: Error & { denial?: { reason: string } }) => err,
     );
     expect(second?.denial?.reason).toBe('approval_required');
+  });
+});
+
+// ADR-0073: one approval means one *successful* execution. A failed command
+// can be retried under the same grant until it succeeds or the 5-minute TTL
+// elapses; an explicit one-shot origin grant no longer exists at all.
+describe('a one-shot grant is consumed on success (ADR-0073)', () => {
+  const APPROVED = 'https://approved.site';
+
+  beforeEach(() => {
+    store.set('policyState', {
+      takeover: false,
+      origins: { [APPROVED]: 'always' },
+    });
+    tabUrls.set(1, `${APPROVED}/form`);
+    preflightResult = { sensitive: true };
+  });
+
+  function sensitiveGrant(expiresAt = Date.now() + HOUR) {
+    return { capability: 'sensitive-field', expiresAt };
+  }
+
+  it('keeps the grant when the command fails and consumes it on the retry that succeeds', async () => {
+    store.set('policyState', {
+      takeover: false,
+      origins: { [APPROVED]: 'always' },
+      grants: [sensitiveGrant()],
+    });
+    let attempts = 0;
+    contentScriptResponse = async (message) => {
+      attempts += 1;
+      if (attempts === 1) return { status: 'error', error: 'page error' };
+      return defaultContentScriptResponse(message);
+    };
+
+    const failed = await handleCommand(
+      makeCommand('type', 1, { selector: '#pw', text: 'x' }),
+    ).then(
+      () => null,
+      (err: Error) => err,
+    );
+    expect(failed).toBeInstanceOf(Error);
+    // The failed attempt did not spend the approval.
+    let stored = store.get('policyState') as { grants?: unknown[] };
+    expect(stored.grants ?? []).toHaveLength(1);
+
+    const result = await handleCommand(
+      makeCommand('type', 1, { selector: '#pw', text: 'x' }),
+    );
+    expect(result).toEqual({
+      typed: 'x',
+      url_changed: false,
+      target_intact: true,
+      value_read_back: true,
+    });
+    stored = store.get('policyState') as { grants?: unknown[] };
+    expect(stored.grants ?? []).toHaveLength(0);
+    expect(sentToContentScript).toHaveLength(2);
+  });
+
+  it('keeps the grant when the execution-time sensitive-field recheck refuses, then consumes on a clean retry', async () => {
+    store.set('policyState', {
+      takeover: false,
+      origins: { [APPROVED]: 'always' },
+      grants: [sensitiveGrant()],
+    });
+    contentScriptResponse = async () => ({
+      status: 'error',
+      error: SENSITIVE_FIELD_RECHECK_ERROR,
+    });
+
+    const failure = await handleCommand(
+      makeCommand('type', 1, { selector: '#pw', text: 'x' }),
+    ).then(
+      () => null,
+      (
+        err: Error & {
+          name?: string;
+          denial?: { reason: string; capability?: string };
+        },
+      ) => err,
+    );
+    expect(failure?.name).toBe('PolicyDeniedError');
+    expect(failure?.denial?.reason).toBe('approval_required');
+    expect(failure?.denial?.capability).toBe('sensitive-field');
+    let stored = store.get('policyState') as { grants?: unknown[] };
+    expect(stored.grants ?? []).toHaveLength(1);
+
+    contentScriptResponse = defaultContentScriptResponse;
+    await handleCommand(makeCommand('type', 1, { selector: '#pw', text: 'x' }));
+    stored = store.get('policyState') as { grants?: unknown[] };
+    expect(stored.grants ?? []).toHaveLength(0);
+  });
+
+  it('ignores a grant past its TTL and does not spend it', async () => {
+    store.set('policyState', {
+      takeover: false,
+      origins: { [APPROVED]: 'always' },
+      grants: [sensitiveGrant(Date.now() - 1)],
+    });
+
+    const failure = await handleCommand(
+      makeCommand('type', 1, { selector: '#pw', text: 'x' }),
+    ).then(
+      () => null,
+      (err: Error & { denial?: { reason: string } }) => err,
+    );
+    expect(failure?.denial?.reason).toBe('approval_required');
+    expect(sentToContentScript).toHaveLength(0);
+
+    const stored = store.get('policyState') as { grants?: unknown[] };
+    expect(stored.grants ?? []).toHaveLength(1);
+  });
+
+  it('does not honour a one-shot origin grant', async () => {
+    tabUrls.set(1, 'https://unapproved.site/page');
+    store.set('policyState', {
+      takeover: false,
+      origins: {},
+      grants: [
+        {
+          capability: 'origin',
+          origin: 'https://unapproved.site',
+          expiresAt: Date.now() + HOUR,
+        },
+      ],
+    });
+
+    const failure = await handleCommand(makeCommand('click', 1)).then(
+      () => null,
+      (err: Error & { denial?: { reason: string } }) => err,
+    );
+    expect(failure?.denial?.reason).toBe('origin_not_approved');
+    expect(sentToContentScript).toHaveLength(0);
+    const stored = store.get('policyState') as { grants?: unknown[] };
+    expect(stored.grants ?? []).toHaveLength(1);
   });
 });
 
@@ -1799,8 +2095,8 @@ describe('assertTakeoverUnchanged on its own', () => {
   });
 
   it('consumes nothing', async () => {
-    // It must not be able to spend a grant. decideWithState only writes when
-    // a decision carries `consume`, and takeoverDenied never does — so a
+    // It must not be able to spend a grant. decideWithState only evaluates;
+    // consumption lives in the executor's success path (ADR-0073) — so a
     // re-check that could consume would be a second way to drain one-shot
     // approvals, from a place with no gate in front of it.
     store.set('policyState', {
@@ -1810,7 +2106,6 @@ describe('assertTakeoverUnchanged on its own', () => {
         {
           capability: 'sensitive-field',
           expiresAt: Date.now() + 60_000,
-          singleUse: true,
         },
       ],
     });
@@ -2140,31 +2435,546 @@ describe('the worker rejects privileged messages from a non-extension sender', (
   });
 });
 
-describe('the gate reads a dismissed stance (ADR-0040)', () => {
+describe('origin grant levels at the gate (ADR-0070)', () => {
+  const ORIGIN = 'https://granted.site';
+  const TAB = 1;
+  const READ_LEVEL_COMMANDS: CommandType[] = [
+    'navigate',
+    'tab:new',
+    'snapshot',
+    'gettext',
+    'gethtml',
+  ];
+  const WRITE_LEVEL_COMMANDS: CommandType[] = [
+    'click',
+    'type',
+    'select',
+    'scroll',
+    'hover',
+  ];
+  const MODES = ['strict', 'standard', 'relaxed'] as const;
+
+  function paramsFor(command: CommandType): Record<string, unknown> {
+    if (command === 'navigate') return { url: `${ORIGIN}/page` };
+    if (command === 'tab:new') return { url: `${ORIGIN}/new` };
+    if (command === 'type') return { selector: '#a', text: 'x' };
+    if (command === 'select') return { selector: '#a', value: 'v' };
+    if (command === 'scroll') return { selector: '#a', direction: 'down' };
+    if (command === 'hover' || command === 'gettext' || command === 'gethtml') {
+      return { selector: '#a' };
+    }
+    if (command === 'click') return { selector: '#a' };
+    return {};
+  }
+
+  beforeEach(() => {
+    store.clear();
+    tabUrls.clear();
+    tabUrls.set(TAB, `${ORIGIN}/page`);
+    tabStatuses.set(TAB, 'complete');
+    preflightResult = { sensitive: false };
+  });
+
+  for (const scope of ['session', 'always'] as const) {
+    it(`a read grant (${scope}) covers the whole read safety level and no write`, async () => {
+      store.set('policyState', {
+        permissionMode: 'strict',
+        origins: { [ORIGIN]: { read: scope } },
+      });
+
+      for (const command of READ_LEVEL_COMMANDS) {
+        expect({
+          command,
+          outcome: await outcome(command, paramsFor(command)),
+        }).toEqual({ command, outcome: 'allowed' });
+      }
+      for (const command of WRITE_LEVEL_COMMANDS) {
+        expect({
+          command,
+          outcome: await outcome(command, paramsFor(command)),
+        }).toEqual({ command, outcome: 'origin_not_approved' });
+      }
+    });
+
+    it(`a write grant (${scope}) covers the whole write safety level and no read`, async () => {
+      store.set('policyState', {
+        permissionMode: 'strict',
+        origins: { [ORIGIN]: { write: scope } },
+      });
+
+      for (const command of WRITE_LEVEL_COMMANDS) {
+        expect({
+          command,
+          outcome: await outcome(command, paramsFor(command)),
+        }).toEqual({ command, outcome: 'allowed' });
+      }
+      for (const command of READ_LEVEL_COMMANDS) {
+        expect({
+          command,
+          outcome: await outcome(command, paramsFor(command)),
+        }).toEqual({ command, outcome: 'origin_not_approved' });
+      }
+    });
+  }
+
+  it('asks for a missing write level in strict and standard, and stays silent in relaxed', async () => {
+    for (const mode of MODES) {
+      store.set('policyState', {
+        permissionMode: mode,
+        origins: { [ORIGIN]: { read: 'always' } },
+      });
+      expect({
+        mode,
+        outcome: await outcome('click', { selector: '#a' }),
+      }).toEqual({
+        mode,
+        outcome: mode === 'relaxed' ? 'allowed' : 'origin_not_approved',
+      });
+    }
+  });
+
+  it('asks for an unanswered read level only in strict', async () => {
+    for (const mode of MODES) {
+      store.set('policyState', {
+        permissionMode: mode,
+        origins: { [ORIGIN]: { write: 'always' } },
+      });
+      expect({
+        mode,
+        outcome: await outcome('gettext', { selector: '#a' }),
+      }).toEqual({
+        mode,
+        outcome: mode === 'strict' ? 'origin_not_approved' : 'allowed',
+      });
+    }
+  });
+
+  it('a granted level runs silent in every mode', async () => {
+    for (const mode of MODES) {
+      store.set('policyState', {
+        permissionMode: mode,
+        origins: { [ORIGIN]: { read: 'always', write: 'always' } },
+      });
+      expect({
+        mode,
+        read: await outcome('gettext', { selector: '#a' }),
+        write: await outcome('click', { selector: '#a' }),
+      }).toEqual({ mode, read: 'allowed', write: 'allowed' });
+    }
+  });
+
+  it('keeps submit, sensitive fields and closing a human tab outside both levels in every mode', async () => {
+    for (const mode of MODES) {
+      store.set('policyState', {
+        permissionMode: mode,
+        origins: { [ORIGIN]: { read: 'always', write: 'always' } },
+      });
+
+      expect({
+        mode,
+        outcome: await outcome('type', {
+          selector: '#form',
+          text: 'x',
+          submit: true,
+        }),
+      }).toEqual({ mode, outcome: 'approval_required' });
+
+      preflightResult = { sensitive: true };
+      expect({
+        mode,
+        outcome: await outcome('type', { selector: '#pw', text: 'x' }),
+      }).toEqual({ mode, outcome: 'approval_required' });
+      preflightResult = { sensitive: false };
+
+      expect({
+        mode,
+        outcome: await outcome('tab:close', { tabId: TAB }),
+      }).toEqual({ mode, outcome: 'action_out_of_scope' });
+    }
+  });
+
+  it('upgrades a legacy origin entry to read+write without revoking or widening', async () => {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      origins: { [ORIGIN]: 'always' },
+    });
+    expect(await outcome('gettext', { selector: '#a' })).toBe('allowed');
+    expect(await outcome('click', { selector: '#a' })).toBe('allowed');
+  });
+
+  it('a granted level outranks a stale dismissed stance for the same command', async () => {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      origins: { [ORIGIN]: { read: 'always' } },
+      ignoredOrigins: {
+        [ORIGIN]: [{ command: 'gettext', capability: 'origin' }],
+      },
+    });
+    expect(await outcome('gettext', { selector: '#a' })).toBe('allowed');
+  });
+
+  it('keeps deny, blocklist, protected contexts, unknown commands and takeover hard in every mode', async () => {
+    for (const mode of MODES) {
+      store.set('policyState', {
+        permissionMode: mode,
+        deniedOrigins: { [ORIGIN]: 'always' },
+      });
+      expect({
+        mode,
+        outcome: await outcome('click', { selector: '#a' }),
+      }).toEqual({
+        mode,
+        outcome: 'origin_denied',
+      });
+
+      store.set('policyState', { permissionMode: mode, origins: {} });
+      tabUrls.set(TAB, 'https://chromewebstore.google.com/');
+      expect({
+        mode,
+        outcome: await outcome('click', { selector: '#a' }),
+      }).toEqual({
+        mode,
+        outcome: 'origin_blocked',
+      });
+
+      tabUrls.set(TAB, 'chrome://settings/');
+      expect({
+        mode,
+        outcome: await outcome('click', { selector: '#a' }),
+      }).toEqual({
+        mode,
+        outcome: 'origin_blocked',
+      });
+
+      tabUrls.set(TAB, `${ORIGIN}/page`);
+      expect({
+        mode,
+        outcome: await outcome('wipeHistory' as CommandType),
+      }).toEqual({ mode, outcome: 'unknown_command' });
+
+      store.set('policyState', {
+        permissionMode: mode,
+        takeover: true,
+        origins: { [ORIGIN]: { read: 'always', write: 'always' } },
+      });
+      expect({
+        mode,
+        outcome: await outcome('click', { selector: '#a' }),
+      }).toEqual({
+        mode,
+        outcome: 'human_assist_active',
+      });
+    }
+  });
+});
+
+// A grant the human creates by hand in the Origins panel (ADR-0070). Driven
+// through the real policy_op listener and then through command dispatch, so
+// this pins what the panel entry point promises: after adding a level by hand
+// it runs silent in every mode, the other level is unaffected, and the added
+// grant is the state the panel and policy:status both report.
+describe('a hand-added grant at the gate (ADR-0070)', () => {
+  const ORIGIN = 'https://manual.site';
+  const TAB = 1;
+  const MODES = ['strict', 'standard', 'relaxed'] as const;
+
+  beforeEach(() => {
+    store.clear();
+    tabUrls.set(TAB, `${ORIGIN}/page`);
+    tabStatuses.set(TAB, 'complete');
+    preflightResult = { sensitive: false };
+  });
+
+  for (const scope of ['session', 'always'] as const) {
+    it(`runs an added read level silently in every mode, leaving write to the mode (${scope})`, async () => {
+      for (const mode of MODES) {
+        store.set('policyState', { permissionMode: mode });
+        const added = (await sendPolicyOp({
+          op: 'add_grant',
+          origin: ORIGIN,
+          level: 'read',
+          scope,
+        })) as { status: string };
+        expect(added.status).toBe('ok');
+        expect({
+          mode,
+          read: await outcome('gettext', { selector: '#a' }),
+          write: await outcome('click', { selector: '#a' }),
+        }).toEqual({
+          mode,
+          read: 'allowed',
+          write: mode === 'relaxed' ? 'allowed' : 'origin_not_approved',
+        });
+      }
+    });
+
+    it(`runs an added write level silently in every mode, leaving read to the mode (${scope})`, async () => {
+      for (const mode of MODES) {
+        store.set('policyState', { permissionMode: mode });
+        const added = (await sendPolicyOp({
+          op: 'add_grant',
+          origin: ORIGIN,
+          level: 'write',
+          scope,
+        })) as { status: string };
+        expect(added.status).toBe('ok');
+        expect({
+          mode,
+          read: await outcome('gettext', { selector: '#a' }),
+          write: await outcome('click', { selector: '#a' }),
+        }).toEqual({
+          mode,
+          read: mode === 'strict' ? 'origin_not_approved' : 'allowed',
+          write: 'allowed',
+        });
+      }
+    });
+  }
+
+  it('clears a denial of the origin so the added grant takes effect', async () => {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      deniedOrigins: { [ORIGIN]: 'always' },
+    });
+    expect(await outcome('click', { selector: '#a' })).toBe('origin_denied');
+
+    await sendPolicyOp({
+      op: 'add_grant',
+      origin: ORIGIN,
+      level: 'write',
+      scope: 'always',
+    });
+
+    expect(await outcome('click', { selector: '#a' })).toBe('allowed');
+    expect(
+      (store.get('policyState') as PolicyState).deniedOrigins[ORIGIN],
+    ).toBeUndefined();
+  });
+
+  it('shows the added grant in the panel exactly as policy:status reports it', async () => {
+    const response = (await sendPolicyOp({
+      op: 'add_grant',
+      origin: ORIGIN,
+      level: 'read',
+      scope: 'session',
+    })) as { status: string; data: PolicyState };
+    expect(response.status).toBe('ok');
+
+    const panel = renderToStaticMarkup(
+      createElement(OriginsPanel, {
+        origins: response.data.origins,
+        deniedOrigins: response.data.deniedOrigins,
+        ignoredOrigins: response.data.ignoredOrigins,
+        onRevokeGrant: () => {},
+        onRemoveDenied: () => {},
+        onRevokeStance: () => {},
+        onAddGrant: () => {},
+      }),
+    );
+    expect(panel).toContain(`${ORIGIN} — read (session)`);
+    expect(panel).not.toContain(`${ORIGIN} — write (`);
+
+    const status = (await handleCommand(
+      makeCommand('policy:status', 0, { origin: ORIGIN }),
+    )) as unknown as Record<string, unknown>;
+    expect(status).toEqual({
+      origin: ORIGIN,
+      read: 'session',
+      write: 'none',
+      permissionMode: 'strict',
+    });
+  });
+});
+
+describe('screenshot photographs an Agent tab (ADR-0071)', () => {
+  const ORIGIN = 'https://granted.site';
+  const HUMAN_TAB = 1;
+  const AGENT_TAB = 2;
+  const MODES = ['strict', 'standard', 'relaxed'] as const;
+
+  function state(overrides: Record<string, unknown> = {}): void {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      origins: { [ORIGIN]: { read: 'always' } },
+      agentTabs: [AGENT_TAB],
+      ...overrides,
+    });
+  }
+
+  beforeEach(() => {
+    tabUrls.set(HUMAN_TAB, `${ORIGIN}/human`);
+    tabUrls.set(AGENT_TAB, `${ORIGIN}/agent`);
+    activeTabByWindow.set(1, HUMAN_TAB);
+  });
+
+  it('runs silent on an Agent tab with a Read grant, selects it first and leaves it selected', async () => {
+    for (const mode of MODES) {
+      store.clear();
+      activeTabByWindow.set(1, HUMAN_TAB);
+      tabUpdates.length = 0;
+      capturedWindows.length = 0;
+      state({ permissionMode: mode });
+
+      const outcome = await screenshotAttempt(AGENT_TAB);
+
+      expect(outcome).toEqual({
+        ok: true,
+        result: { dataUrl: `data:image/png;base64,tab-${AGENT_TAB}` },
+      });
+      // Selected before the capture (the captured data names the agent tab),
+      // and not restored afterwards.
+      expect(tabUpdates).toEqual([
+        { tabId: AGENT_TAB, props: { active: true } },
+      ]);
+      expect(activeTabByWindow.get(1)).toBe(AGENT_TAB);
+      const stored = store.get('policyState') as {
+        recentDenials?: unknown[];
+      };
+      expect(stored.recentDenials ?? []).toHaveLength(0);
+    }
+  });
+
+  it('asks every time on a human tab, even with a Read grant', async () => {
+    for (const mode of MODES) {
+      store.clear();
+      tabUpdates.length = 0;
+      capturedWindows.length = 0;
+      state({
+        permissionMode: mode,
+        origins: { [ORIGIN]: { read: 'always', write: 'always' } },
+      });
+
+      const outcome = await screenshotAttempt(HUMAN_TAB);
+
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.err.name).toBe('PolicyDeniedError');
+        expect(outcome.err.denial?.reason).toBe('action_out_of_scope');
+        expect(outcome.err.denial?.capability).toBe('screenshot');
+      }
+      expect(capturedWindows).toHaveLength(0);
+      expect(tabUpdates).toHaveLength(0);
+      expect(activeTabByWindow.get(1)).toBe(HUMAN_TAB);
+    }
+  });
+
+  it('asks on an Agent tab whose origin has no Read grant', async () => {
+    const cases: Record<
+      string,
+      { read?: 'session' | 'always'; write?: 'session' | 'always' }
+    >[] = [{}, { [ORIGIN]: { write: 'always' } }];
+    for (const origins of cases) {
+      store.clear();
+      capturedWindows.length = 0;
+      state({ origins });
+
+      const outcome = await screenshotAttempt(AGENT_TAB);
+
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.err.denial?.reason).toBe('action_out_of_scope');
+        expect(outcome.err.denial?.capability).toBe('screenshot');
+      }
+      expect(capturedWindows).toHaveLength(0);
+    }
+  });
+
+  it('lets a one-shot screenshot grant pass a non-silent capture once and consumes it', async () => {
+    state({
+      agentTabs: [],
+      grants: [
+        {
+          capability: 'screenshot',
+          origin: ORIGIN,
+          expiresAt: Date.now() + HOUR,
+        },
+      ],
+    });
+
+    const outcome = await screenshotAttempt(HUMAN_TAB);
+
+    expect(outcome).toEqual({
+      ok: true,
+      result: { dataUrl: `data:image/png;base64,tab-${HUMAN_TAB}` },
+    });
+    const stored = store.get('policyState') as { grants: unknown[] };
+    expect(stored.grants).toHaveLength(0);
+  });
+
+  it('hard-denies a denied origin and offers no one-shot grant', async () => {
+    for (const mode of MODES) {
+      store.clear();
+      capturedWindows.length = 0;
+      state({
+        permissionMode: mode,
+        origins: {},
+        deniedOrigins: { [ORIGIN]: 'always' },
+        grants: [
+          {
+            capability: 'screenshot',
+            origin: ORIGIN,
+            expiresAt: Date.now() + HOUR,
+          },
+        ],
+      });
+
+      const outcome = await screenshotAttempt(AGENT_TAB);
+
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.err.denial?.reason).toBe('origin_denied');
+        // No capability means the card cannot mint a one-shot approval.
+        expect(outcome.err.denial?.capability).toBeUndefined();
+      }
+      expect(capturedWindows).toHaveLength(0);
+      const stored = store.get('policyState') as { grants: unknown[] };
+      expect(stored.grants).toHaveLength(1);
+    }
+  });
+
+  it('keeps the { dataUrl } result shape and the empty-capture failure', async () => {
+    state();
+    const ok = await screenshotAttempt(AGENT_TAB);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(Object.keys(ok.result)).toEqual(['dataUrl']);
+
+    captureDataUrl = '';
+    const failed = await screenshotAttempt(AGENT_TAB);
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) {
+      expect(failed.err.message).toBe(
+        'Unable to capture screenshot: tab must be active in a visible window',
+      );
+    }
+  });
+});
+
+describe('the gate reads a dismissed stance (ADR-0072)', () => {
   const ORIGIN = 'https://unapproved.site';
   const TAB = 1;
 
-  function stance(overrides: { command?: string; mode?: string } = {}): void {
+  // The stance a closed origin card leaves: keyed on origin, command and
+  // capability, deliberately with no Permission mode (ADR-0072).
+  function stance(
+    overrides: {
+      command?: string;
+      capability?: string;
+      mode?: string;
+      extra?: Record<string, unknown>;
+    } = {},
+  ): void {
     store.set('policyState', {
       permissionMode: overrides.mode ?? 'standard',
       ignoredOrigins: {
         [ORIGIN]: [
           {
             command: overrides.command ?? 'click',
-            mode: overrides.mode ?? 'standard',
+            capability: overrides.capability ?? 'origin',
           },
         ],
       },
+      ...overrides.extra,
     });
-  }
-
-  async function denialReason(): Promise<string> {
-    try {
-      await handleCommand(makeCommand('click', TAB));
-      throw new Error('expected the command to be denied');
-    } catch (err) {
-      return (err as { denial?: { reason: string } }).denial?.reason ?? 'none';
-    }
   }
 
   beforeEach(() => {
@@ -2173,47 +2983,379 @@ describe('the gate reads a dismissed stance (ADR-0040)', () => {
     tabUrls.set(TAB, `${ORIGIN}/page`);
   });
 
-  it('answers as ignored when the command and the mode both match', async () => {
-    stance();
-    expect(await denialReason()).toBe('origin_ignored');
+  it('answers a retry under a stance as dismissed, in any gated mode', async () => {
+    for (const mode of ['strict', 'standard'] as const) {
+      stance({ mode });
+      const outcome = await gateAttempt('click');
+      expect({
+        mode,
+        ok: outcome.ok,
+        reason: outcome.reason,
+        capability: outcome.capability,
+      }).toEqual({
+        mode,
+        ok: false,
+        reason: 'request_dismissed',
+        capability: 'origin',
+      });
+      // The agent is told the human did not approve and not to repeat it.
+      expect(outcome.message).toMatch(/did not approve/i);
+      expect(outcome.message).toMatch(/do not repeat/i);
+    }
   });
 
-  it('asks again in a stricter mode than the one the stance was given in', async () => {
-    // The key carries the mode (ADR-0040): a dismissal at standard is not a
-    // statement about strict, so the human gets asked there.
-    stance({ mode: 'standard' });
+  it('a read grant leaves a write command dismissal standing at the gate', async () => {
     store.set('policyState', {
       permissionMode: 'strict',
-      ignoredOrigins: { [ORIGIN]: [{ command: 'click', mode: 'standard' }] },
+      ignoredOrigins: {
+        [ORIGIN]: [{ command: 'click', capability: 'origin' }],
+      },
+      recentDenials: [
+        {
+          reason: 'origin_not_approved',
+          command: 'click',
+          origin: ORIGIN,
+          mode: 'strict',
+        },
+      ],
     });
-    expect(await denialReason()).toBe('origin_not_approved');
+
+    await sendPolicyOp({
+      op: 'denial_action',
+      action: 'approve-read-always',
+      targetKey: `origin_not_approved|${ORIGIN}|click`,
+    });
+
+    expect((await gateAttempt('click')).reason).toBe('request_dismissed');
+  });
+
+  it('keeps the stance across a Permission mode change', async () => {
+    // ADR-0072 drops the mode from the key: a dismissal made in standard
+    // still holds after switching to strict, instead of asking again.
+    stance({ mode: 'standard' });
+    await sendPolicyOp({ op: 'set_permission_mode', mode: 'strict' });
+    expect((await gateAttempt('click')).reason).toBe('request_dismissed');
   });
 
   it('asks again for a command the stance does not cover', async () => {
     stance({ command: 'tab:new' });
-    expect(await denialReason()).toBe('origin_not_approved');
+    expect((await gateAttempt('click')).reason).toBe('origin_not_approved');
   });
 
-  it('still raises the card, so the human can change their mind', async () => {
+  it('raises no card and adds nothing to the badge', async () => {
     stance();
-    await denialReason();
+    await gateAttempt('click');
 
     const stored = store.get('policyState') as {
-      recentDenials: { reason: string; origin?: string }[];
+      recentDenials?: { reason: string }[];
     };
-    expect(stored.recentDenials).toHaveLength(1);
-    expect(stored.recentDenials[0].reason).toBe('origin_ignored');
-    expect(stored.recentDenials[0].origin).toBe(ORIGIN);
+    expect(stored.recentDenials ?? []).toEqual([]);
+    expect(lastBadgeText).toEqual({ text: '' });
   });
 
   it('lets a denial outrank the stance', async () => {
-    stance();
+    stance({
+      extra: {
+        deniedOrigins: { [ORIGIN]: 'always' },
+      },
+    });
+    expect((await gateAttempt('click')).reason).toBe('origin_denied');
+  });
+
+  it('closing an origin card writes a stance; revoking it brings the card back', async () => {
+    store.set('policyState', { permissionMode: 'strict' });
+    expect((await gateAttempt('click')).reason).toBe('origin_not_approved');
+    expect(lastBadgeText).toEqual({ text: '1' });
+
+    await sendPolicyOp({
+      op: 'denial_action',
+      action: 'dismiss',
+      targetKey: `origin_not_approved|${ORIGIN}|click`,
+    });
+    const dismissed = store.get('policyState') as PolicyState;
+    expect(dismissed.recentDenials).toEqual([]);
+    expect(dismissed.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'click', capability: 'origin' },
+    ]);
+
+    // The retry under the stance raises no card and no badge count.
+    expect((await gateAttempt('click')).reason).toBe('request_dismissed');
+    expect((store.get('policyState') as PolicyState).recentDenials).toEqual([]);
+    expect(lastBadgeText).toEqual({ text: '' });
+
+    // Revoking the stance makes the same request ask again.
+    await sendPolicyOp({
+      op: 'revoke_stance',
+      origin: ORIGIN,
+      command: 'click',
+      capability: 'origin',
+    });
+    expect((store.get('policyState') as PolicyState).ignoredOrigins).toEqual(
+      {},
+    );
+    expect((await gateAttempt('click')).reason).toBe('origin_not_approved');
+    const stored = store.get('policyState') as PolicyState;
+    expect(stored.recentDenials).toHaveLength(1);
+    expect(stored.recentDenials[0].reason).toBe('origin_not_approved');
+    expect(lastBadgeText).toEqual({ text: '1' });
+  });
+
+  it('closing a one-shot submit card writes a stance keyed by its capability', async () => {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      origins: { [ORIGIN]: { write: 'always' } },
+    });
+    expect(
+      (
+        await gateAttempt('type', {
+          selector: '#form',
+          text: 'x',
+          submit: true,
+        })
+      ).reason,
+    ).toBe('approval_required');
+
+    await sendPolicyOp({
+      op: 'denial_action',
+      action: 'dismiss',
+      targetKey: `approval_required|${ORIGIN}|type`,
+    });
+    expect(
+      (store.get('policyState') as PolicyState).ignoredOrigins[ORIGIN],
+    ).toEqual([{ command: 'type', capability: 'submit' }]);
+
+    const retry = await gateAttempt('type', {
+      selector: '#form',
+      text: 'x',
+      submit: true,
+    });
+    expect(retry.reason).toBe('request_dismissed');
+    expect(retry.capability).toBe('submit');
+  });
+
+  it('a screenshot stance denies without capturing or raising a card', async () => {
+    stance({
+      mode: 'strict',
+      command: 'screenshot',
+      capability: 'screenshot',
+      extra: { agentTabs: [] },
+    });
+    const outcome = await gateAttempt('screenshot');
+    expect(outcome.reason).toBe('request_dismissed');
+    expect(outcome.capability).toBe('screenshot');
+    expect(capturedWindows).toHaveLength(0);
+    expect(
+      (store.get('policyState') as PolicyState).recentDenials ?? [],
+    ).toEqual([]);
+  });
+});
+
+describe('policy:status read-only query (ADR-0074)', () => {
+  const ORIGIN = 'https://query.site';
+
+  async function query(
+    origin: string,
+    extra: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return (await handleCommand(
+      makeCommand('policy:status', 0, { origin, ...extra }),
+    )) as unknown as Record<string, unknown>;
+  }
+
+  it('reports no grant for an origin with none, and the current permission mode', async () => {
+    for (const mode of ['strict', 'standard', 'relaxed'] as const) {
+      store.set('policyState', {
+        permissionMode: mode,
+        origins: {},
+        deniedOrigins: {},
+      });
+      expect(await query(ORIGIN)).toEqual({
+        origin: ORIGIN,
+        read: 'none',
+        write: 'none',
+        permissionMode: mode,
+      });
+    }
+  });
+
+  it('reports the Read grant and the Write grant separately', async () => {
+    const cases = [
+      { grant: { read: 'always' }, read: 'always', write: 'none' },
+      { grant: { write: 'session' }, read: 'none', write: 'session' },
+      {
+        grant: { read: 'session', write: 'always' },
+        read: 'session',
+        write: 'always',
+      },
+    ] as const;
+    for (const c of cases) {
+      store.set('policyState', {
+        permissionMode: 'strict',
+        origins: { [ORIGIN]: c.grant },
+      });
+      expect(await query(ORIGIN)).toEqual({
+        origin: ORIGIN,
+        read: c.read,
+        write: c.write,
+        permissionMode: 'strict',
+      });
+    }
+  });
+
+  it('treats a legacy single-slot origin entry as read+write at the same scope', async () => {
+    store.set('policyState', {
+      permissionMode: 'strict',
+      origins: { [ORIGIN]: 'always' },
+    });
+    expect(await query(ORIGIN)).toEqual({
+      origin: ORIGIN,
+      read: 'always',
+      write: 'always',
+      permissionMode: 'strict',
+    });
+  });
+
+  it('resolves a URL to its origin before looking up the grant', async () => {
     store.set('policyState', {
       permissionMode: 'standard',
-      deniedOrigins: { [ORIGIN]: 'always' },
-      ignoredOrigins: { [ORIGIN]: [{ command: 'click', mode: 'standard' }] },
+      origins: { [ORIGIN]: { read: 'always' } },
     });
-    expect(await denialReason()).toBe('origin_denied');
+    expect(await query(`${ORIGIN}/some/page`)).toEqual({
+      origin: ORIGIN,
+      read: 'always',
+      write: 'none',
+      permissionMode: 'standard',
+    });
+  });
+
+  it('is read-only: no query parameter can change a grant or the mode', async () => {
+    const seeded = {
+      permissionMode: 'strict',
+      origins: { [ORIGIN]: { read: 'session' } },
+      deniedOrigins: { 'https://denied.site': 'always' },
+      blockedOrigins: ['blocked.example'],
+      grants: [
+        {
+          capability: 'origin',
+          origin: ORIGIN,
+          expiresAt: Date.now() + HOUR,
+        },
+      ],
+      recentDenials: [],
+    };
+    store.set('policyState', structuredClone(seeded));
+
+    expect(
+      await query(ORIGIN, {
+        read: 'always',
+        write: 'always',
+        permissionMode: 'relaxed',
+        mode: 'relaxed',
+        grant: { read: 'always', write: 'always' },
+        op: { op: 'set_permission_mode', mode: 'relaxed' },
+      }),
+    ).toEqual({
+      origin: ORIGIN,
+      read: 'session',
+      write: 'none',
+      permissionMode: 'strict',
+    });
+    expect(store.get('policyState')).toEqual(seeded);
+    expect(badgeTextUpdates).toBe(0);
+  });
+
+  it('answers for an unapproved, denied or blocked origin without asking for approval', async () => {
+    const seeded = {
+      permissionMode: 'strict',
+      origins: {},
+      deniedOrigins: { [ORIGIN]: 'always' },
+      blockedOrigins: ['blocked.example'],
+      recentDenials: [],
+    };
+    store.set('policyState', structuredClone(seeded));
+    expect(await query(ORIGIN)).toEqual({
+      origin: ORIGIN,
+      read: 'none',
+      write: 'none',
+      permissionMode: 'strict',
+    });
+    expect(await query('https://blocked.example')).toEqual({
+      origin: 'https://blocked.example',
+      read: 'none',
+      write: 'none',
+      permissionMode: 'strict',
+    });
+    expect(store.get('policyState')).toEqual(seeded);
+  });
+
+  it('reports the same grants and mode the side panel displays', async () => {
+    store.set('policyState', {
+      takeover: false,
+      permissionMode: 'strict',
+      origins: {
+        [ORIGIN]: { read: 'always', write: 'session' },
+        'https://other.site': { write: 'always' },
+      },
+      deniedOrigins: { 'https://denied.site': 'always' },
+    });
+
+    // Drive the real side-panel channel (policy_op through the service
+    // worker), then render the panel from the state the worker answered
+    // with — the same state the UI renders.
+    await sendPolicyOp({ op: 'set_permission_mode', mode: 'standard' });
+    const response = (await sendPolicyOp({
+      op: 'revoke_grant',
+      origin: ORIGIN,
+      level: 'write',
+    })) as { status: string; data: PolicyState };
+    expect(response.status).toBe('ok');
+
+    const state = response.data;
+    const panel = renderToStaticMarkup(
+      createElement(OriginsPanel, {
+        origins: state.origins,
+        deniedOrigins: state.deniedOrigins,
+        ignoredOrigins: state.ignoredOrigins,
+        onRevokeGrant: () => {},
+        onRemoveDenied: () => {},
+        onRevokeStance: () => {},
+        onAddGrant: () => {},
+      }),
+    );
+    const modeControl = renderToStaticMarkup(
+      createElement(PermissionModeControl, {
+        mode: state.permissionMode,
+        onChange: () => {},
+      }),
+    );
+
+    for (const origin of [ORIGIN, 'https://other.site', 'https://none.site']) {
+      const answer = await query(origin);
+      for (const level of ['read', 'write'] as const) {
+        const value = answer[level] as string;
+        if (value === 'none') {
+          expect(panel).not.toContain(`${origin} — ${level} (`);
+        } else {
+          expect(panel).toContain(`${origin} — ${level} (${value})`);
+        }
+      }
+    }
+    const answer = await query(ORIGIN);
+    expect(answer.permissionMode).toBe('standard');
+    expect(modeControl).toMatch(
+      new RegExp(`checked=""[^>]*value="${String(answer.permissionMode)}"`),
+    );
+  });
+
+  it('rejects an input that is not an http(s) origin instead of inventing a key', async () => {
+    for (const bad of [
+      'example.com',
+      'chrome://extensions',
+      'file:///etc/hosts',
+      'data:text/html,x',
+    ]) {
+      await expect(query(bad)).rejects.toThrow(/http\(s\) origin/);
+    }
   });
 });
 

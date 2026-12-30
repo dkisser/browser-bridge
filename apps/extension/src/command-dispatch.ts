@@ -9,6 +9,7 @@ import {
   blocklistHit,
   type CommandType,
   evaluatePolicy,
+  type Grant,
   isReadOnlyCommand,
   originOf,
   type PolicyContext,
@@ -96,6 +97,8 @@ export async function applyPolicyGate(
   state: PolicyState;
   origin: string | null;
   sensitiveApproved: boolean;
+  matchedGrants: Grant[];
+  policyContext: PolicyContext;
 }> {
   // Read-only commands read browser state rather than acting on a page, so
   // they skip the origin lookups below — but they still run through
@@ -111,7 +114,6 @@ export async function applyPolicyGate(
   const blankNewTab = command === 'tab:new' && !params.url;
 
   let origin: string | null = null;
-  let isActiveTab = false;
 
   if (!readOnly && (command === 'navigate' || command === 'tab:new')) {
     origin = originOf(params.url as string | undefined);
@@ -123,13 +125,6 @@ export async function applyPolicyGate(
     // id that means nothing in this command.
     const tab = await chrome.tabs.get(tabId);
     origin = originOf(tab.url);
-    if (command === 'screenshot') {
-      const [activeTab] = await chrome.tabs.query({
-        windowId: tab.windowId,
-        active: true,
-      });
-      isActiveTab = activeTab?.id === tabId;
-    }
   }
 
   let sensitiveField: boolean | undefined;
@@ -140,9 +135,11 @@ export async function applyPolicyGate(
     sensitiveField = preflight.sensitive;
   }
 
-  // Decide against fresh state inside the serialized write queue: the
-  // decision and any grant consumption below are atomic with respect to
-  // concurrent commands, so a singleUse grant cannot be double-consumed.
+  // Decide against fresh state inside the serialized queue. The gate only
+  // matches one-shot grants; consumption is the executor's on success
+  // (ADR-0073), so two concurrent commands can both match the same grant and
+  // the one that claims it at execution consumes it.
+  let policyContext!: PolicyContext;
   const { decision, state } = await decideWithState((fresh) => {
     const ctx: PolicyContext = {
       takeover: fresh.takeover,
@@ -161,33 +158,34 @@ export async function applyPolicyGate(
       ...(params.submit === true ? { submit: true } : {}),
     };
     if (origin !== null) {
-      // Order is the precedence: a denial and an approval are answers, and a
-      // stance is the absence of one. The stance also has to be matched here,
-      // against this command and this mode, because that is what it was keyed
-      // on (ADR-0040) and this is the only context holding the stored key.
+      // A denial outranks everything. Otherwise pass the standing grant
+      // levels (ADR-0070) and the capabilities dismissed for this command
+      // (ADR-0072): the policy core lets a granted level run silent and
+      // consults a stance only for a capability that is not answered. The
+      // stance is keyed on (origin, command, capability) — no mode — so
+      // switching Permission mode never brings the card back.
       if (fresh.deniedOrigins[origin] !== undefined) {
         ctx.originState = 'denied';
-      } else if (fresh.origins[origin] !== undefined) {
-        ctx.originState = 'approved';
       } else {
+        const grant = fresh.origins[origin];
+        if (grant !== undefined) ctx.originGrant = grant;
         const held = fresh.ignoredOrigins[origin] ?? [];
-        if (
-          held.some(
-            (stance) =>
-              stance.command === command &&
-              stance.mode === fresh.permissionMode,
-          )
-        ) {
-          ctx.originState = 'ignored';
-        }
+        const dismissed = held
+          .filter((stance) => stance.command === command)
+          .map((stance) => stance.capability);
+        if (dismissed.length > 0) ctx.dismissedCapabilities = dismissed;
       }
     }
-    if (command === 'screenshot') {
-      ctx.isVisibleApprovedTab = isActiveTab && ctx.originState === 'approved';
+    if (command === 'screenshot' || command === 'tab:close') {
+      // ADR-0071: screenshot is silent only on an Agent tab whose origin has
+      // a Read grant; the tab:close binding uses the same ownership test.
+      const targetTabId =
+        command === 'tab:close' ? (params.tabId as number) : tabId;
+      ctx.isAgentTab =
+        typeof targetTabId === 'number' &&
+        fresh.agentTabs.includes(targetTabId);
     }
-    if (command === 'tab:close') {
-      ctx.isAgentTab = fresh.agentTabs.includes(params.tabId as number);
-    }
+    policyContext = ctx;
     return evaluatePolicy(command, ctx);
   });
 
@@ -196,10 +194,11 @@ export async function applyPolicyGate(
     await updateBadge();
     throw new PolicyDeniedError(decision.denial);
   }
-  const sensitiveApproved = (decision.consume ?? []).some(
+  const matchedGrants = decision.matchedGrants ?? [];
+  const sensitiveApproved = matchedGrants.some(
     (grant) => grant.capability === 'sensitive-field',
   );
-  return { state, origin, sensitiveApproved };
+  return { state, origin, sensitiveApproved, matchedGrants, policyContext };
 }
 
 export async function sendToContentScript(

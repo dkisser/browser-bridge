@@ -24,9 +24,15 @@ import { BlocklistPanel } from './panels/BlocklistPanel';
 import { DownloadsPanel } from './panels/DownloadsPanel';
 import { OriginsPanel } from './panels/OriginsPanel';
 import {
+  addGrantEntry,
+  type CommandType,
   type DenialAction,
-  type OriginKind,
+  type GrantCapability,
+  type OriginGrantScope,
+  type OriginLevel,
   removeOriginEntry,
+  revokeGrantEntry,
+  revokeStanceEntry,
   handleDenialAction as runDenialAction,
 } from './policy-actions';
 import { requestPolicyOp } from './policy-ops';
@@ -242,10 +248,41 @@ export function SidePanel() {
     [setMessage],
   );
 
-  const handleRemoveOrigin = useCallback(
-    (kind: OriginKind, origin: string): void => {
-      void removeOriginEntry(kind, origin).catch((error: unknown) =>
+  const handleRevokeGrant = useCallback(
+    (origin: string, level: OriginLevel): void => {
+      void revokeGrantEntry(origin, level).catch((error: unknown) =>
         setMessage(toErrorMessage(error)),
+      );
+    },
+    [setMessage],
+  );
+
+  const handleAddGrant = useCallback(
+    (origin: string, level: OriginLevel, scope: OriginGrantScope): void => {
+      void addGrantEntry(origin, level, scope).catch((error: unknown) =>
+        setMessage(toErrorMessage(error)),
+      );
+    },
+    [setMessage],
+  );
+
+  const handleRemoveDenied = useCallback(
+    (origin: string): void => {
+      void removeOriginEntry('deniedOrigins', origin).catch((error: unknown) =>
+        setMessage(toErrorMessage(error)),
+      );
+    },
+    [setMessage],
+  );
+
+  const handleRevokeStance = useCallback(
+    (
+      origin: string,
+      command: CommandType,
+      capability: GrantCapability,
+    ): void => {
+      void revokeStanceEntry(origin, command, capability).catch(
+        (error: unknown) => setMessage(toErrorMessage(error)),
       );
     },
     [setMessage],
@@ -343,7 +380,11 @@ export function SidePanel() {
               <OriginsPanel
                 origins={policy?.origins ?? {}}
                 deniedOrigins={policy?.deniedOrigins ?? {}}
-                onRemove={handleRemoveOrigin}
+                ignoredOrigins={policy?.ignoredOrigins ?? {}}
+                onRevokeGrant={handleRevokeGrant}
+                onRemoveDenied={handleRemoveDenied}
+                onRevokeStance={handleRevokeStance}
+                onAddGrant={handleAddGrant}
               />
             </section>
             <section

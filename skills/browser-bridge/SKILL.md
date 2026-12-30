@@ -76,6 +76,7 @@ Every browser command exists in both interfaces; examples in this skill use the 
 | `get_html(selector)` | `gethtml <selector>` |
 | `screenshot` | `screenshot` |
 | `pageinfo` | `pageinfo` |
+| `policy_status(origin)` | `bridge policy:status <origin>` |
 
 Keep each snapshot's document ID paired with its `@eN` refs. Supply it for **every Ref access** and **every click, type, select, hover or scroll**, including CSS and text selectors. Use MCP `document_id`, CLI `--document-id`, or batch member `params.documentId`. For initial observation without a Ref, omit it or pass null. After navigation, observe the destination before issuing actions in a separate request. On stale targets, observe again and reconsider the action. Never replay with a newer ID automatically.
 
@@ -93,7 +94,7 @@ These read the store rather than the browser, so they never reach the browser at
 
 Create a fresh tab per workflow with `tab_new` (CLI: `tab:new`) and pass its `tab_id` to every page-level call; close it with `tab_close` when done. This keeps the user's active tab untouched and lets you run several tab workflows in parallel.
 
-Opening your own tab does **not** buy you a quieter run. Approval is keyed on the **origin**, not on tab ownership: page commands need the origin approved or a one-shot origin grant, and an agent tab changes nothing there. Only two commands are tab-scoped — `tab_close` on a tab you did not open, and `screenshot` on a tab that is not the visible one in its window — and both pause the same way. So open a tab for the reasons above (parallelism, not disturbing the user), not expecting it to be the thing that stops the prompts.
+Opening your own tab does **not** buy you a quieter run. Approval is keyed on the origin's **Read grant** / **Write grant** levels: a Read grant covers read commands and a Write grant covers write commands, and a denied origin is a hard denial rather than a prompt. `screenshot` is silent only when the target is an **Agent tab** whose origin has a Read grant — the extension selects that tab first and does not restore it, so the picture is the tab you named. On a human tab it always asks. `tab_close` on a tab you opened (an Agent tab) needs no approval. So open a tab for the reasons above (parallelism, not disturbing the user), not expecting it to be the thing that stops the prompts.
 
 Tabs opened via `tab_new` are automatically grouped per window into the 'browser-bridge' tab group (orange) — purely visual organization, no action or judgment needed from you, and the user's own tabs are never grouped or moved. `tab_list` reports `inAgentGroup: true` for each tab in that group.
 

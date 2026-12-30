@@ -118,11 +118,8 @@ export async function handleCommand(
   const { payload } = msg;
   const { command, tabId, params } = payload;
 
-  const { origin, sensitiveApproved } = await applyPolicyGate(
-    command,
-    tabId,
-    params,
-  );
+  const { origin, sensitiveApproved, matchedGrants, policyContext } =
+    await applyPolicyGate(command, tabId, params);
 
   if (command === 'batch') {
     return await executeBatch(params);
@@ -131,6 +128,8 @@ export async function handleCommand(
   return await executeCommand(command, tabId, params, {
     origin,
     sensitiveApproved,
+    matchedGrants,
+    policyContext,
   });
 }
 
@@ -213,8 +212,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   // The UI deliberately does not write chrome.storage.local itself. The
   // serialization queue in policy-state.ts is a module-level variable, so
   // each JS context has its own copy and its own last-writer-wins window
-  // over the whole state object — a UI write could resurrect a singleUse
-  // grant the service worker had just consumed, or drop the user's takeover
+  // over the whole state object — a UI write could resurrect a one-shot
+  // grant the service worker had just claimed, or drop the user's takeover
   // toggle. Routing the mutation through here makes the service worker the
   // only writer, so its queue is the only one that matters.
   //

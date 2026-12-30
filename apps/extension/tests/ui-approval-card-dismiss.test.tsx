@@ -15,6 +15,22 @@ const ORIGIN_REQUEST: Denial = {
   origin: 'https://example.com',
 };
 
+// The five answers on an origin card, in order (ADR-0070). Order and copy are
+// a user-visible contract.
+const FIVE_ANSWERS = [
+  'Read · session',
+  'Read · always',
+  'Read + write · session',
+  'Read + write · always',
+  'Deny',
+];
+
+function actionLabels(html: string): string[] {
+  return [...html.matchAll(/<button[^>]*>([^<]*)<\/button>/g)]
+    .map((match) => match[1])
+    .filter((label) => label !== '×');
+}
+
 describe('approval card close affordance (ADR-0040)', () => {
   it('offers the close on an origin request', () => {
     const html = render(ORIGIN_REQUEST);
@@ -60,12 +76,9 @@ describe('approval card close affordance (ADR-0040)', () => {
     expect(html).not.toContain('aria-label="Dismiss this request"');
   });
 
-  it('keeps the existing three answers untouched', () => {
+  it('offers the five origin answers in order', () => {
     // denialCardButtons is copy-frozen; the close is additive.
-    const html = render(ORIGIN_REQUEST);
-    for (const label of ['Session', 'Always', 'Deny']) {
-      expect(html).toContain(`>${label}<`);
-    }
+    expect(actionLabels(render(ORIGIN_REQUEST))).toEqual(FIVE_ANSWERS);
   });
 });
 
@@ -82,9 +95,7 @@ describe('the close never traps the human (ADR-0040)', () => {
       command: 'click',
       origin: 'https://example.com',
     });
-    for (const label of ['Session', 'Always', 'Deny']) {
-      expect(html).toContain(`>${label}<`);
-    }
+    expect(actionLabels(html)).toEqual(FIVE_ANSWERS);
     expect(html).not.toContain('>Dismiss<');
   });
 
@@ -125,8 +136,49 @@ describe('a dismissed card is still closable (ADR-0040)', () => {
       command: 'click',
       origin: 'https://example.com',
     });
-    for (const label of ['Session', 'Always', 'Deny']) {
-      expect(html).toContain(`>${label}<`);
+    expect(actionLabels(html)).toEqual(FIVE_ANSWERS);
+  });
+});
+
+describe('one-time action cards keep their two answers (ADR-0070)', () => {
+  it('offers only Allow once and Dismiss on an approval_required card', () => {
+    const html = render({
+      reason: 'approval_required',
+      command: 'type',
+      origin: 'https://example.com',
+      capability: 'submit',
+    });
+    expect(actionLabels(html)).toEqual(['Allow once', 'Dismiss']);
+    expect(html).not.toContain('Read');
+  });
+
+  it('offers only Allow once and Dismiss on an action_out_of_scope card', () => {
+    const html = render({
+      reason: 'action_out_of_scope',
+      command: 'screenshot',
+      origin: 'https://example.com',
+      capability: 'screenshot',
+    });
+    expect(actionLabels(html)).toEqual(['Allow once', 'Dismiss']);
+    expect(html).not.toContain('Read');
+  });
+});
+
+describe('only origin requests carry the five grant answers (ADR-0070)', () => {
+  it('offers only Dismiss on a refusal or a blocked origin', () => {
+    for (const denial of [
+      {
+        reason: 'origin_denied',
+        command: 'click',
+        origin: 'https://example.com',
+      },
+      {
+        reason: 'origin_blocked',
+        command: 'click',
+        origin: 'https://example.com',
+      },
+    ] as Denial[]) {
+      expect(actionLabels(render(denial))).toEqual(['Dismiss']);
     }
   });
 });

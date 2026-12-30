@@ -238,12 +238,14 @@
   gap: var(--space-sm);
 }
 
-/* Separates the blocklist input zone from the entries zone below it. */
-.divider {
-  margin: var(--space-md) 0;
-  border-top: 1px solid var(--hairline-soft);
+.addRow + .addRow {
+  margin-top: var(--space-sm);
 }
 
+/* Grant level and scope pickers in the Origins add form, and the blocklist
+   entry input. Native selects so the group keeps the platform's keyboard and
+   screen-reader behavior, styled with the same input tokens. */
+.addRow select,
 .addRow input {
   flex: 1;
   min-width: 0;
@@ -255,15 +257,27 @@
   color: var(--text);
 }
 
-.addRow input::placeholder {
-  color: var(--input-placeholder);
+/* A native select does not inherit the page font the way an input does. */
+.addRow select {
+  font: inherit;
 }
 
+.addRow select:focus-visible,
 .addRow input:focus-visible {
   outline: none;
   border-color: var(--primary);
   background: var(--input-focus-bg);
   box-shadow: var(--input-focus-ring);
+}
+
+/* Separates the blocklist input zone from the entries zone below it. */
+.divider {
+  margin: var(--space-md) 0;
+  border-top: 1px solid var(--hairline-soft);
+}
+
+.addRow input::placeholder {
+  color: var(--input-placeholder);
 }
 
 .addButton {

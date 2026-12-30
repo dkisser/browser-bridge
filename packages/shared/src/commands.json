@@ -10,7 +10,8 @@
       "landing": true,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "goBack",
@@ -22,7 +23,8 @@
       "landing": true,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "goForward",
@@ -34,7 +36,8 @@
       "landing": true,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "refresh",
@@ -46,7 +49,8 @@
       "landing": true,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "tab:list",
@@ -58,7 +62,8 @@
       "landing": false,
       "hostReporting": true,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": false
     },
     {
       "name": "tab:new",
@@ -70,7 +75,8 @@
       "landing": true,
       "hostReporting": false,
       "batchForbidden": true,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": false
     },
     {
       "name": "tab:close",
@@ -82,7 +88,8 @@
       "landing": false,
       "hostReporting": false,
       "batchForbidden": true,
-      "targetInParams": true
+      "targetInParams": true,
+      "tabScoped": false
     },
     {
       "name": "tab:switch",
@@ -94,7 +101,8 @@
       "landing": true,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": true
+      "targetInParams": true,
+      "tabScoped": true
     },
     {
       "name": "click",
@@ -106,7 +114,8 @@
       "landing": false,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "type",
@@ -118,7 +127,8 @@
       "landing": false,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "select",
@@ -130,7 +140,8 @@
       "landing": false,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "scroll",
@@ -142,7 +153,8 @@
       "landing": false,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "hover",
@@ -154,7 +166,8 @@
       "landing": false,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "gettext",
@@ -166,7 +179,8 @@
       "landing": false,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "gethtml",
@@ -178,7 +192,8 @@
       "landing": false,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "snapshot",
@@ -190,7 +205,8 @@
       "landing": false,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "screenshot",
@@ -202,7 +218,8 @@
       "landing": false,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "pageinfo",
@@ -214,7 +231,21 @@
       "landing": false,
       "hostReporting": true,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
+    },
+    {
+      "name": "policy:status",
+      "safety": "observer",
+      "pageContext": false,
+      "readonly": true,
+      "executor": "service-worker",
+      "navigation": false,
+      "landing": false,
+      "hostReporting": false,
+      "batchForbidden": false,
+      "targetInParams": false,
+      "tabScoped": false
     },
     {
       "name": "wait:element",
@@ -226,7 +257,8 @@
       "landing": false,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "wait:navigation",
@@ -238,7 +270,8 @@
       "landing": true,
       "hostReporting": false,
       "batchForbidden": false,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": true
     },
     {
       "name": "batch",
@@ -250,7 +283,8 @@
       "landing": false,
       "hostReporting": false,
       "batchForbidden": true,
-      "targetInParams": false
+      "targetInParams": false,
+      "tabScoped": false
     }
   ]
 }

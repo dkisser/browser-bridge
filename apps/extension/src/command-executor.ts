@@ -9,6 +9,10 @@ import {
   type CommandResultMap,
   type CommandType,
   type Denial,
+  evaluatePolicy,
+  type Grant,
+  originOf,
+  type PolicyContext,
   SENSITIVE_FIELD_RECHECK_ERROR,
 } from '@browser-bridge/shared';
 import { addTabToAgentGroup, queryAgentGroupIds } from './agent-group';
@@ -17,7 +21,15 @@ import {
   sendToContentScript,
 } from './command-dispatch';
 import { PolicyDeniedError } from './command-errors';
-import { recordDenial, updateBadge, updatePolicyState } from './policy-state';
+import {
+  claimGrants,
+  decideWithState,
+  getPolicyState,
+  recordDenial,
+  releaseGrants,
+  updateBadge,
+  updatePolicyState,
+} from './policy-state';
 
 // Fallback when the control plane sends no `timeout` for navigate. Only an
 // older control plane reaches this path — current ones always send their own
@@ -215,6 +227,20 @@ function settleHistoryNav(
   });
 }
 
+interface ExecuteOptions {
+  origin: string | null;
+  sensitiveApproved: boolean;
+  // The one-shot grants the gate matched for this command (ADR-0073). They
+  // are claimed before the command runs and released again if it fails.
+  matchedGrants: Grant[];
+  // The context the gate decided against, so a command that loses a claim
+  // race can re-evaluate against fresh state for the policy's own denial.
+  policyContext: PolicyContext;
+  // Set when the caller already ensured this tab's content script, so
+  // the dispatch does not pay for it again.
+  skipEnsure?: boolean;
+}
+
 /**
  * Run one command, after its policy gate has passed.
  *
@@ -224,18 +250,74 @@ function settleHistoryNav(
  * result shapes. A second copy of this switch would be a second
  * implementation of the command semantics, and the two would drift — which
  * is how a batch ends up behaving differently from the command it wraps.
+ *
+ * This wrapper owns one-shot grant consumption (ADR-0073): a grant is
+ * claimed before the command runs and released again when the command is
+ * refused at the execution point or fails, so the human's approval survives
+ * for the retry. Only a successful execution leaves the grant consumed.
  */
 export async function executeCommand(
   command: Exclude<CommandType, 'batch'>,
   tabId: number | undefined,
   params: Record<string, unknown>,
-  opts: {
-    origin: string | null;
-    sensitiveApproved: boolean;
-    // Set when the caller already ensured this tab's content script, so
-    // the dispatch does not pay for it again.
-    skipEnsure?: boolean;
-  },
+  opts: ExecuteOptions,
+): Promise<CommandResultMap[Exclude<CommandType, 'batch'>]> {
+  const claimed = await claimMatchedGrants(command, opts);
+  if (claimed.denial !== null) {
+    await recordDenial(claimed.denial);
+    await updateBadge();
+    throw new PolicyDeniedError(claimed.denial);
+  }
+  try {
+    return await executeCommandBody(command, tabId, params, opts);
+  } catch (err) {
+    await releaseGrants(claimed.grants);
+    throw err;
+  }
+}
+
+// Claim the grants the gate matched before the command runs. Two concurrent
+// commands can both pass the gate on the same grant; the claim is atomic in
+// the policy-state queue, so only the one that actually executes wins. The
+// loser re-evaluates the gate against fresh state to get the denial the
+// policy would now give it — the grant is gone, so it is the reason a late
+// command would see.
+async function claimMatchedGrants(
+  command: Exclude<CommandType, 'batch'>,
+  opts: ExecuteOptions,
+): Promise<{ grants: Grant[]; denial: Denial | null }> {
+  let matched = opts.matchedGrants;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    if (matched.length === 0) return { grants: [], denial: null };
+    if (await claimGrants(matched)) return { grants: matched, denial: null };
+    const { decision } = await decideWithState((fresh) =>
+      evaluatePolicy(command, {
+        ...opts.policyContext,
+        takeover: fresh.takeover,
+        grants: fresh.grants,
+      }),
+    );
+    if (!decision.allow) return { grants: [], denial: decision.denial };
+    matched = decision.matchedGrants ?? [];
+  }
+  // Every attempt lost a race; fail closed rather than spin. Evaluate with
+  // no grants to produce the denial the gate would now give.
+  const { decision } = await decideWithState((fresh) =>
+    evaluatePolicy(command, {
+      ...opts.policyContext,
+      takeover: fresh.takeover,
+      grants: [],
+    }),
+  );
+  if (!decision.allow) return { grants: [], denial: decision.denial };
+  return { grants: [], denial: null };
+}
+
+async function executeCommandBody(
+  command: Exclude<CommandType, 'batch'>,
+  tabId: number | undefined,
+  params: Record<string, unknown>,
+  opts: ExecuteOptions,
 ): Promise<CommandResultMap[Exclude<CommandType, 'batch'>]> {
   const { origin, sensitiveApproved, skipEnsure } = opts;
   // The payload this command forwards, rebuilt from the arguments rather
@@ -387,13 +469,44 @@ export async function executeCommand(
       return { id: t.id, url: t.url, title: t.title, active: t.active };
     }
 
+    case 'policy:status': {
+      // Read-only query (ADR-0074). The extension is the only holder of
+      // policy state, so the answer comes from the same state the side panel
+      // renders, and nothing is written back.
+      const requested = params.origin;
+      if (typeof requested !== 'string' || requested === '') {
+        throw new Error('policy:status requires an origin');
+      }
+      // Reject anything that is not an http(s) origin instead of echoing it
+      // back: a guessed value can never match a stored key, and the result
+      // would answer for an origin the policy can never hold (ADR-0074).
+      const origin = originOf(requested);
+      if (origin === null) {
+        throw new Error(
+          `policy:status requires an http(s) origin: ${requested}`,
+        );
+      }
+      const state = await getPolicyState();
+      const grant = state.origins[origin];
+      return {
+        origin,
+        read: grant?.read ?? 'none',
+        write: grant?.write ?? 'none',
+        permissionMode: state.permissionMode,
+      };
+    }
+
     case 'screenshot': {
       if (typeof tabId !== 'number') {
         throw new Error('Missing required tabId');
       }
       const tab = tabId;
-      const activeTab = await chrome.tabs.get(tab);
-      const dataUrl = await chrome.tabs.captureVisibleTab(activeTab.windowId, {
+      // captureVisibleTab photographs the window's selected tab, not the one
+      // the command names (ADR-0071). Select the target first and leave it
+      // selected: that is what makes the picture the named tab, and restoring
+      // the previous tab would make consecutive captures flicker.
+      const selected = await chrome.tabs.update(tab, { active: true });
+      const dataUrl = await chrome.tabs.captureVisibleTab(selected.windowId, {
         format: 'png',
       });
       if (!dataUrl) {
@@ -448,40 +561,32 @@ export async function executeCommand(
       //
       // This is the only command group that needs it, and saying so
       // matters more than the check itself. Every other branch's remaining
-      // window is far narrower than this one: `screenshot` does await
-      // `chrome.tabs.get` before capturing, and that is an IPC round trip to
-      // the browser process which a busy or wedged browser can delay
-      // arbitrarily — it is not the non-blocking read an earlier version of
-      // this comment called it. What keeps it out of scope is that the window
-      // is short and its payoff is bounded: `captureVisibleTab` only ever
-      // photographs the window's currently active tab, so the worst case is a
-      // screenshot of a different tab than the one that was approved, not a
-      // mutation the user did not authorize. That is a narrower exposure than
-      // an agent clicking a page they just took back, and paying for it with
-      // a second queue round trip on every screenshot is the worse trade. The
-      // commands that genuinely do wait for a long time, navigate and
-      // wait:navigation, spend it *after* their effect has already happened,
-      // where no re-check could undo anything. wait:element rides along only
-      // because it shares this dispatch path; its own wait happens in the
-      // page, after this check has already run.
+      // window is far narrower than this one: `screenshot` awaits
+      // `chrome.tabs.update` to select the named tab and then captures it —
+      // an IPC round trip to the browser process which a busy or wedged
+      // browser can delay arbitrarily. What keeps it out of scope is that its
+      // payoff is bounded: the capture reads the tab the command named, never
+      // a mutation the user did not authorize (ADR-0071). That is a narrower
+      // exposure than an agent clicking a page they just took back, and
+      // paying for it with a second queue round trip on every screenshot is
+      // the worse trade. The commands that genuinely do wait for a long time,
+      // navigate and wait:navigation, spend it *after* their effect has
+      // already happened, where no re-check could undo anything. wait:element
+      // rides along only because it shares this dispatch path; its own wait
+      // happens in the page, after this check has already run.
       //
       // What this cannot do: recall a mutation that already reached the
       // page. It closes the window, it does not make the control absolute.
       //
-      // And a command withdrawn here has still spent its grant. The gate
-      // consumed and persisted any single-use capability inside the write
-      // queue, before this point, so a `type` that the re-check then refuses
-      // burns a one-shot sensitive-field approval without ever reaching the
-      // page. Refunding it is not available: the consumption is what makes it
-      // un-double-spendable, and putting the grant back after an await would
-      // resurrect one a concurrent command is entitled to believe is gone.
-      // Spending early fails closed — the user re-approves, nothing the
-      // agent did not authorize ever happened — which is the right direction
-      // for a control whose job is to be inconvenient under pressure. The
-      // cost is that "one-shot" means one *attempt*, not one execution, and
-      // the test below pins that so it stays a decision.
+      // And a command withdrawn here keeps its grant (ADR-0073). The claim
+      // made by the wrapper above is released when this throw leaves it, so
+      // a `type` the re-check refuses does not burn a one-shot sensitive-field
+      // approval: the human's click is not spent on the agent's own failure.
+      // The exposure is the trade the ADR accepts — one approval can drive
+      // repeated attempts at the same action until one succeeds or the TTL
+      // ends.
       //
-      // A sensitive-field grant consumed at the gate authorizes this one type
+      // A sensitive-field grant matched at the gate authorizes this one type
       // command; the content script re-verifies the field at execution time.
       const forwarded =
         command === 'type' && sensitiveApproved

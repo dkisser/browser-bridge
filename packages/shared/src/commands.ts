@@ -21,6 +21,11 @@ export interface CommandMeta {
   hostReporting: boolean;
   batchForbidden: boolean;
   targetInParams: boolean;
+  // Whether the command is batchable and acts on a tab, so a batch member
+  // needs tab_id. tab:new and tab:close act on a tab too but a batch forbids
+  // them, so they are false. The Go batch tool's table is checked against
+  // this set (ADR-0075).
+  tabScoped: boolean;
 }
 
 export const COMMAND_MANIFEST: readonly CommandMeta[] =

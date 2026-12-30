@@ -1,7 +1,17 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
-import { type Denial, isOriginRequestReason } from '@browser-bridge/shared';
-import type { DenialAction, OriginKind } from '../policy-operations';
+import {
+  type CommandType,
+  type Denial,
+  type GrantCapability,
+  isOriginRequestReason,
+  type OriginGrantScope,
+} from '@browser-bridge/shared';
+import type {
+  DenialAction,
+  OriginKind,
+  OriginLevel,
+} from '../policy-operations';
 import { requestPolicyOp } from './policy-ops';
 
 // User actions on the side panel. Each one names a policy operation for the
@@ -13,16 +23,18 @@ import { requestPolicyOp } from './policy-ops';
 // Button sets vary by denial reason — order and labels are user-visible
 // contract (copy freeze), do not reorder or rename.
 export function denialCardButtons(denial: Denial): [DenialAction, string][] {
-  // Both origin-request reasons get the same three answers, deliberately. A
-  // dismissed request that the agent retried lands here, and ADR-0040
-  // promises the human keeps the ability to change their mind — so this card
-  // must still offer the grant and the refusal. Without them the close would
-  // be a one-way door, and the only way back would be switching permission
-  // modes: a setting rather than an answer about this origin.
+  // Both origin-request reasons get the same five answers (ADR-0070), in
+  // this order: read·session, read·always, read+write·session,
+  // read+write·always, deny. A legacy ADR-0040 origin_ignored card stored
+  // before ADR-0072 still renders (retries under a stance raise no card now),
+  // and it keeps every answer — a dismissal stays one click from becoming a
+  // decision.
   if (isOriginRequestReason(denial.reason)) {
     return [
-      ['approve-session', 'Session'],
-      ['approve-always', 'Always'],
+      ['approve-read-session', 'Read · session'],
+      ['approve-read-always', 'Read · always'],
+      ['approve-read-write-session', 'Read + write · session'],
+      ['approve-read-write-always', 'Read + write · always'],
       ['deny-origin', 'Deny'],
     ];
   }
@@ -53,6 +65,29 @@ export async function removeOriginEntry(
   origin: string,
 ): Promise<void> {
   await requestPolicyOp({ op: 'remove_origin', kind, origin });
+}
+
+export async function revokeGrantEntry(
+  origin: string,
+  level: OriginLevel,
+): Promise<void> {
+  await requestPolicyOp({ op: 'revoke_grant', origin, level });
+}
+
+export async function addGrantEntry(
+  origin: string,
+  level: OriginLevel,
+  scope: OriginGrantScope,
+): Promise<void> {
+  await requestPolicyOp({ op: 'add_grant', origin, level, scope });
+}
+
+export async function revokeStanceEntry(
+  origin: string,
+  command: CommandType,
+  capability: GrantCapability,
+): Promise<void> {
+  await requestPolicyOp({ op: 'revoke_stance', origin, command, capability });
 }
 
 export async function addBlockEntry(entry: string): Promise<void> {
@@ -97,4 +132,11 @@ export async function handleDownloadAction(
 
 // Re-exported so the panels keep importing the action vocabulary from the
 // module they already use for the actions themselves.
-export type { DenialAction, OriginKind };
+export type {
+  CommandType,
+  DenialAction,
+  GrantCapability,
+  OriginGrantScope,
+  OriginKind,
+  OriginLevel,
+};

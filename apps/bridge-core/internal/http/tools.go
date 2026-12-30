@@ -144,6 +144,21 @@ func (s channelSender) Send(text string) {
 	}
 }
 
+// Tool annotations are advisory (ADR-0074): enforcement stays in the
+// extension, so a host that ignores them changes nothing and a host that
+// trusts them cannot grant anything the extension will not still gate. Only
+// tools that never change what a tab holds declare readOnlyHint — navigate
+// and tab_new change a page and stay unannotated. tab_close alone declares
+// destructiveHint.
+func readOnlyAnnotation() *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{ReadOnlyHint: true}
+}
+
+func destructiveAnnotation() *mcp.ToolAnnotations {
+	destructive := true
+	return &mcp.ToolAnnotations{DestructiveHint: &destructive}
+}
+
 // registerTools wires all tools in the same order as src/mcp/server.ts.
 // (The go-sdk serves tools/list sorted by name; FastMCP served it in
 // registration order. The MCP spec treats the list as a set.)
@@ -152,6 +167,7 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 		Name:        "list_browsers",
 		Description: "List all browsers connected to Browser Bridge. Call this first before any other tool; use set_browser when multiple browsers are online.",
 		InputSchema: toolInputSchemas["list_browsers"],
+		Annotations: readOnlyAnnotation(),
 	}, s.executeListBrowsers)
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "set_browser",
@@ -182,6 +198,7 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 		Name:        "tab_list",
 		Description: "List all tabs in the selected browser. Each entry's inAgentGroup field marks membership in the 'browser-bridge' tab group.",
 		InputSchema: toolInputSchemas["tab_list"],
+		Annotations: readOnlyAnnotation(),
 	}, s.executeTabList)
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "tab_new",
@@ -192,6 +209,7 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 		Name:        "tab_close",
 		Description: "Close a tab in the selected browser by tab ID. " + tabIDGuidance,
 		InputSchema: toolInputSchemas["tab_close"],
+		Annotations: destructiveAnnotation(),
 	}, s.executeTabClose)
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "tab_switch",
@@ -227,11 +245,13 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 		Name:        "get_text",
 		Description: "Get the text content of an element by CSS selector. " + selectorGuidance + " " + tabIDGuidance,
 		InputSchema: toolInputSchemas["get_text"],
+		Annotations: readOnlyAnnotation(),
 	}, s.executeGettext)
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "get_html",
 		Description: "Get the raw innerHTML of an element by CSS selector. Escape hatch for untouched markup — prefer the snapshot tool for reading and understanding page content. " + selectorGuidance + " " + tabIDGuidance,
 		InputSchema: toolInputSchemas["get_html"],
+		Annotations: readOnlyAnnotation(),
 	}, s.executeGethtml)
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name: "snapshot",
@@ -251,7 +271,12 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 			"host are pulled with memory_show. " +
 			tabIDGuidance,
 		InputSchema: toolInputSchemas["snapshot"],
+		Annotations: readOnlyAnnotation(),
 	}, s.executeSnapshot)
+	// Deliberately unannotated: ADR-0071 makes a screenshot select and
+	// photograph the named tab, changing which tab the human is looking at —
+	// a change, not a read-only observation. tab_switch is unannotated for
+	// the same reason.
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "screenshot",
 		Description: "Take a screenshot of the selected browser. For getting html or text content, use the get_html or get_text tools first. " + tabIDGuidance,
@@ -261,16 +286,28 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 		Name:        "pageinfo",
 		Description: "Get title, URL, and active status of a specific tab. " + tabIDGuidance,
 		InputSchema: toolInputSchemas["pageinfo"],
+		Annotations: readOnlyAnnotation(),
 	}, s.executePageinfo)
+	mcp.AddTool(mcpServer, &mcp.Tool{
+		Name: "policy_status",
+		Description: "Report one origin's Read grant and Write grant (none, session or always) and the current " +
+			"Permission mode, so you can tell before sending a command whether it will be held. " +
+			"Read-only: it changes no grant and no mode, works for any origin (approved or not), " +
+			"and fails with an error rather than guessing when the extension cannot answer.",
+		InputSchema: toolInputSchemas["policy_status"],
+		Annotations: readOnlyAnnotation(),
+	}, s.executePolicyStatus)
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "wait_element",
 		Description: "Wait for an element to appear in the selected browser by CSS selector. " + selectorGuidance + " " + tabIDGuidance,
 		InputSchema: toolInputSchemas["wait_element"],
+		Annotations: readOnlyAnnotation(),
 	}, s.executeWaitElement)
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "wait_navigation",
 		Description: "Wait for navigation to complete in the selected browser. " + tabIDGuidance,
 		InputSchema: toolInputSchemas["wait_navigation"],
+		Annotations: readOnlyAnnotation(),
 	}, s.executeWaitNavigation)
 	// The memory tools read the store, not the browser: no tab_id, no
 	// timeout_ms, and no dispatch (which would spend the landing's site card).
@@ -281,6 +318,7 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 		Name:        "memory_list",
 		Description: "List every host Browser Bridge has learned read strategies for. Read-only, and it does not touch the browser. Call memory_show with a host from this list to pull the strategies.",
 		InputSchema: toolInputSchemas["memory_list"],
+		Annotations: readOnlyAnnotation(),
 	}, s.executeMemoryList)
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name: "memory_show",
@@ -301,6 +339,7 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 			"Read-only: strategies are machine-owned and guides are written at a human's request, so neither " +
 			"is editable from here.",
 		InputSchema: toolInputSchemas["memory_show"],
+		Annotations: readOnlyAnnotation(),
 	}, s.executeMemoryShow)
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name: "memory_feedback",
@@ -313,7 +352,7 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 			"and follow its hint — a purpose error can be retried with the same operation_id.",
 		InputSchema: toolInputSchemas["memory_feedback"],
 	}, s.executeFeedback)
-	mcp.AddTool(mcpServer, &mcp.Tool{Name: "memory_search", Description: "Search the read strategies learned for one host. Takes the same key as memory_show — the host and the url you observed — plus an optional query. Returns the matching strategies with their recall_ids.", InputSchema: toolInputSchemas["memory_search"]}, s.executeSearch)
+	mcp.AddTool(mcpServer, &mcp.Tool{Name: "memory_search", Description: "Search the read strategies learned for one host. Takes the same key as memory_show — the host and the url you observed — plus an optional query. Returns the matching strategies with their recall_ids.", InputSchema: toolInputSchemas["memory_search"], Annotations: readOnlyAnnotation()}, s.executeSearch)
 	// The batch tool runs several commands in one round trip. It is the one
 	// tool here that is about the shape of a task rather than about the
 	// browser: it exists to cut the number of agent turns, and its
@@ -337,6 +376,11 @@ func (s *MCPServer) registerTools(mcpServer *mcp.Server) {
 
 type timeoutOnlyArgs struct {
 	TimeoutMS *int `json:"timeout_ms,omitempty"`
+}
+
+type policyStatusArgs struct {
+	Origin    string `json:"origin"`
+	TimeoutMS *int   `json:"timeout_ms,omitempty"`
 }
 
 type setBrowserArgs struct {

@@ -23,10 +23,10 @@ Ask for the [optional notification permission](https://developer.chrome.com/docs
 
 | Event | Desktop behavior |
 | --- | --- |
-| New request for site access (Session, Always or Deny) | Include in the pending total and notify immediately. |
+| New request for site access (read, read+write at session or always, or deny) | Include in the pending total and notify immediately. |
 | New request for a one-time action (Allow once) | Include in the same total and notify immediately. |
 | Retry of a request already pending | Keep one card and send no further alert for it. |
-| Retry covered by a [Dismissed stance](../adr/0040-dismissal-is-a-stance-the-agent-can-read.md) | The card and badge can return silently. Exclude it from the desktop count. |
+| Retry covered by a [Dismissed stance](../adr/0072-a-dismissal-is-a-revocable-stance.md) | Raises no card, so the badge does not count it; exclude it from the desktop count. |
 | Paused download, Dismiss-only card, Takeover rejection or connection change | Exclude from the total and send no reminder. |
 | Enabling reminders, restarting Chrome or reconnecting | Leave existing requests in the panel without replaying notifications. |
 

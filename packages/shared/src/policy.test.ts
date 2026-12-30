@@ -21,7 +21,7 @@ function ctx(overrides: Partial<PolicyContext> = {}): PolicyContext {
   return {
     takeover: false,
     origin: 'https://example.com',
-    originState: 'approved',
+    originGrant: { read: 'always', write: 'always' },
     now: NOW,
     ...overrides,
   };
@@ -29,10 +29,9 @@ function ctx(overrides: Partial<PolicyContext> = {}): PolicyContext {
 
 function grant(overrides: Partial<Grant> = {}): Grant {
   return {
-    capability: 'origin',
+    capability: 'submit',
     origin: 'https://example.com',
     expiresAt: NOW + HOUR,
-    singleUse: true,
     ...overrides,
   };
 }
@@ -138,7 +137,7 @@ describe('blank tab:new', () => {
     expectDeny(
       evaluatePolicy(
         'tab:new',
-        ctx({ origin: 'https://elsewhere.test', originState: undefined }),
+        ctx({ origin: 'https://elsewhere.test', originGrant: undefined }),
       ),
       'origin_not_approved',
     );
@@ -192,7 +191,7 @@ describe('protected context and blocklist', () => {
       'click',
       ctx({
         origin: 'https://chromewebstore.google.com',
-        originState: 'approved',
+        originGrant: { read: 'always', write: 'always' },
         blocklistHit: true,
       }),
     );
@@ -244,7 +243,7 @@ describe('origin gate', () => {
       expectDeny(
         evaluatePolicy(
           command,
-          ctx({ origin: 'https://unapproved.site', originState: undefined }),
+          ctx({ origin: 'https://unapproved.site', originGrant: undefined }),
         ),
         'origin_not_approved',
       );
@@ -254,7 +253,7 @@ describe('origin gate', () => {
   it('denies with origin_not_approved on unknown origins', () => {
     const decision = evaluatePolicy(
       'click',
-      ctx({ origin: 'https://new.site', originState: undefined }),
+      ctx({ origin: 'https://new.site', originGrant: undefined }),
     );
     expectDeny(decision, 'origin_not_approved');
     if (!decision.allow)
@@ -265,14 +264,14 @@ describe('origin gate', () => {
     expectDeny(
       evaluatePolicy(
         'navigate',
-        ctx({ origin: 'https://new.site', originState: undefined }),
+        ctx({ origin: 'https://new.site', originGrant: undefined }),
       ),
       'origin_not_approved',
     );
     expectDeny(
       evaluatePolicy(
         'tab:new',
-        ctx({ origin: 'https://new.site', originState: undefined }),
+        ctx({ origin: 'https://new.site', originGrant: undefined }),
       ),
       'origin_not_approved',
     );
@@ -285,21 +284,27 @@ describe('origin gate', () => {
     );
   });
 
-  it('origin grant bypasses origin_not_approved and is consumed', () => {
-    const g = grant();
-    const decision = evaluatePolicy(
-      'click',
-      ctx({ originState: undefined, grants: [g] }),
-    );
-    expect(decision.allow).toBe(true);
-    if (decision.allow) expect(decision.consume).toEqual([g]);
-  });
-
-  it('origin grant does not override an explicit denial', () => {
+  it('one-shot origin grants no longer bypass origin_not_approved (ADR-0073)', () => {
+    // No card ever offered "this one action on this origin"; the policy core
+    // stops honouring a grant carrying the origin capability altogether.
     expectDeny(
       evaluatePolicy(
         'click',
-        ctx({ originState: 'denied', grants: [grant()] }),
+        ctx({ originGrant: undefined, grants: [grant()] }),
+      ),
+      'origin_not_approved',
+    );
+  });
+
+  it('a one-shot grant does not override an explicit denial', () => {
+    expectDeny(
+      evaluatePolicy(
+        'type',
+        ctx({
+          originState: 'denied',
+          submit: true,
+          grants: [grant({ capability: 'submit' })],
+        }),
       ),
       'origin_denied',
     );
@@ -308,27 +313,28 @@ describe('origin gate', () => {
   it('expired grants are ignored', () => {
     expectDeny(
       evaluatePolicy(
-        'click',
+        'type',
         ctx({
-          originState: undefined,
-          grants: [grant({ expiresAt: NOW - 1 })],
+          submit: true,
+          grants: [grant({ capability: 'submit', expiresAt: NOW - 1 })],
         }),
       ),
-      'origin_not_approved',
+      'approval_required',
     );
   });
 
   it('grants scoped to another origin do not apply', () => {
     expectDeny(
       evaluatePolicy(
-        'click',
+        'type',
         ctx({
-          origin: 'https://other.site',
-          originState: undefined,
-          grants: [grant({ origin: 'https://example.com' })],
+          submit: true,
+          grants: [
+            grant({ capability: 'submit', origin: 'https://other.site' }),
+          ],
         }),
       ),
-      'origin_not_approved',
+      'approval_required',
     );
   });
 });
@@ -337,7 +343,7 @@ describe('type: submit and sensitive fields', () => {
   it('allows plain typing on approved origins without preflight flags', () => {
     const decision = evaluatePolicy('type', ctx());
     expect(decision.allow).toBe(true);
-    if (decision.allow) expect(decision.consume).toBeUndefined();
+    if (decision.allow) expect(decision.matchedGrants).toBeUndefined();
   });
 
   it('requires a submit grant for submit=true', () => {
@@ -354,15 +360,15 @@ describe('type: submit and sensitive fields', () => {
     );
   });
 
-  it('an origin grant does not short-circuit the sensitive-field check', () => {
-    // Regression: the origin gate used to return early with the origin grant,
-    // letting `type` into a password field through with only origin approval.
+  it('a submit grant does not short-circuit the sensitive-field check', () => {
+    // A grant for one capability authorizes only that capability: a submit
+    // approval does not carry a `type` into a password field.
     const decision = evaluatePolicy(
       'type',
       ctx({
-        originState: undefined,
+        submit: true,
         sensitiveField: true,
-        grants: [grant()],
+        grants: [grant({ capability: 'submit' })],
       }),
     );
     expectDeny(decision, 'approval_required');
@@ -370,24 +376,7 @@ describe('type: submit and sensitive fields', () => {
       expect(decision.denial.capability).toBe('sensitive-field');
   });
 
-  it('consumes the origin grant together with submit/sensitive grants', () => {
-    const originGrant = grant();
-    const g1 = grant({ capability: 'submit' });
-    const g2 = grant({ capability: 'sensitive-field' });
-    const decision = evaluatePolicy(
-      'type',
-      ctx({
-        originState: undefined,
-        submit: true,
-        sensitiveField: true,
-        grants: [originGrant, g1, g2],
-      }),
-    );
-    expect(decision.allow).toBe(true);
-    if (decision.allow) expect(decision.consume).toEqual([originGrant, g1, g2]);
-  });
-
-  it('consumes both grants when submit and sensitive apply together', () => {
+  it('matches the submit and sensitive grants together', () => {
     const g1 = grant({ capability: 'submit' });
     const g2 = grant({ capability: 'sensitive-field' });
     const decision = evaluatePolicy(
@@ -395,34 +384,81 @@ describe('type: submit and sensitive fields', () => {
       ctx({ submit: true, sensitiveField: true, grants: [g1, g2] }),
     );
     expect(decision.allow).toBe(true);
-    if (decision.allow) expect(decision.consume).toEqual([g1, g2]);
+    if (decision.allow) expect(decision.matchedGrants).toEqual([g1, g2]);
+  });
+
+  it('matches both grants when submit and sensitive apply together', () => {
+    const g1 = grant({ capability: 'submit' });
+    const g2 = grant({ capability: 'sensitive-field' });
+    const decision = evaluatePolicy(
+      'type',
+      ctx({ submit: true, sensitiveField: true, grants: [g1, g2] }),
+    );
+    expect(decision.allow).toBe(true);
+    if (decision.allow) expect(decision.matchedGrants).toEqual([g1, g2]);
   });
 });
 
-describe('screenshot', () => {
-  it('allows when the target tab is the visible approved tab', () => {
-    expect(
-      evaluatePolicy('screenshot', ctx({ isVisibleApprovedTab: true })).allow,
-    ).toBe(true);
+describe('screenshot (ADR-0071)', () => {
+  it('allows silently on an Agent tab whose origin has a Read grant', () => {
+    for (const read of ['session', 'always'] as const) {
+      expect(
+        evaluatePolicy(
+          'screenshot',
+          ctx({ isAgentTab: true, originGrant: { read } }),
+        ).allow,
+      ).toBe(true);
+    }
   });
 
-  it('denies out-of-scope screenshots with the screenshot capability', () => {
-    const decision = evaluatePolicy(
-      'screenshot',
-      ctx({ isVisibleApprovedTab: false }),
-    );
-    expectDeny(decision, 'action_out_of_scope');
-    if (!decision.allow) expect(decision.denial.capability).toBe('screenshot');
+  it('asks on a human tab even when the origin has a Read grant', () => {
+    for (const isAgentTab of [false, undefined] as const) {
+      const decision = evaluatePolicy(
+        'screenshot',
+        ctx({
+          isAgentTab,
+          originGrant: { read: 'always', write: 'always' },
+        }),
+      );
+      expectDeny(decision, 'action_out_of_scope');
+      if (!decision.allow)
+        expect(decision.denial.capability).toBe('screenshot');
+    }
   });
 
-  it('screenshot grant allows a one-time bypass and is consumed', () => {
+  it('asks on an Agent tab whose origin has no Read grant', () => {
+    for (const originGrant of [undefined, { write: 'always' as const }]) {
+      const decision = evaluatePolicy(
+        'screenshot',
+        ctx({ isAgentTab: true, originGrant }),
+      );
+      expectDeny(decision, 'action_out_of_scope');
+      if (!decision.allow)
+        expect(decision.denial.capability).toBe('screenshot');
+    }
+  });
+
+  it('matches a one-shot screenshot grant for the executor to consume on success', () => {
     const g = grant({ capability: 'screenshot' });
     const decision = evaluatePolicy(
       'screenshot',
-      ctx({ isVisibleApprovedTab: false, grants: [g] }),
+      ctx({ isAgentTab: false, grants: [g] }),
     );
     expect(decision.allow).toBe(true);
-    if (decision.allow) expect(decision.consume).toEqual([g]);
+    if (decision.allow) expect(decision.matchedGrants).toEqual([g]);
+  });
+
+  it('hard-denies a denied origin, with or without a one-shot grant', () => {
+    const decision = evaluatePolicy(
+      'screenshot',
+      ctx({
+        isAgentTab: true,
+        originState: 'denied',
+        grants: [grant({ capability: 'screenshot' })],
+      }),
+    );
+    expectDeny(decision, 'origin_denied');
+    if (!decision.allow) expect(decision.denial.capability).toBeUndefined();
   });
 });
 
@@ -446,6 +482,7 @@ describe('tab:close', () => {
       ctx({ isAgentTab: false, grants: [g] }),
     );
     expect(decision.allow).toBe(true);
+    if (decision.allow) expect(decision.matchedGrants).toEqual([g]);
   });
 });
 
@@ -504,6 +541,8 @@ describe('humanDenialMessage', () => {
     const reasons = [
       'human_assist_active',
       'origin_not_approved',
+      'origin_ignored',
+      'request_dismissed',
       'origin_denied',
       'origin_blocked',
       'action_out_of_scope',
@@ -532,10 +571,11 @@ describe('humanDenialMessage', () => {
   });
 });
 
-describe('dismissed stance', () => {
-  const IGNORED = {
+describe('dismissed stance (ADR-0072)', () => {
+  const DISMISSED = {
     origin: 'https://unapproved.site',
-    originState: 'ignored' as const,
+    dismissedCapabilities: ['origin' as const],
+    originGrant: undefined,
   };
 
   const READ_GATED: CommandType[] = [
@@ -553,24 +593,31 @@ describe('dismissed stance', () => {
     'hover',
   ];
 
-  it('answers a dismissed request as ignored, not as unapproved', () => {
+  it('answers a dismissed request with its own reason, not as unapproved', () => {
     // The two reasons ask the agent for opposite things — "go and get it
     // approved" against "stop knocking" — so the dismissal cannot ride the
-    // existing reason with a different label somewhere in the UI.
+    // existing reason with a different label somewhere in the UI. It is also
+    // its own reason rather than the old origin_ignored: ADR-0072 covers
+    // every card, including the one-shot action cards.
     for (const mode of ['strict', 'standard'] as const) {
       for (const command of WRITE_GATED) {
-        expectDeny(
-          evaluatePolicy(command, ctx({ ...IGNORED, permissionMode: mode })),
-          'origin_ignored',
+        const decision = evaluatePolicy(
+          command,
+          ctx({ ...DISMISSED, permissionMode: mode }),
         );
+        expectDeny(decision, 'request_dismissed');
+        if (!decision.allow) expect(decision.denial.capability).toBe('origin');
       }
     }
     // Reads are only gated in strict (ADR-0038), so that is the only mode in
     // which a dismissed read has a request to have been declined.
     for (const command of READ_GATED) {
       expectDeny(
-        evaluatePolicy(command, ctx({ ...IGNORED, permissionMode: 'strict' })),
-        'origin_ignored',
+        evaluatePolicy(
+          command,
+          ctx({ ...DISMISSED, permissionMode: 'strict' }),
+        ),
+        'request_dismissed',
       );
     }
   });
@@ -582,7 +629,7 @@ describe('dismissed stance', () => {
       expectDeny(
         evaluatePolicy(
           'navigate',
-          ctx({ ...IGNORED, originState: 'denied', permissionMode: mode }),
+          ctx({ ...DISMISSED, originState: 'denied', permissionMode: mode }),
         ),
         'origin_denied',
       );
@@ -596,14 +643,16 @@ describe('dismissed stance', () => {
     // hold back a command the mode had already released.
     for (const command of WRITE_GATED) {
       expect(
-        evaluatePolicy(command, ctx({ ...IGNORED, permissionMode: 'relaxed' }))
-          .allow,
+        evaluatePolicy(
+          command,
+          ctx({ ...DISMISSED, permissionMode: 'relaxed' }),
+        ).allow,
       ).toBe(true);
     }
     for (const command of READ_GATED) {
       for (const mode of ['standard', 'relaxed'] as const) {
         expect(
-          evaluatePolicy(command, ctx({ ...IGNORED, permissionMode: mode }))
+          evaluatePolicy(command, ctx({ ...DISMISSED, permissionMode: mode }))
             .allow,
         ).toBe(true);
       }
@@ -625,20 +674,99 @@ describe('dismissed stance', () => {
     ] as CommandType[]) {
       for (const mode of ['strict', 'standard'] as const) {
         expect(
-          evaluatePolicy(command, ctx({ ...IGNORED, permissionMode: mode }))
+          evaluatePolicy(command, ctx({ ...DISMISSED, permissionMode: mode }))
             .allow,
         ).toBe(true);
       }
     }
   });
 
-  it('tells the agent to stop rather than to go get it approved', () => {
+  it('covers one-shot action cards by capability, not command alone', () => {
+    // ADR-0072 keys a stance on (origin, command, capability): closing the
+    // submit card on `type` is not a statement about a password field on the
+    // same command.
+    const submit = evaluatePolicy(
+      'type',
+      ctx({
+        permissionMode: 'strict',
+        originGrant: { write: 'always' },
+        submit: true,
+        dismissedCapabilities: ['submit'],
+      }),
+    );
+    expectDeny(submit, 'request_dismissed');
+    if (!submit.allow) expect(submit.denial.capability).toBe('submit');
+
+    const otherCapability = evaluatePolicy(
+      'type',
+      ctx({
+        permissionMode: 'strict',
+        originGrant: { write: 'always' },
+        submit: true,
+        dismissedCapabilities: ['origin'],
+      }),
+    );
+    expectDeny(otherCapability, 'approval_required');
+
+    const sensitive = evaluatePolicy(
+      'type',
+      ctx({
+        permissionMode: 'strict',
+        originGrant: { write: 'always' },
+        sensitiveField: true,
+        dismissedCapabilities: ['sensitive-field'],
+      }),
+    );
+    expectDeny(sensitive, 'request_dismissed');
+    if (!sensitive.allow)
+      expect(sensitive.denial.capability).toBe('sensitive-field');
+  });
+
+  it('covers screenshot and tab:close cards', () => {
+    for (const [command, capability] of [
+      ['screenshot', 'screenshot'],
+      ['tab:close', 'tab-close'],
+    ] as const) {
+      const decision = evaluatePolicy(
+        command,
+        ctx({
+          permissionMode: 'strict',
+          isAgentTab: false,
+          originGrant: undefined,
+          dismissedCapabilities: [capability],
+        }),
+      );
+      expectDeny(decision, 'request_dismissed');
+      if (!decision.allow) expect(decision.denial.capability).toBe(capability);
+    }
+  });
+
+  it('a silent standing grant outranks a stale stance', () => {
+    // A granted level runs silent; clearing a stale stance is the job of
+    // granting or denying, not of the gate letting the stance override it.
+    expect(
+      evaluatePolicy(
+        'screenshot',
+        ctx({
+          isAgentTab: true,
+          originGrant: { read: 'always' },
+          dismissedCapabilities: ['screenshot'],
+        }),
+      ).allow,
+    ).toBe(true);
+  });
+
+  it('tells the agent the human did not approve and not to repeat it', () => {
     const message = humanDenialMessage({
-      reason: 'origin_ignored',
-      command: 'tab:new',
+      reason: 'request_dismissed',
+      command: 'click',
       origin: 'https://unapproved.site',
+      capability: 'origin',
     });
     expect(message).toContain('https://unapproved.site');
+    expect(message).toMatch(/did not approve/i);
+    expect(message).toMatch(/do not repeat/i);
+    expect(message.toLowerCase()).toContain('session');
     // The unapproved text ends "then the command can be retried". Reused
     // here it would instruct the agent to do exactly what the human closed.
     expect(message).not.toContain('can be retried');
@@ -649,6 +777,21 @@ describe('dismissed stance', () => {
     // A dismissal is not a refusal, so the text has to leave the human a way
     // back in rather than silently ending the origin for good.
     expect(message.toLowerCase()).toContain('block');
+    // And the words differ from every neighbouring reason, so an agent that
+    // only reads text can tell them apart.
+    for (const reason of [
+      'origin_not_approved',
+      'origin_ignored',
+      'origin_denied',
+    ] as const) {
+      expect(message).not.toBe(
+        humanDenialMessage({
+          reason,
+          command: 'click',
+          origin: 'https://unapproved.site',
+        }),
+      );
+    }
   });
 });
 
@@ -664,6 +807,7 @@ describe('isOriginRequestReason', () => {
   it('excludes every reason that is not a request about the origin', () => {
     for (const reason of [
       'human_assist_active',
+      'request_dismissed',
       'origin_denied',
       'origin_blocked',
       'action_out_of_scope',
@@ -682,6 +826,7 @@ describe('isOriginRequestReason', () => {
       'human_assist_active',
       'origin_not_approved',
       'origin_ignored',
+      'request_dismissed',
       'origin_denied',
       'origin_blocked',
       'action_out_of_scope',

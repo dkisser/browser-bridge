@@ -69,21 +69,37 @@ Starting bridge services automatically at macOS login via a per-user LaunchAgent
 _Avoid_: daemon mode, daemon, autostart
 
 **Command manifest**:
-`packages/shared/src/commands.json` — the single list of command names with their safety, page-context, navigation/landing, host-reporting and batch metadata. TypeScript derives `CommandType` and the policy sets from it, the extension's batch rules use its predicates, and Go's landing/host-reporting tables are checked against it by a test. It classifies commands; it does not generate their wire shapes or execution switches (ADR-0048).
+`packages/shared/src/commands.json` — the single list of command names with their safety, page-context, navigation/landing, host-reporting, batch and tab-scoped metadata. TypeScript derives `CommandType` and the policy sets from it, the extension's batch rules use its predicates, and Go's landing/host-reporting tables are checked against it by a test. It classifies commands; it does not generate their wire shapes or execution switches (ADR-0048).
 _Avoid_: command registry, command table, command enum
 
 ### Control & safety
 
 **Approval**:
-A human decision about granting access to an origin or allowing a particular action once. The agent gets an immediate denial for the gated command and must retry after approval.
+A human decision about granting access to an origin or allowing a particular action once. The agent gets an immediate denial for the gated command and must retry after approval. The decision produces an Origin grant, a One-shot grant, or a Dismissed stance.
 _Avoid_: confirmation prompt, human-in-the-loop, manual gate
+
+**Origin grant**:
+A human's standing permission for one origin, held as two levels — a Read grant and a Write grant — each scoped to the browser session or to always. A granted level runs silent in every Permission mode; the mode decides only whether an unanswered level asks. (ADR-0070.)
+_Avoid_: approved origin, trusted origin, origin approval, allowlist entry
+
+**Read grant**:
+The level of an Origin grant that covers the *read* Safety level — `navigate`, `tab:new` carrying a URL, `snapshot`, `gettext`, `gethtml` — plus `screenshot` on an Agent tab. Granting it never grants a write. (ADR-0070, ADR-0071.)
+_Avoid_: read-only origin, view permission, read access
+
+**Write grant**:
+The level of an Origin grant that covers the *write* Safety level — `click`, `type`, `select`, `scroll`, `hover`. Form submission, password and credit-card fields and closing a human's tab sit outside it and ask every time. (ADR-0070.)
+_Avoid_: edit permission, full access, write access
+
+**One-shot grant**:
+A human's permission for one action, single-use with a 5-minute TTL, consumed only when the command actually executes. Never an answer about an origin. (ADR-0073.)
+_Avoid_: one-time approval, allow once, temp grant
 
 **Takeover**:
 A mode switch, not a per-action question: while Takeover is active, every agent command is rejected with a machine-readable reason and the human operates the browser directly; when the human releases it, the agent resumes. Approval governs one action; Takeover governs the whole session.
 _Avoid_: handoff, human assist, pause mode, manual mode
 
 **Permission mode**:
-The human's three-way supervision switch — `strict`, `standard`, `relaxed` — setting which Safety levels must clear the Working scope before running silent: strict gates read and write, standard gates write only, relaxed gates neither; sensitive asks in all three. Human-only, set from the State bar next to Takeover and persisted across restarts; new installs default to strict, upgrades to standard. (ADR-0038.)
+The human's three-way supervision switch — `strict`, `standard`, `relaxed` — setting which Safety levels must clear the Working scope before running silent: strict gates read and write, standard gates write only, relaxed gates neither; sensitive asks in all three. Human-only, set from the State bar next to Takeover and persisted across restarts; new installs default to strict, upgrades to standard. A level the human has already granted runs silent in every mode. (ADR-0038, ADR-0070.)
 _Avoid_: ask mode, guard mode, yolo mode
 
 **Safety level**:
@@ -91,12 +107,18 @@ The four-class command taxonomy the Permission mode thresholds: *observer* (brow
 _Avoid_: risk tier, permission tier, trust level
 
 **Working scope**:
-The boundary of what the agent may touch without asking: the tabs it opened itself plus the origins a human approved. What a crossing costs is the Permission mode's call — strict and standard hold gated commands for Approval, relaxed waves them through — while deny and the blocklist hold in every mode.
+The boundary of what the agent may touch without asking: the Agent tabs it opened itself plus the origins whose Origin grant covers the level the command belongs to. What a crossing costs is the Permission mode's call — strict and standard hold gated commands for Approval, relaxed waves them through — while deny and the blocklist hold in every mode.
 _Avoid_: allowlist, permission set, trust zone
 
 **Dismissed stance**:
-A human closing an Approval without answering it: the origin was reached for, the human saw the request and does not want to decide on it now. Keyed on (origin, command, permission mode), so it holds at the threshold where it was given and asks again at a tighter one. Readable only to the agent, and only on its next attempt, which it is told to abandon unless the task is blocked — a dismissal is not a refusal: the origin can still be granted afterwards, the retried request still raises its card, and the stance ends with the browser session.
+A human closing an Approval card without answering it, on any card: the request was seen and the human does not want to decide on it now. Keyed on (origin, command, capability) — not on the Permission mode — for the browser session, listed in the Side panel and revocable there. A retry under a stance raises no card and is denied; the agent is told the human did not approve and must not repeat the operation, and to say so if the task is blocked. A dismissal is not a refusal: the origin stays grantable. (ADR-0040, amended by ADR-0072.)
 _Avoid_: dismissed approval, snooze, mute origin, denied origin
+
+Known boundary (raised as [#69](https://github.com/dkisser/browser-bridge/issues/69), not fixed): closing an Approval card whose denial carries no origin — a `tab:close` on a `chrome://` tab, for example — records no Dismissed stance, so the same request can raise a card again. A stance is stored under an origin, and such a request has none.
+
+**Agent tab**:
+A tab the agent opened itself with `tab:new`. The only kind of tab a `screenshot` may photograph silently, and the only kind it may close without asking. (ADR-0071.)
+_Avoid_: agent tab group, own tab, bridge tab
 
 **Agent tab group**:
 The per-window Chrome tab group (titled `browser-bridge`) that the extension automatically places every agent-opened tab into, so the human can see the agent's operating area at a glance. Purely visual organization: it is not part of Working scope and membership never feeds policy decisions.

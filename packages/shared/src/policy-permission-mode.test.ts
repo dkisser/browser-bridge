@@ -18,14 +18,14 @@ const MODES: PermissionMode[] = ['strict', 'standard', 'relaxed'];
 // command has to ask about.
 const UNAPPROVED_ORIGIN = {
   origin: 'https://unapproved.site',
-  originState: undefined,
+  originGrant: undefined,
 };
 
 function ctx(overrides: Partial<PolicyContext> = {}): PolicyContext {
   return {
     takeover: false,
     origin: 'https://example.com',
-    originState: 'approved',
+    originGrant: { read: 'always', write: 'always' },
     now: NOW,
     ...overrides,
   };
@@ -33,10 +33,9 @@ function ctx(overrides: Partial<PolicyContext> = {}): PolicyContext {
 
 function grant(overrides: Partial<Grant> = {}): Grant {
   return {
-    capability: 'origin',
+    capability: 'submit',
     origin: 'https://example.com',
     expiresAt: NOW + HOUR,
-    singleUse: true,
     ...overrides,
   };
 }
@@ -115,8 +114,11 @@ describe('permission mode: safety levels', () => {
     }
   });
 
-  it('lets an origin grant stand in the modes that gate it', () => {
-    const g = grant({ origin: 'https://unapproved.site' });
+  it('does not let a one-shot origin grant stand in the modes that gate it (ADR-0073)', () => {
+    const g = grant({
+      capability: 'origin',
+      origin: 'https://unapproved.site',
+    });
     for (const mode of ['strict', 'standard'] as const) {
       const decision = evaluatePolicy(
         'click',
@@ -126,8 +128,7 @@ describe('permission mode: safety levels', () => {
           grants: [g],
         }),
       );
-      expect(decision.allow).toBe(true);
-      if (decision.allow) expect(decision.consume).toEqual([g]);
+      expectDeny(decision, 'origin_not_approved');
     }
   });
 
@@ -157,7 +158,6 @@ describe('permission mode: safety levels', () => {
             command,
             ctx({
               permissionMode: mode,
-              isVisibleApprovedTab: true,
               isAgentTab: true,
             }),
           ).allow,
@@ -167,8 +167,114 @@ describe('permission mode: safety levels', () => {
   });
 });
 
+describe('permission mode: origin grant levels (ADR-0070)', () => {
+  const SCOPES = [undefined, 'session', 'always'] as const;
+  const READ_COMMANDS: CommandType[] = [
+    'navigate',
+    'tab:new',
+    'snapshot',
+    'gettext',
+    'gethtml',
+  ];
+  const WRITE_COMMANDS: CommandType[] = [
+    'click',
+    'type',
+    'select',
+    'scroll',
+    'hover',
+  ];
+
+  function levels(read?: 'session' | 'always', write?: 'session' | 'always') {
+    if (read === undefined && write === undefined) return undefined;
+    return {
+      ...(read !== undefined ? { read } : {}),
+      ...(write !== undefined ? { write } : {}),
+    };
+  }
+
+  it('lets a granted level run silent in every mode and gates only the missing level', () => {
+    for (const read of SCOPES) {
+      for (const write of SCOPES) {
+        const originGrant = levels(read, write);
+        for (const mode of MODES) {
+          for (const command of READ_COMMANDS) {
+            const expected = read !== undefined || mode !== 'strict';
+            const decision = evaluatePolicy(
+              command,
+              ctx({
+                ...UNAPPROVED_ORIGIN,
+                permissionMode: mode,
+                originGrant,
+              }),
+            );
+            expect({
+              read,
+              write,
+              mode,
+              command,
+              allow: decision.allow,
+            }).toEqual({ read, write, mode, command, allow: expected });
+            if (!decision.allow) {
+              expect(decision.denial.reason).toBe('origin_not_approved');
+            }
+          }
+          for (const command of WRITE_COMMANDS) {
+            const expected = write !== undefined || mode === 'relaxed';
+            const decision = evaluatePolicy(
+              command,
+              ctx({
+                ...UNAPPROVED_ORIGIN,
+                permissionMode: mode,
+                originGrant,
+              }),
+            );
+            expect({
+              read,
+              write,
+              mode,
+              command,
+              allow: decision.allow,
+            }).toEqual({ read, write, mode, command, allow: expected });
+            if (!decision.allow) {
+              expect(decision.denial.reason).toBe('origin_not_approved');
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('covers the whole read safety level but never a write', () => {
+    const readOnly = ctx({
+      ...UNAPPROVED_ORIGIN,
+      permissionMode: 'strict',
+      originGrant: { read: 'session' },
+    });
+    for (const command of READ_COMMANDS) {
+      expect(evaluatePolicy(command, readOnly).allow).toBe(true);
+    }
+    for (const command of WRITE_COMMANDS) {
+      expect(evaluatePolicy(command, readOnly).allow).toBe(false);
+    }
+  });
+
+  it('covers the write safety level but never a read', () => {
+    const writeOnly = ctx({
+      ...UNAPPROVED_ORIGIN,
+      permissionMode: 'strict',
+      originGrant: { write: 'always' },
+    });
+    for (const command of WRITE_COMMANDS) {
+      expect(evaluatePolicy(command, writeOnly).allow).toBe(true);
+    }
+    for (const command of READ_COMMANDS) {
+      expect(evaluatePolicy(command, writeOnly).allow).toBe(false);
+    }
+  });
+});
+
 describe('permission mode: hard rails', () => {
-  it('denies read, write and wait:element on a denied origin in every mode', () => {
+  it('denies read, write, wait:element and screenshot on a denied origin in every mode', () => {
     for (const command of [
       'navigate',
       'tab:new',
@@ -181,6 +287,7 @@ describe('permission mode: hard rails', () => {
       'scroll',
       'hover',
       'wait:element',
+      'screenshot',
     ] as const) {
       for (const mode of MODES) {
         expectDeny(
@@ -198,7 +305,7 @@ describe('permission mode: hard rails', () => {
     }
   });
 
-  it('denies an origin grant cannot override the denied-origin rail', () => {
+  it('denies neither a one-shot nor a standing origin grant can override the denied-origin rail', () => {
     for (const mode of MODES) {
       expectDeny(
         evaluatePolicy(
@@ -207,6 +314,30 @@ describe('permission mode: hard rails', () => {
             permissionMode: mode,
             originState: 'denied',
             grants: [grant()],
+          }),
+        ),
+        'origin_denied',
+      );
+      expectDeny(
+        evaluatePolicy(
+          'click',
+          ctx({
+            permissionMode: mode,
+            originState: 'denied',
+            originGrant: { read: 'always', write: 'always' },
+          }),
+        ),
+        'origin_denied',
+      );
+      expectDeny(
+        evaluatePolicy(
+          'screenshot',
+          ctx({
+            permissionMode: mode,
+            isAgentTab: true,
+            originState: 'denied',
+            originGrant: { read: 'always' },
+            grants: [grant({ capability: 'screenshot' })],
           }),
         ),
         'origin_denied',
@@ -332,10 +463,26 @@ describe('permission mode: sensitive bindings', () => {
 
   it('keeps the screenshot and tab:close bindings in every mode', () => {
     for (const mode of MODES) {
+      // ADR-0071: silent only on an Agent tab whose origin has a Read grant.
       expectDeny(
         evaluatePolicy(
           'screenshot',
-          ctx({ permissionMode: mode, isVisibleApprovedTab: false }),
+          ctx({
+            permissionMode: mode,
+            isAgentTab: false,
+            originGrant: { read: 'always', write: 'always' },
+          }),
+        ),
+        'action_out_of_scope',
+      );
+      expectDeny(
+        evaluatePolicy(
+          'screenshot',
+          ctx({
+            permissionMode: mode,
+            isAgentTab: true,
+            originGrant: { write: 'always' },
+          }),
         ),
         'action_out_of_scope',
       );
@@ -349,7 +496,11 @@ describe('permission mode: sensitive bindings', () => {
       expect(
         evaluatePolicy(
           'screenshot',
-          ctx({ permissionMode: mode, isVisibleApprovedTab: true }),
+          ctx({
+            permissionMode: mode,
+            isAgentTab: true,
+            originGrant: { read: 'always' },
+          }),
         ).allow,
       ).toBe(true);
       expect(

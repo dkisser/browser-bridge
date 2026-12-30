@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it } from 'bun:test';
 import { evaluatePolicy, type PolicyContext } from '@browser-bridge/shared';
 import { applyPolicyOp } from '../src/policy-operations';
 import {
+  clearSessionScoped,
   decideWithState,
   getPolicyState,
   invalidatePolicyCache,
+  normalizePolicyState,
   recordDenial,
   updatePolicyState,
 } from '../src/policy-state';
@@ -46,16 +48,13 @@ const store = new PolicyStorageStub();
 const NOW = 1_700_000_000_000;
 const HOUR = 60 * 60 * 1000;
 
-function clickOnUnapprovedOrigin(
-  stateGrants: unknown,
-): ReturnType<typeof evaluatePolicy> {
-  const ctx: PolicyContext = {
-    takeover: false,
-    origin: 'https://unapproved.site',
-    grants: stateGrants as PolicyContext['grants'],
-    now: NOW,
-  };
-  return evaluatePolicy('click', ctx);
+function sensitiveGrant(): NonNullable<PolicyContext['grants']> {
+  return [
+    {
+      capability: 'sensitive-field',
+      expiresAt: NOW + HOUR,
+    },
+  ];
 }
 
 describe('policy-state serialization', () => {
@@ -63,33 +62,27 @@ describe('policy-state serialization', () => {
     store.clear();
   });
 
-  it('a singleUse grant is consumed exactly once under concurrent decisions', async () => {
+  it('leaves matched grants in place; consumption is on success (ADR-0073)', async () => {
     await updatePolicyState(() => ({
-      grants: [
-        {
-          capability: 'origin',
-          origin: 'https://unapproved.site',
-          expiresAt: NOW + HOUR,
-          singleUse: true,
-        },
-      ],
+      grants: sensitiveGrant(),
     }));
 
-    const outcomes = await Promise.all(
-      Array.from({ length: 5 }, () =>
-        decideWithState((state) => clickOnUnapprovedOrigin(state.grants)),
-      ),
-    );
+    const { decision } = await decideWithState((state) => {
+      const ctx: PolicyContext = {
+        takeover: false,
+        origin: 'https://unapproved.site',
+        originGrant: { write: 'always' },
+        grants: state.grants,
+        sensitiveField: true,
+        now: NOW,
+      };
+      return evaluatePolicy('type', ctx);
+    });
 
-    const allowed = outcomes.filter((outcome) => outcome.decision.allow);
-    expect(allowed).toHaveLength(1);
-    for (const outcome of outcomes) {
-      if (!outcome.decision.allow) {
-        expect(outcome.decision.denial.reason).toBe('origin_not_approved');
-      }
-    }
+    expect(decision.allow).toBe(true);
+    if (decision.allow) expect(decision.matchedGrants).toHaveLength(1);
     const stored = await getPolicyState();
-    expect(stored.grants).toHaveLength(0);
+    expect(stored.grants).toHaveLength(1);
   });
 
   it('updatePolicyState applies concurrent read-modify-writes without lost updates', async () => {
@@ -109,23 +102,17 @@ describe('policy-state serialization', () => {
 
   it('decideWithState does not consume anything when the decision is a denial', async () => {
     await updatePolicyState(() => ({
-      grants: [
-        {
-          capability: 'origin',
-          origin: 'https://unapproved.site',
-          expiresAt: NOW + HOUR,
-          singleUse: true,
-        },
-      ],
+      grants: sensitiveGrant(),
     }));
     const { decision } = await decideWithState((state) => {
-      // 'type' into a sensitive field with no sensitive-field grant: denial
-      // even though an origin grant exists.
+      // `type` with submit required and only a sensitive-field grant: denial
+      // even though a matching grant exists for another capability.
       const ctx: PolicyContext = {
         takeover: false,
         origin: 'https://unapproved.site',
+        originGrant: { write: 'always' },
         grants: state.grants,
-        sensitiveField: true,
+        submit: true,
         now: NOW,
       };
       return evaluatePolicy('type', ctx);
@@ -133,6 +120,111 @@ describe('policy-state serialization', () => {
     expect(decision.allow).toBe(false);
     const stored = await getPolicyState();
     expect(stored.grants).toHaveLength(1);
+  });
+});
+
+describe('origin grant migration and session expiry (ADR-0070)', () => {
+  beforeEach(() => {
+    store.clear();
+  });
+
+  it('migrates a legacy single-slot origin entry to read+write at the same scope', () => {
+    const state = normalizePolicyState({
+      origins: {
+        'https://always.example': 'always',
+        'https://session.example': 'session',
+      },
+    });
+    expect(state.origins).toEqual({
+      'https://always.example': { read: 'always', write: 'always' },
+      'https://session.example': { read: 'session', write: 'session' },
+    });
+  });
+
+  it('keeps an already two-level origin entry as stored', () => {
+    const state = normalizePolicyState({
+      origins: { 'https://a.example': { read: 'always', write: 'session' } },
+    });
+    expect(state.origins['https://a.example']).toEqual({
+      read: 'always',
+      write: 'session',
+    });
+  });
+
+  it('a migrated session-scoped legacy entry expires with the session', async () => {
+    store.set('policyState', {
+      origins: { 'https://legacy-session.example': 'session' },
+    });
+    expect((await getPolicyState()).origins).toEqual({
+      'https://legacy-session.example': { read: 'session', write: 'session' },
+    });
+
+    await clearSessionScoped();
+    expect((await getPolicyState()).origins).toEqual({});
+  });
+
+  it('clearSessionScoped drops session-scoped levels without touching always ones', async () => {
+    await updatePolicyState(() => ({
+      origins: {
+        'https://both-session.example': { read: 'session', write: 'session' },
+        'https://mixed.example': { read: 'session', write: 'always' },
+        'https://both-always.example': { read: 'always', write: 'always' },
+      },
+    }));
+
+    await clearSessionScoped();
+
+    const stored = await getPolicyState();
+    expect(stored.origins).toEqual({
+      'https://mixed.example': { write: 'always' },
+      'https://both-always.example': { read: 'always', write: 'always' },
+    });
+  });
+});
+
+describe('dismissed stance migration and session expiry (ADR-0072)', () => {
+  beforeEach(() => {
+    store.clear();
+  });
+
+  it('migrates an ADR-0040 stance (origin, command, mode) to (origin, command, origin capability)', () => {
+    const state = normalizePolicyState({
+      ignoredOrigins: {
+        'https://a.example': [{ command: 'click', mode: 'standard' }],
+      },
+    });
+    expect(state.ignoredOrigins['https://a.example']).toEqual([
+      { command: 'click', capability: 'origin' },
+    ]);
+  });
+
+  it('collapses duplicates and keeps a stored capability', () => {
+    const state = normalizePolicyState({
+      ignoredOrigins: {
+        'https://a.example': [
+          { command: 'type', capability: 'submit' },
+          { command: 'type', capability: 'submit' },
+          { command: 'type', capability: 'sensitive-field' },
+        ],
+      },
+    });
+    expect(state.ignoredOrigins['https://a.example']).toEqual([
+      { command: 'type', capability: 'submit' },
+      { command: 'type', capability: 'sensitive-field' },
+    ]);
+  });
+
+  it('clearSessionScoped clears every dismissed stance', async () => {
+    await updatePolicyState(() => ({
+      ignoredOrigins: {
+        'https://a.example': [{ command: 'click', capability: 'origin' }],
+        'https://b.example': [{ command: 'type', capability: 'submit' }],
+      },
+    }));
+
+    await clearSessionScoped();
+
+    expect((await getPolicyState()).ignoredOrigins).toEqual({});
   });
 });
 
@@ -152,6 +244,20 @@ describe('takeover refusals are not approval requests', () => {
       reason: 'human_assist_active',
       command: 'click',
       origin: 'https://example.com',
+    });
+
+    const state = await getPolicyState();
+    expect(state.recentDenials).toEqual([]);
+  });
+
+  it('does not record a request_dismissed retry as a card', async () => {
+    // ADR-0072: a retry under a stance has no decision waiting on the human,
+    // so it must not enter recentDenials and must not move the badge.
+    await recordDenial({
+      reason: 'request_dismissed',
+      command: 'click',
+      origin: 'https://example.com',
+      capability: 'origin',
     });
 
     const state = await getPolicyState();

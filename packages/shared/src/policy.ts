@@ -9,6 +9,19 @@ import type { CommandType } from './types';
 // in every mode.
 export type PermissionMode = 'strict' | 'standard' | 'relaxed';
 
+// How long one level of an Origin grant lasts (ADR-0070). Session-scoped
+// levels expire at the next browser startup in the extension's storage layer;
+// the policy core treats both as granted while they are present.
+export type OriginGrantScope = 'session' | 'always';
+
+// An Origin grant: a human's standing permission for one origin, held as two
+// independent levels — a Read grant and a Write grant (ADR-0070). A level
+// that is absent has not been answered.
+export interface OriginGrant {
+  read?: OriginGrantScope;
+  write?: OriginGrantScope;
+}
+
 // Fail-safe default: a caller that does not pass a mode gets today's behavior
 // (reads and writes both gated), so omitting it can only hold more back.
 const DEFAULT_PERMISSION_MODE: PermissionMode = 'strict';
@@ -16,10 +29,17 @@ const DEFAULT_PERMISSION_MODE: PermissionMode = 'strict';
 export type DenyReason =
   | 'human_assist_active'
   | 'origin_not_approved'
-  // The human closed the request without answering it (ADR-0040). Distinct
-  // from origin_denied, which is a refusal that holds in every mode: this one
-  // is scoped to (origin, command, mode) and expires with the session.
+  // Legacy: an origin request the human closed under ADR-0040. Kept so cards
+  // persisted before ADR-0072 (which unified every dismissal into a stance and
+  // stopped raising a card for it) still render and read. The gate no longer
+  // produces it.
   | 'origin_ignored'
+  // A retry under a Dismissed stance (ADR-0072): the human saw this request
+  // on any card and closed it without answering. Distinct from
+  // origin_not_approved (no answer yet), origin_ignored (the retired
+  // ADR-0040 origin-only reason) and origin_denied (a refusal): it raises no
+  // card and lasts for the browser session.
+  | 'request_dismissed'
   | 'origin_denied'
   | 'origin_blocked'
   | 'action_out_of_scope'
@@ -38,23 +58,23 @@ export interface Grant {
   origin?: string;
   tabId?: number;
   expiresAt: number;
-  singleUse: boolean;
 }
 
 /**
  * Whether this reason is a request the human can answer about an origin —
- * the two reasons that offer Session / Always / Deny, and the two reasons a
- * dismissal (ADR-0040) may be recorded against.
+ * the two reasons that offer the origin card's five answers (ADR-0070).
+ * Since ADR-0072 every actionable card records a Dismissed stance, not only
+ * origin requests, so this no longer gates stance recording; it still names
+ * the origin-request answer set and the origin close affordance.
  *
  * One predicate rather than the set spelled out at each of its call sites.
- * The sites are: the reducer deciding whether a dismissal records a stance,
- * the close affordance deciding whether to render, the button set deciding
- * which answers to offer, and the denial dedupe deciding what counts as the
- * same outstanding request. They spelled it out separately once, and the first
- * implementation of this feature passed an eleven-test suite while three of
- * them disagreed — a new origin-scoped reason would now have to be added to
- * four places and each has its own tests, so a miss stays green. Adding a
- * reason here is the single edit that reaches all of them.
+ * The sites are: the close affordance deciding whether to render, the button
+ * set deciding which answers to offer, and the denial dedupe deciding what
+ * counts as the same outstanding request. They spelled it out separately once,
+ * and the first implementation of this feature passed an eleven-test suite
+ * while three of them disagreed — a new origin-scoped reason would now have
+ * to be added to each and each has its own tests, so a miss stays green.
+ * Adding a reason here is the single edit that reaches all of them.
  */
 export function isOriginRequestReason(reason: DenyReason): boolean {
   return reason === 'origin_not_approved' || reason === 'origin_ignored';
@@ -65,16 +85,17 @@ export interface Denial {
   command: CommandType;
   origin?: string;
   // The permission mode the decision was made under, resolved to a concrete
-  // value. Set by evaluatePolicy for every denial it produces; ADR-0040 keys a
-  // dismissal on it, and a card can be closed long after the mode changed.
+  // value. Set by evaluatePolicy for every denial it produces. A dismissal
+  // deliberately does not key on it (ADR-0072); the field stays on the wire.
   mode?: PermissionMode;
   capability?: GrantCapability;
   detail?: string;
 }
 
 export type PolicyDecision =
-  | { allow: true; consume?: Grant[] }
-  | { allow: false; denial: Denial };
+  // A one-shot grant is matched here but not consumed: the executor consumes
+  // it only when the command succeeds (ADR-0073).
+  { allow: true; matchedGrants?: Grant[] } | { allow: false; denial: Denial };
 
 export interface PolicyContext {
   takeover: boolean;
@@ -93,16 +114,24 @@ export interface PolicyContext {
   // which stays hard-denied — a caller that named a target still gets the
   // protected-context check.
   blankNewTab?: boolean;
-  originState?: 'approved' | 'denied' | 'ignored';
-  // Whether this origin carries a dismissed stance (ADR-0040) *for this
-  // command and this mode* is the caller's to make: it owns the stored key
-  // and is the only context that can read it. The policy core takes the
-  // matched result, the same shape it takes for 'approved' and 'denied', so
-  // that the rule for what a dismissal *means* stays here rather than in
-  // whichever context happened to compute it.
+  // An explicit refusal. A standing approval is no longer a single slot — it
+  // lives in originGrant as two levels (ADR-0070).
+  originState?: 'denied';
+  // The origin's standing read/write grant levels (ADR-0070). A granted level
+  // runs silent in every Permission mode; the mode decides only whether an
+  // unanswered level asks.
+  originGrant?: OriginGrant;
+  // The capabilities of this origin+command that carry a Dismissed stance
+  // (ADR-0072). Whether one exists is the caller's to look up: it owns the
+  // stored key `(origin, command, capability)` and is the only context that
+  // can read it. The core takes the matched capabilities so the rule for what
+  // a dismissal *means* stays here, and each gate branch checks only its own
+  // capability — closing a submit card says nothing about a password field.
+  dismissedCapabilities?: GrantCapability[];
   blocklistHit?: boolean;
+  // Whether the target tab was opened by the agent itself (ADR-0071 for
+  // screenshot, and the tab:close binding).
   isAgentTab?: boolean;
-  isVisibleApprovedTab?: boolean;
   sensitiveField?: boolean;
   submit?: boolean;
   tabId?: number;
@@ -167,10 +196,13 @@ const WRITE_COMMANDS = new Set<CommandType>(WRITE_COMMANDS_ARR);
 // An explicit human denial is a boundary, not a threshold, so it holds in
 // every mode. wait:element is in this rail despite being an observer: a denied
 // origin must not become reachable just because the mode stopped asking.
+// screenshot joins it too (ADR-0071): a denial must not be bypassed through a
+// one-shot approval.
 const DENIED_ORIGIN_RAIL = new Set<CommandType>([
   ...READ_COMMANDS_ARR,
   ...WRITE_COMMANDS_ARR,
   'wait:element',
+  'screenshot',
 ]);
 
 // Which levels the current mode holds for an origin approval. Reads and writes
@@ -183,6 +215,26 @@ function originApprovalGated(
   if (READ_COMMANDS.has(command)) return mode === 'strict';
   if (WRITE_COMMANDS.has(command)) return mode !== 'relaxed';
   return false;
+}
+
+// The grant level a command belongs to (ADR-0070): the read level is the
+// manifest's *read* safety class, the write level its *write* class. Anything
+// else (observer, sensitive) has no standing level of its own.
+function originGrantLevel(command: CommandType): 'read' | 'write' | null {
+  if (READ_COMMANDS.has(command)) return 'read';
+  if (WRITE_COMMANDS.has(command)) return 'write';
+  return null;
+}
+
+function originLevelGranted(
+  ctx: PolicyContext,
+  level: 'read' | 'write',
+): boolean {
+  return ctx.originGrant?.[level] !== undefined;
+}
+
+function dismissed(ctx: PolicyContext, capability: GrantCapability): boolean {
+  return ctx.dismissedCapabilities?.includes(capability) === true;
 }
 
 /**
@@ -212,12 +264,9 @@ function denial(
     denial: {
       reason,
       command,
-      // The mode this decision was made under (ADR-0040). A dismissal is keyed
-      // on the mode it was made in, and the human may change mode between the
-      // request being raised and the card being closed — so the stance has to
-      // carry the mode the *request* was made under, which is not knowable
-      // later. Optional only so hand-built denials stay convenient; every one
-      // produced by evaluatePolicy carries it.
+      // The mode this decision was made under, kept on the wire. A dismissal
+      // deliberately does not key on it (ADR-0072): switching mode must not
+      // ask again about something the human already closed.
       mode: ctx.permissionMode ?? DEFAULT_PERMISSION_MODE,
       ...(ctx.origin !== null ? { origin: ctx.origin } : {}),
       ...(capability !== undefined ? { capability } : {}),
@@ -324,45 +373,56 @@ export function evaluatePolicy(
     return denial(command, 'origin_denied', ctx);
   }
 
-  // Read and write commands other than `type`: approved origins pass,
-  // unapproved ones need a one-shot origin grant — but only when the current
-  // mode holds this safety level. `type` is excluded — its origin gate is
-  // folded into its own branch so an origin grant cannot short-circuit the
-  // submit / sensitive-field checks.
+  // Read and write commands other than `type`: a granted level runs silent in
+  // every mode (ADR-0070); an unanswered-about level is gated only when the
+  // current mode holds its safety level. There is no one-shot origin fallback
+  // (ADR-0073): a one-time grant is never an answer about an origin. `type`
+  // is excluded — its origin gate is folded into its own branch so a standing
+  // origin grant cannot short-circuit the submit / sensitive-field checks.
   if (
     command !== 'type' &&
     (READ_COMMANDS.has(command) || WRITE_COMMANDS.has(command))
   ) {
-    if (originApprovalGated(command, mode) && ctx.originState !== 'approved') {
+    const level = originGrantLevel(command);
+    if (level !== null && originLevelGranted(ctx, level)) {
+      return { allow: true };
+    }
+    if (originApprovalGated(command, mode)) {
       // Inside the gate, not before it: a mode that does not gate this
       // command has no request to have been declined, and reaching here in
       // relaxed would hold back a command the mode released.
-      if (ctx.originState === 'ignored') {
-        return denial(command, 'origin_ignored', ctx, 'origin');
+      if (dismissed(ctx, 'origin')) {
+        return denial(command, 'request_dismissed', ctx, 'origin');
       }
-      const grant = findGrant(ctx, now, 'origin');
-      if (grant) return { allow: true, consume: [grant] };
       return denial(command, 'origin_not_approved', ctx, 'origin');
     }
     return { allow: true };
   }
 
   if (command === 'type') {
-    const consume: Grant[] = [];
-    if (originApprovalGated(command, mode) && ctx.originState !== 'approved') {
+    const matchedGrants: Grant[] = [];
+    if (
+      originApprovalGated(command, mode) &&
+      !originLevelGranted(ctx, 'write')
+    ) {
       // Same position as the read/write branch above, and for the same
       // reason: the origin comes first, so a dismissal is the answer the
       // agent gets before submit and sensitive-field ever come into it.
-      if (ctx.originState === 'ignored') {
-        return denial(command, 'origin_ignored', ctx, 'origin');
+      if (dismissed(ctx, 'origin')) {
+        return denial(command, 'request_dismissed', ctx, 'origin');
       }
-      const originGrant = findGrant(ctx, now, 'origin');
-      if (!originGrant) {
-        return denial(command, 'origin_not_approved', ctx, 'origin');
-      }
-      consume.push(originGrant);
+      return denial(command, 'origin_not_approved', ctx, 'origin');
     }
     if (ctx.submit === true) {
+      if (dismissed(ctx, 'submit')) {
+        return denial(
+          command,
+          'request_dismissed',
+          ctx,
+          'submit',
+          'form submission always requires approval',
+        );
+      }
       const grant = findGrant(ctx, now, 'submit');
       if (!grant) {
         return denial(
@@ -373,9 +433,18 @@ export function evaluatePolicy(
           'form submission always requires approval',
         );
       }
-      consume.push(grant);
+      matchedGrants.push(grant);
     }
     if (ctx.sensitiveField === true) {
+      if (dismissed(ctx, 'sensitive-field')) {
+        return denial(
+          command,
+          'request_dismissed',
+          ctx,
+          'sensitive-field',
+          'password or credit-card fields always require approval',
+        );
+      }
       const grant = findGrant(ctx, now, 'sensitive-field');
       if (!grant) {
         return denial(
@@ -386,23 +455,40 @@ export function evaluatePolicy(
           'password or credit-card fields always require approval',
         );
       }
-      consume.push(grant);
+      matchedGrants.push(grant);
     }
-    return { allow: true, ...(consume.length > 0 ? { consume } : {}) };
+    return {
+      allow: true,
+      ...(matchedGrants.length > 0 ? { matchedGrants } : {}),
+    };
   }
 
   if (command === 'screenshot') {
-    if (ctx.isVisibleApprovedTab === true) {
+    // ADR-0071: silent only when the target is an Agent tab and that tab's
+    // origin carries a Read grant. Both conditions are required — a human tab
+    // asks even on a read-granted origin, and an Agent tab on an origin with
+    // no Read grant asks too. The extension selects the target before
+    // capturing, so what is photographed is always the named tab.
+    if (ctx.isAgentTab === true && originLevelGranted(ctx, 'read')) {
       return { allow: true };
     }
+    if (dismissed(ctx, 'screenshot')) {
+      return denial(
+        command,
+        'request_dismissed',
+        ctx,
+        'screenshot',
+        'target tab is not an Agent tab or its origin has no Read grant',
+      );
+    }
     const grant = findGrant(ctx, now, 'screenshot');
-    if (grant) return { allow: true, consume: [grant] };
+    if (grant) return { allow: true, matchedGrants: [grant] };
     return denial(
       command,
       'action_out_of_scope',
       ctx,
       'screenshot',
-      'target tab is not the visible tab of its window or its origin is not approved',
+      'target tab is not an Agent tab or its origin has no Read grant',
     );
   }
 
@@ -410,8 +496,17 @@ export function evaluatePolicy(
     if (ctx.isAgentTab === true) {
       return { allow: true };
     }
+    if (dismissed(ctx, 'tab-close')) {
+      return denial(
+        command,
+        'request_dismissed',
+        ctx,
+        'tab-close',
+        'tab was not opened by the agent',
+      );
+    }
     const grant = findGrant(ctx, now, 'tab-close');
-    if (grant) return { allow: true, consume: [grant] };
+    if (grant) return { allow: true, matchedGrants: [grant] };
     return denial(
       command,
       'action_out_of_scope',
@@ -447,18 +542,30 @@ export function humanDenialMessage(d: Denial): string {
       return (
         `Origin not approved: ${d.origin ?? 'unknown'}. ` +
         'A human must approve this origin in the Browser Bridge side panel ' +
-        '(click the Browser Bridge icon in the browser toolbar to open the panel; choose Session or Always), ' +
+        '(click the Browser Bridge icon in the browser toolbar to open the panel; ' +
+        'grant read or read+write access for this session or always), ' +
         'then the command can be retried. ' +
         'Do not bypass the gate with WebFetch or other tools — accessing this origin requires approval.'
       );
+    case 'request_dismissed':
+      // A dismissal, not a refusal: the human saw the request on any card and
+      // closed it without answering. It is keyed on (origin, command,
+      // capability) with no mode and lasts for the browser session. So the
+      // text tells the agent to stop, and — because "not right now" is not
+      // "never" — hands the decision back to the human instead of quietly
+      // retiring the origin. The "go get it approved, then retry" half of the
+      // unapproved text above would instruct the agent to do precisely what
+      // the human closed.
+      return (
+        `Request dismissed for this session: ${d.command} on ${d.origin ?? 'unknown'}` +
+        `${d.capability !== undefined ? ` (${d.capability})` : ''}. ` +
+        'The human saw this request in the Browser Bridge side panel and did not approve it. ' +
+        'Do not repeat this operation this session. ' +
+        'If it blocks your task, say so and let the human decide — they can revoke the dismissal there. ' +
+        'Do not bypass the gate with WebFetch or other tools — this origin still requires the human.'
+      );
     case 'origin_ignored':
-      // A dismissal, not a refusal. The human closed the card, which is a
-      // different thing from denying the origin: it lasts for this command at
-      // this permission mode and ends with the session. So the text tells the
-      // agent to stop, and — because "not right now" is not "never" — hands
-      // the decision back to the human instead of quietly retiring the origin.
-      // The "go get it approved, then retry" half of the unapproved text above
-      // would instruct the agent to do precisely what the human closed.
+      // Legacy ADR-0040 text, kept for cards stored before ADR-0072.
       return (
         `Origin ignored by the human: ${d.origin ?? 'unknown'}. ` +
         'A human saw this request in the Browser Bridge side panel and closed it without answering. ' +

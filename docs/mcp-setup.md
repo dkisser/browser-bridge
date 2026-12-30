@@ -81,6 +81,7 @@ tab-scoped tool below requires `tab_id: number` — use the ids reported by
 | `snapshot` | A compact, budgeted view of the page: the interactive tree by default, the text runs and structure with `filter="full"`. Returns observation only | `selector?: string`, `filter?: interactive\|full`, `max_chars?: number`, `tab_id: number`, `timeout_ms?: number` |
 | `screenshot` | Capture a PNG screenshot of a tab (returns image content) | `tab_id: number`, `timeout_ms?: number` |
 | `pageinfo` | Get title, URL, and active status of a specific tab | `tab_id: number`, `timeout_ms?: number` |
+| `policy_status` | Report an origin's Read grant and Write grant (`none` / `session` / `always`) and the current Permission mode. Read-only: changes no grant and no mode | `origin: string`, `timeout_ms?: number` |
 | `wait_element` | Wait for an element to appear | `selector: string`, `tab_id: number`, `timeout_ms?: number` |
 | `wait_navigation` | Wait for page navigation to complete | `tab_id: number`, `timeout_ms?: number` |
 | `memory_list` | List every host with a learned read strategy (read-only; does not touch the browser) | — |
@@ -91,6 +92,8 @@ tab-scoped tool below requires `tab_id: number` — use the ids reported by
 | `batch_cleanup` | List or delete the batch result files on disk (read-only unless asked to delete; does not touch the browser) | `batch_id?: string`, `all?: boolean` |
 
 Every browser-control tool above accepts an optional `timeout_ms` argument. The memory tools run in the control plane and take neither `tab_id` nor `timeout_ms`: they read the store, not the browser. `memory_search` needs the running service and is the only one of them that hands back a `recall_id`. A strategy without one is a hypothesis, not an instruction.
+
+`policy_status` is answered by the extension (the only holder of policy state) and does not touch the page: pass the origin you are about to act on and it answers `{"origin", "read", "write", "permissionMode"}`, where `read` and `write` each report `none`, `session` or `always`. An origin with no grant comes back explicitly as `none`. The query is read-only — nothing it takes can set a grant or the mode — and if the extension is unreachable or fails, the tool returns an error rather than a guessed value.
 
 For a single `snapshot`, `get_text` or `get_html`, pass `recall_id` in place of the selector and filter. Preserve the tab ID. A recalled read does not need a prior observation: the extension checks the strategy's host, path and landmark mask against the page in hand and refuses the read on a mismatch, rather than widening it to the whole page. Every single read also reports `learning_eligibility` (`candidate`, `recall_only` or `none`) with a safe `learning_reason`; `candidate` can be saved as a new strategy, while `recall_only` only reports feedback on an existing recall. Admitted selectors are compound structural CSS: classes, and equality tests against the standard WAI-ARIA `role` values such as `tr[role="row"]`; the attribute-presence form (`[id]`, `[data-thread-id]`) and other attribute values are rejected.
 

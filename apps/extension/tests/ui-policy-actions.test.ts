@@ -1,13 +1,21 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
 import { applyPolicyOp, type PolicyOp } from '../src/policy-operations';
 import {
+  clearSessionScoped,
   getPolicyState,
   invalidatePolicyCache,
   normalizePolicyState,
   recordDenial,
   updatePolicyState,
 } from '../src/policy-state';
-import { handleDenialAction } from '../src/ui/policy-actions';
+import {
+  addGrantEntry,
+  type DenialAction,
+  handleDenialAction,
+  revokeGrantEntry,
+  revokeStanceEntry,
+} from '../src/ui/policy-actions';
+import { requestPolicyOp } from '../src/ui/policy-ops';
 
 // In-memory chrome.storage.local stand-in. Mirrors the fixture used by
 // tests/policy-state.test.ts so the two suites stay self-contained.
@@ -113,10 +121,13 @@ describe('handleDenialAction — stable key resolution', () => {
     // handleDenialAction resolves against B, not whatever now sits at the
     // original positional index (which would be C, the freshly recorded
     // denial the user did not click on).
-    await handleDenialAction('approve-always', keyB);
+    await handleDenialAction('approve-read-write-always', keyB);
 
     const after = await getPolicyState();
-    expect(after.origins['https://b.example']).toBe('always');
+    expect(after.origins['https://b.example']).toEqual({
+      read: 'always',
+      write: 'always',
+    });
     expect(after.origins['https://a.example']).toBeUndefined();
     expect(after.origins['https://c.example']).toBeUndefined();
     expect(after.recentDenials.map((d) => d.origin)).toEqual([
@@ -152,7 +163,7 @@ describe('handleDenialAction — stable key resolution', () => {
     }));
 
     await expect(
-      handleDenialAction('approve-always', keyA),
+      handleDenialAction('approve-read-write-always', keyA),
     ).resolves.toBeUndefined();
 
     const after = await getPolicyState();
@@ -160,7 +171,7 @@ describe('handleDenialAction — stable key resolution', () => {
     expect(after.recentDenials).toEqual([]);
   });
 
-  it('approve-always is a no-op when the denial carries no origin', async () => {
+  it('approve-read-write-always is a no-op when the denial carries no origin', async () => {
     const denial: Parameters<typeof recordDenial>[0] = {
       reason: 'approval_required',
       command: 'type',
@@ -169,7 +180,7 @@ describe('handleDenialAction — stable key resolution', () => {
     const key = `${denial.reason}|${denial.command}`;
     const before = await getPolicyState();
 
-    await handleDenialAction('approve-always', key);
+    await handleDenialAction('approve-read-write-always', key);
 
     const after = await getPolicyState();
     expect(after.origins).toEqual(before.origins);
@@ -177,7 +188,8 @@ describe('handleDenialAction — stable key resolution', () => {
     expect(after.recentDenials.length).toBe(before.recentDenials.length);
   });
 
-  it('allow-once installs a singleUse grant scoped to the denial origin', async () => {
+  it('allow-once installs a single-use grant scoped to the denial origin', async () => {
+    const before = Date.now();
     await recordDenial(clickDenial('https://a.example'));
     const key = 'origin_not_approved|https://a.example|click';
 
@@ -187,9 +199,11 @@ describe('handleDenialAction — stable key resolution', () => {
     expect(after.recentDenials).toEqual([]);
     expect(after.grants).toHaveLength(1);
     const grant = after.grants[0];
-    expect(grant.singleUse).toBe(true);
+    expect(grant).not.toHaveProperty('singleUse');
     expect(grant.origin).toBe('https://a.example');
     expect(grant.expiresAt).toBeGreaterThan(Date.now());
+    // Single-use with a 5-minute TTL (ADR-0073).
+    expect(grant.expiresAt).toBeLessThanOrEqual(before + 5 * 60 * 1000 + 1000);
   });
 });
 
@@ -228,7 +242,7 @@ describe('handleDenialAction — origin map hygiene', () => {
     store.clear();
   });
 
-  it('approve-always on an origin removes any prior deniedOrigins entry', async () => {
+  it('approve-read-write-always on an origin removes any prior deniedOrigins entry', async () => {
     // Seed: origin is currently in deniedOrigins.
     await updatePolicyState((state) => ({
       deniedOrigins: { ...state.deniedOrigins, 'https://a.example': 'always' },
@@ -236,30 +250,39 @@ describe('handleDenialAction — origin map hygiene', () => {
     await recordDenial(clickDenial('https://a.example'));
     const key = 'origin_not_approved|https://a.example|click';
 
-    await handleDenialAction('approve-always', key);
+    await handleDenialAction('approve-read-write-always', key);
 
     const after = await getPolicyState();
-    expect(after.origins['https://a.example']).toBe('always');
+    expect(after.origins['https://a.example']).toEqual({
+      read: 'always',
+      write: 'always',
+    });
     expect(after.deniedOrigins['https://a.example']).toBeUndefined();
   });
 
-  it('approve-session on an origin removes any prior deniedOrigins entry', async () => {
+  it('approve-read-write-session on an origin removes any prior deniedOrigins entry', async () => {
     await updatePolicyState((state) => ({
       deniedOrigins: { ...state.deniedOrigins, 'https://a.example': 'always' },
     }));
     await recordDenial(clickDenial('https://a.example'));
     const key = 'origin_not_approved|https://a.example|click';
 
-    await handleDenialAction('approve-session', key);
+    await handleDenialAction('approve-read-write-session', key);
 
     const after = await getPolicyState();
-    expect(after.origins['https://a.example']).toBe('session');
+    expect(after.origins['https://a.example']).toEqual({
+      read: 'session',
+      write: 'session',
+    });
     expect(after.deniedOrigins['https://a.example']).toBeUndefined();
   });
 
   it('deny-origin on an origin removes any prior origins entry', async () => {
     await updatePolicyState((state) => ({
-      origins: { ...state.origins, 'https://a.example': 'session' },
+      origins: {
+        ...state.origins,
+        'https://a.example': { read: 'session', write: 'session' },
+      },
     }));
     await recordDenial(clickDenial('https://a.example'));
     const key = 'origin_not_approved|https://a.example|click';
@@ -275,32 +298,38 @@ describe('handleDenialAction — origin map hygiene', () => {
     await updatePolicyState((state) => ({
       origins: {
         ...state.origins,
-        'https://a.example': 'always',
-        'https://b.example': 'session',
+        'https://a.example': { read: 'always', write: 'always' },
+        'https://b.example': { read: 'session', write: 'session' },
       },
       deniedOrigins: { ...state.deniedOrigins, 'https://a.example': 'always' },
     }));
     await recordDenial(clickDenial('https://a.example'));
     const key = 'origin_not_approved|https://a.example|click';
 
-    await handleDenialAction('approve-always', key);
+    await handleDenialAction('approve-read-write-always', key);
 
     const after = await getPolicyState();
-    expect(after.origins['https://a.example']).toBe('always');
-    expect(after.origins['https://b.example']).toBe('session');
+    expect(after.origins['https://a.example']).toEqual({
+      read: 'always',
+      write: 'always',
+    });
+    expect(after.origins['https://b.example']).toEqual({
+      read: 'session',
+      write: 'session',
+    });
     expect(after.deniedOrigins['https://a.example']).toBeUndefined();
     expect(after.deniedOrigins['https://b.example']).toBeUndefined();
   });
 });
 
-describe('dismissed stance (ADR-0040)', () => {
+describe('dismissed stance (ADR-0072)', () => {
   const ORIGIN = 'https://a.example';
 
   beforeEach(() => {
     store.clear();
   });
 
-  it('records the stance keyed on origin, command and the mode it was given in', async () => {
+  it('records the stance keyed on origin, command and capability, with no mode', async () => {
     await updatePolicyState(() => ({ permissionMode: 'standard' }));
     await recordDenial(clickDenial(ORIGIN, 'click'));
 
@@ -311,29 +340,15 @@ describe('dismissed stance (ADR-0040)', () => {
 
     const after = await getPolicyState();
     expect(after.ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'click', mode: 'standard' },
+      { command: 'click', capability: 'origin' },
     ]);
+    expect(after.ignoredOrigins[ORIGIN][0]).not.toHaveProperty('mode');
     expect(after.recentDenials).toEqual([]);
   });
 
-  it('keeps the stance scoped to the command that was closed', async () => {
-    await updatePolicyState(() => ({ permissionMode: 'standard' }));
-    await recordDenial(clickDenial(ORIGIN, 'tab:new'));
-
-    await handleDenialAction(
-      'dismiss',
-      'origin_not_approved|https://a.example|tab:new',
-    );
-
-    const after = await getPolicyState();
-    expect(after.ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'tab:new', mode: 'standard' },
-    ]);
-  });
-
-  it('records nothing for a denial that is not about an origin', async () => {
-    // Allow-once cards carry a dismiss button too, and a human closing one
-    // of those has not declined to answer anything about an origin.
+  it('records a stance when a one-shot action card is closed', async () => {
+    // ADR-0072 unifies origin and action cards: closing the submit card on
+    // `type` leaves a stance about that capability, not about the origin.
     await recordDenial({
       reason: 'approval_required',
       command: 'type',
@@ -348,11 +363,68 @@ describe('dismissed stance (ADR-0040)', () => {
 
     const after = await getPolicyState();
     expect(after.recentDenials).toEqual([]);
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'type', capability: 'submit' },
+    ]);
+  });
+
+  it('records a stance when a screenshot or tab-close card is closed', async () => {
+    for (const [reason, command, capability] of [
+      ['action_out_of_scope', 'screenshot', 'screenshot'],
+      ['action_out_of_scope', 'tab:close', 'tab-close'],
+    ] as const) {
+      store.clear();
+      await recordDenial({
+        reason,
+        command,
+        origin: ORIGIN,
+        capability,
+      });
+      await handleDenialAction(
+        'dismiss',
+        `${reason}|https://a.example|${command}`,
+      );
+
+      const after = await getPolicyState();
+      expect(after.ignoredOrigins[ORIGIN]).toEqual([{ command, capability }]);
+    }
+  });
+
+  it('records nothing when closing a card that is not a request', async () => {
+    // origin_denied carries only a Dismiss button to take the record away;
+    // the human already refused the origin, and a stance is not a refusal.
+    await recordDenial({
+      reason: 'origin_denied',
+      command: 'click',
+      origin: ORIGIN,
+    });
+
+    await handleDenialAction(
+      'dismiss',
+      'origin_denied|https://a.example|click',
+    );
+
+    const after = await getPolicyState();
+    expect(after.recentDenials).toEqual([]);
     expect(after.ignoredOrigins[ORIGIN]).toBeUndefined();
   });
 
-  it('drops the stance when the human grants the origin', async () => {
+  it('keeps the stance scoped to the command that was closed', async () => {
     await updatePolicyState(() => ({ permissionMode: 'standard' }));
+    await recordDenial(clickDenial(ORIGIN, 'tab:new'));
+
+    await handleDenialAction(
+      'dismiss',
+      'origin_not_approved|https://a.example|tab:new',
+    );
+
+    const after = await getPolicyState();
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'tab:new', capability: 'origin' },
+    ]);
+  });
+
+  it('drops the stance when the human grants the origin', async () => {
     await recordDenial(clickDenial(ORIGIN));
     await handleDenialAction(
       'dismiss',
@@ -363,17 +435,43 @@ describe('dismissed stance (ADR-0040)', () => {
     // The agent retries, raises the card again, and the human approves.
     await recordDenial(clickDenial(ORIGIN));
     await handleDenialAction(
-      'approve-always',
+      'approve-read-write-always',
       'origin_not_approved|https://a.example|click',
     );
 
     const after = await getPolicyState();
     expect(after.ignoredOrigins[ORIGIN]).toBeUndefined();
-    expect(after.origins[ORIGIN]).toBe('always');
+    expect(after.origins[ORIGIN]).toEqual({
+      read: 'always',
+      write: 'always',
+    });
+  });
+
+  it('a denial clears every stance of the origin', async () => {
+    await updatePolicyState((state) => ({
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [
+          { command: 'click' as const, capability: 'origin' as const },
+          { command: 'type' as const, capability: 'submit' as const },
+          { command: 'screenshot' as const, capability: 'screenshot' as const },
+          { command: 'tab:close' as const, capability: 'tab-close' as const },
+        ],
+      },
+    }));
+    await recordDenial(clickDenial(ORIGIN));
+
+    await handleDenialAction(
+      'deny-origin',
+      'origin_not_approved|https://a.example|click',
+    );
+
+    const after = await getPolicyState();
+    expect(after.deniedOrigins[ORIGIN]).toBe('always');
+    expect(after.ignoredOrigins[ORIGIN]).toBeUndefined();
   });
 
   it('drops the stance when the human denies the origin outright', async () => {
-    await updatePolicyState(() => ({ permissionMode: 'standard' }));
     await recordDenial(clickDenial(ORIGIN));
     await handleDenialAction(
       'dismiss',
@@ -392,9 +490,8 @@ describe('dismissed stance (ADR-0040)', () => {
   });
 
   it('is idempotent across repeated dismissals of the same request', async () => {
-    // The agent retries and raises the card again; closing it a second time
-    // must not stack a second stance or widen one.
-    await updatePolicyState(() => ({ permissionMode: 'standard' }));
+    // Closing the same request twice must not stack a second stance or widen
+    // one.
     for (let i = 0; i < 2; i++) {
       await recordDenial(clickDenial(ORIGIN));
       await handleDenialAction(
@@ -406,12 +503,11 @@ describe('dismissed stance (ADR-0040)', () => {
     const after = await getPolicyState();
     expect(Object.keys(after.ignoredOrigins)).toEqual([ORIGIN]);
     expect(after.ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'click', mode: 'standard' },
+      { command: 'click', capability: 'origin' },
     ]);
   });
 
   it('does not touch other origins stances', async () => {
-    await updatePolicyState(() => ({ permissionMode: 'standard' }));
     await recordDenial(clickDenial('https://b.example'));
     await handleDenialAction(
       'dismiss',
@@ -446,10 +542,8 @@ describe('dismissed stance (ADR-0040)', () => {
       'origin_not_approved|https://a.example|click',
     );
 
-    // And the mode it records is the one this profile resolves to, which for
-    // a pre-mode profile is the upgrade default rather than strict.
     expect((await getPolicyState()).ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'click', mode: 'standard' },
+      { command: 'click', capability: 'origin' },
     ]);
   });
 });
@@ -465,16 +559,15 @@ describe('dismissed stance — regressions for the ways it first shipped wrong',
     // One slot per origin made the second close overwrite the first, which is
     // exactly the widening ADR-0040 rejects: closing `click` must never decide
     // anything about `type` on the same origin.
-    await updatePolicyState(() => ({ permissionMode: 'standard' }));
     await recordDenial(clickDenial(ORIGIN, 'click'));
     await handleDenialAction(
       'dismiss',
       'origin_not_approved|https://a.example|click',
     );
 
-    // The agent retries with a different command at a stricter mode, is asked
-    // again, and the human closes that one too.
-    await recordDenial({ ...clickDenial(ORIGIN, 'type'), mode: 'strict' });
+    // The agent retries with a different command, is asked again, and the
+    // human closes that one too.
+    await recordDenial(clickDenial(ORIGIN, 'type'));
     await handleDenialAction(
       'dismiss',
       'origin_not_approved|https://a.example|type',
@@ -482,34 +575,68 @@ describe('dismissed stance — regressions for the ways it first shipped wrong',
 
     const after = await getPolicyState();
     expect(after.ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'click', mode: 'standard' },
-      { command: 'type', mode: 'strict' },
+      { command: 'click', capability: 'origin' },
+      { command: 'type', capability: 'origin' },
     ]);
   });
 
-  it('records the mode the request was raised under, not the mode at click time', async () => {
-    // The card was raised in standard; the human switches to relaxed before
-    // pressing the close. Keying on the mode at click time would produce a
-    // stance that can never match — relaxed gates no writes — so the human's
-    // action would be a silent no-op.
-    await recordDenial({ ...clickDenial(ORIGIN), mode: 'standard' });
-    await updatePolicyState(() => ({ permissionMode: 'relaxed' }));
+  it('keeps the same command apart by capability', async () => {
+    // Closing the submit card on `type` is not a statement about a password
+    // field on the same command (ADR-0072).
+    await recordDenial({
+      reason: 'approval_required',
+      command: 'type',
+      origin: ORIGIN,
+      capability: 'submit',
+    });
+    await handleDenialAction(
+      'dismiss',
+      'approval_required|https://a.example|type',
+    );
 
+    await recordDenial({
+      reason: 'approval_required',
+      command: 'type',
+      origin: ORIGIN,
+      capability: 'sensitive-field',
+    });
+    await handleDenialAction(
+      'dismiss',
+      'approval_required|https://a.example|type',
+    );
+
+    const after = await getPolicyState();
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'type', capability: 'submit' },
+      { command: 'type', capability: 'sensitive-field' },
+    ]);
+  });
+
+  it('switching permission mode leaves the stance unchanged', async () => {
+    // ADR-0072 drops the mode from the key: a human who switched mode would
+    // otherwise be asked again about something they already closed.
+    await updatePolicyState(() => ({ permissionMode: 'standard' }));
+    await recordDenial(clickDenial(ORIGIN));
     await handleDenialAction(
       'dismiss',
       'origin_not_approved|https://a.example|click',
     );
+    const before = (await getPolicyState()).ignoredOrigins[ORIGIN];
 
-    expect((await getPolicyState()).ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'click', mode: 'standard' },
+    await requestPolicyOp({ op: 'set_permission_mode', mode: 'strict' });
+
+    const after = await getPolicyState();
+    expect(after.permissionMode).toBe('strict');
+    expect(after.ignoredOrigins[ORIGIN]).toEqual(before);
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'click', capability: 'origin' },
     ]);
   });
 
-  it('keeps one card when a dismissed request is retried', async () => {
-    // The retry comes back as origin_ignored and the earlier card as
-    // origin_not_approved. denialKey includes the reason, so keying on it
-    // alone would leave the human two cards for one request, one calling the
-    // origin unapproved and the other calling it closed.
+  it('a retry under a stance raises no card and leaves the queue empty', async () => {
+    // Under ADR-0072 the gate answers a retry under a stance with
+    // request_dismissed and records nothing, so the earlier card cannot be
+    // replaced by a new one.
     await recordDenial({ ...clickDenial(ORIGIN), mode: 'standard' });
     await handleDenialAction(
       'dismiss',
@@ -517,15 +644,59 @@ describe('dismissed stance — regressions for the ways it first shipped wrong',
     );
 
     await recordDenial({
-      reason: 'origin_ignored',
+      reason: 'request_dismissed',
       command: 'click',
       origin: ORIGIN,
-      mode: 'standard',
+      capability: 'origin',
     });
 
     const after = await getPolicyState();
-    expect(after.recentDenials).toHaveLength(1);
-    expect(after.recentDenials[0].reason).toBe('origin_ignored');
+    expect(after.recentDenials).toEqual([]);
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'click', capability: 'origin' },
+    ]);
+  });
+});
+
+describe('revoking a dismissed stance (ADR-0072)', () => {
+  const ORIGIN = 'https://a.example';
+
+  beforeEach(() => {
+    store.clear();
+    store.set('policyState', {
+      ignoredOrigins: {
+        [ORIGIN]: [
+          { command: 'click', capability: 'origin' },
+          { command: 'type', capability: 'submit' },
+        ],
+        'https://b.example': [
+          { command: 'screenshot', capability: 'screenshot' },
+        ],
+      },
+    });
+  });
+
+  it('removes only the matching stance and leaves its siblings alone', async () => {
+    await revokeStanceEntry(ORIGIN, 'click', 'origin');
+
+    const after = await getPolicyState();
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'type', capability: 'submit' },
+    ]);
+    expect(after.ignoredOrigins['https://b.example']).toHaveLength(1);
+  });
+
+  it('drops the origin key once its last stance is revoked', async () => {
+    await revokeStanceEntry('https://b.example', 'screenshot', 'screenshot');
+
+    const after = await getPolicyState();
+    expect(after.ignoredOrigins['https://b.example']).toBeUndefined();
+  });
+
+  it('is a no-op for a stance that is not there', async () => {
+    const before = (await getPolicyState()).ignoredOrigins;
+    await revokeStanceEntry(ORIGIN, 'click', 'submit');
+    expect((await getPolicyState()).ignoredOrigins).toEqual(before);
   });
 });
 
@@ -563,9 +734,315 @@ describe('allow-once is not an answer about the origin (ADR-0040)', () => {
 
     const after = await getPolicyState();
     expect(after.ignoredOrigins[ORIGIN]).toEqual([
-      { command: 'click', mode: 'standard' },
+      { command: 'click', capability: 'origin' },
     ]);
     // The one-shot grant was still written — that is what was asked for.
     expect(after.grants).toHaveLength(1);
+  });
+});
+
+describe('origin grant levels (ADR-0070)', () => {
+  const ORIGIN = 'https://a.example';
+
+  beforeEach(() => {
+    store.clear();
+  });
+
+  async function answer(
+    action: DenialAction,
+    origin = ORIGIN,
+    command: Parameters<typeof recordDenial>[0]['command'] = 'click',
+  ) {
+    await recordDenial(clickDenial(origin, command));
+    await handleDenialAction(
+      action,
+      `origin_not_approved|${origin}|${command}`,
+    );
+    return getPolicyState();
+  }
+
+  it('Read · session grants only the read level for this session', async () => {
+    const after = await answer('approve-read-session');
+    expect(after.origins[ORIGIN]).toEqual({ read: 'session' });
+  });
+
+  it('Read · always grants only the read level for good', async () => {
+    const after = await answer('approve-read-always');
+    expect(after.origins[ORIGIN]).toEqual({ read: 'always' });
+  });
+
+  it('Read + write · session grants both levels for this session', async () => {
+    const after = await answer('approve-read-write-session');
+    expect(after.origins[ORIGIN]).toEqual({
+      read: 'session',
+      write: 'session',
+    });
+  });
+
+  it('Read + write · always grants both levels for good', async () => {
+    const after = await answer('approve-read-write-always');
+    expect(after.origins[ORIGIN]).toEqual({ read: 'always', write: 'always' });
+  });
+
+  it('a read-only grant leaves an existing write level untouched', async () => {
+    await updatePolicyState((state) => ({
+      origins: { ...state.origins, [ORIGIN]: { write: 'always' } },
+    }));
+
+    const after = await answer('approve-read-session');
+    expect(after.origins[ORIGIN]).toEqual({ read: 'session', write: 'always' });
+  });
+
+  it('a read-only grant clears a conflicting denial but leaves a write command stance', async () => {
+    await updatePolicyState((state) => ({
+      deniedOrigins: { ...state.deniedOrigins, [ORIGIN]: 'always' },
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [
+          { command: 'click' as const, capability: 'origin' as const },
+        ],
+      },
+    }));
+
+    const after = await answer('approve-read-always');
+    expect(after.origins[ORIGIN]).toEqual({ read: 'always' });
+    expect(after.deniedOrigins[ORIGIN]).toBeUndefined();
+    // A read grant says nothing about a write command, so the click stance
+    // is not contradicted and stays.
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'click', capability: 'origin' },
+    ]);
+  });
+
+  it('a read grant clears read-command origin stances but not write ones', async () => {
+    await updatePolicyState((state) => ({
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [
+          { command: 'gettext' as const, capability: 'origin' as const },
+          { command: 'click' as const, capability: 'origin' as const },
+        ],
+      },
+    }));
+
+    const after = await answer('approve-read-session');
+    expect(after.origins[ORIGIN]).toEqual({ read: 'session' });
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'click', capability: 'origin' },
+    ]);
+  });
+
+  it('a read+write grant clears both read and write origin stances', async () => {
+    await updatePolicyState((state) => ({
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [
+          { command: 'gettext' as const, capability: 'origin' as const },
+          { command: 'click' as const, capability: 'origin' as const },
+          { command: 'type' as const, capability: 'origin' as const },
+        ],
+      },
+    }));
+
+    const after = await answer('approve-read-write-always');
+    expect(after.ignoredOrigins[ORIGIN]).toBeUndefined();
+  });
+
+  it('a grant leaves submit, sensitive-field, screenshot and tab-close stances standing', async () => {
+    await updatePolicyState((state) => ({
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [
+          { command: 'type' as const, capability: 'submit' as const },
+          { command: 'type' as const, capability: 'sensitive-field' as const },
+          { command: 'screenshot' as const, capability: 'screenshot' as const },
+          { command: 'tab:close' as const, capability: 'tab-close' as const },
+        ],
+      },
+    }));
+
+    const after = await answer('approve-read-write-always');
+    expect(after.ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'type', capability: 'submit' },
+      { command: 'type', capability: 'sensitive-field' },
+      { command: 'screenshot', capability: 'screenshot' },
+      { command: 'tab:close', capability: 'tab-close' },
+    ]);
+  });
+
+  it('revoking one level leaves the other level in place', async () => {
+    await updatePolicyState((state) => ({
+      origins: {
+        ...state.origins,
+        [ORIGIN]: { read: 'always', write: 'session' },
+      },
+    }));
+
+    await revokeGrantEntry(ORIGIN, 'read');
+    expect((await getPolicyState()).origins[ORIGIN]).toEqual({
+      write: 'session',
+    });
+
+    await revokeGrantEntry(ORIGIN, 'write');
+    expect((await getPolicyState()).origins[ORIGIN]).toBeUndefined();
+  });
+
+  it('revoking a level that is not granted is a no-op', async () => {
+    await updatePolicyState((state) => ({
+      origins: { ...state.origins, [ORIGIN]: { read: 'always' } },
+    }));
+    const before = await getPolicyState();
+
+    await revokeGrantEntry(ORIGIN, 'write');
+
+    const after = await getPolicyState();
+    expect(after.origins).toEqual(before.origins);
+  });
+});
+
+// A grant the human creates by hand in the Origins panel (ADR-0070). In
+// standard and relaxed no command raises an origin card, so without this
+// entry point an origin can never be granted — and screenshot's silent path,
+// which needs a Read grant (ADR-0071), can never be reached at all. A manual
+// grant must behave exactly like a card grant.
+describe('adding a grant by hand (ADR-0070)', () => {
+  const ORIGIN = 'https://a.example';
+
+  beforeEach(() => {
+    store.clear();
+  });
+
+  it('adds either level at either scope', async () => {
+    for (const level of ['read', 'write'] as const) {
+      for (const scope of ['session', 'always'] as const) {
+        store.clear();
+        await addGrantEntry(ORIGIN, level, scope);
+        expect((await getPolicyState()).origins[ORIGIN]).toEqual({
+          [level]: scope,
+        });
+      }
+    }
+  });
+
+  it('leaves the other level untouched', async () => {
+    await updatePolicyState((state) => ({
+      origins: { ...state.origins, [ORIGIN]: { write: 'always' } },
+    }));
+
+    await addGrantEntry(ORIGIN, 'read', 'session');
+
+    expect((await getPolicyState()).origins[ORIGIN]).toEqual({
+      read: 'session',
+      write: 'always',
+    });
+  });
+
+  it('clears the origin denial and its dismissed stances, leaving other origins alone', async () => {
+    const other = 'https://b.example';
+    await updatePolicyState((state) => ({
+      deniedOrigins: { ...state.deniedOrigins, [ORIGIN]: 'always' },
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [{ command: 'gettext', capability: 'origin' }],
+        [other]: [{ command: 'gettext', capability: 'origin' }],
+      },
+    }));
+
+    await addGrantEntry(ORIGIN, 'read', 'always');
+
+    const after = await getPolicyState();
+    expect(after.origins[ORIGIN]).toEqual({ read: 'always' });
+    expect(after.deniedOrigins[ORIGIN]).toBeUndefined();
+    expect(after.ignoredOrigins[ORIGIN]).toBeUndefined();
+    expect(after.ignoredOrigins[other]).toEqual([
+      { command: 'gettext', capability: 'origin' },
+    ]);
+  });
+
+  it('clears only the origin stances the granted level covers', async () => {
+    await updatePolicyState((state) => ({
+      ignoredOrigins: {
+        ...state.ignoredOrigins,
+        [ORIGIN]: [
+          { command: 'gettext', capability: 'origin' },
+          { command: 'click', capability: 'origin' },
+          { command: 'type', capability: 'submit' },
+          { command: 'screenshot', capability: 'screenshot' },
+          { command: 'tab:close', capability: 'tab-close' },
+        ],
+      },
+    }));
+
+    await addGrantEntry(ORIGIN, 'read', 'always');
+    expect((await getPolicyState()).ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'click', capability: 'origin' },
+      { command: 'type', capability: 'submit' },
+      { command: 'screenshot', capability: 'screenshot' },
+      { command: 'tab:close', capability: 'tab-close' },
+    ]);
+
+    await addGrantEntry(ORIGIN, 'write', 'always');
+    expect((await getPolicyState()).ignoredOrigins[ORIGIN]).toEqual([
+      { command: 'type', capability: 'submit' },
+      { command: 'screenshot', capability: 'screenshot' },
+      { command: 'tab:close', capability: 'tab-close' },
+    ]);
+  });
+
+  it('drops a session-scoped level at the next browser session and keeps an always one', async () => {
+    await addGrantEntry('https://session.example', 'read', 'session');
+    await addGrantEntry(ORIGIN, 'read', 'session');
+    await addGrantEntry(ORIGIN, 'write', 'always');
+
+    await clearSessionScoped();
+
+    expect((await getPolicyState()).origins).toEqual({
+      [ORIGIN]: { write: 'always' },
+    });
+  });
+
+  it('produces the same state as the matching card answer', async () => {
+    const cardOrigin = 'https://card.example';
+    const manualOrigin = 'https://manual.example';
+    for (const origin of [cardOrigin, manualOrigin]) {
+      await updatePolicyState((state) => ({
+        deniedOrigins: { ...state.deniedOrigins, [origin]: 'always' },
+        ignoredOrigins: {
+          ...state.ignoredOrigins,
+          [origin]: [{ command: 'gettext', capability: 'origin' }],
+        },
+      }));
+    }
+
+    await recordDenial(clickDenial(cardOrigin));
+    await handleDenialAction(
+      'approve-read-always',
+      `origin_not_approved|${cardOrigin}|click`,
+    );
+    await addGrantEntry(manualOrigin, 'read', 'always');
+
+    const after = await getPolicyState();
+    expect(after.origins[manualOrigin]).toEqual(after.origins[cardOrigin]);
+    expect(after.deniedOrigins[manualOrigin]).toBeUndefined();
+    expect(after.ignoredOrigins[manualOrigin]).toBeUndefined();
+    expect(after.deniedOrigins[cardOrigin]).toBeUndefined();
+    expect(after.ignoredOrigins[cardOrigin]).toBeUndefined();
+  });
+
+  it('normalizes a pasted URL to its origin', async () => {
+    await addGrantEntry(`${ORIGIN}/some/page?x=1`, 'read', 'always');
+    expect((await getPolicyState()).origins).toEqual({
+      [ORIGIN]: { read: 'always' },
+    });
+  });
+
+  it('rejects an origin that is not http(s), or a level or scope it cannot store', async () => {
+    await expect(
+      addGrantEntry('example.com', 'read', 'always'),
+    ).rejects.toThrow('origin is not a valid http(s) origin');
+    await expect(
+      addGrantEntry(ORIGIN, 'read', 'forever' as 'always'),
+    ).rejects.toThrow('grant scope is not recognized');
+    expect((await getPolicyState()).origins).toEqual({});
   });
 });

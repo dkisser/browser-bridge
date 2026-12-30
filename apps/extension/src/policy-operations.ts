@@ -1,8 +1,21 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
-import type { Denial, Grant, PermissionMode } from '@browser-bridge/shared';
-import { denialKey, isOriginRequestReason } from '@browser-bridge/shared';
-import type { IgnoredOrigin, PolicyState } from './policy-state';
+import type {
+  CommandType,
+  Denial,
+  Grant,
+  GrantCapability,
+  OriginGrant,
+  OriginGrantScope,
+  PermissionMode,
+} from '@browser-bridge/shared';
+import {
+  commandMeta,
+  denialKey,
+  isOriginRequestReason,
+  originOf,
+} from '@browser-bridge/shared';
+import type { DismissedStance, PolicyState } from './policy-state';
 
 // Pure policy-state mutations, owned by the service worker.
 //
@@ -13,9 +26,8 @@ import type { IgnoredOrigin, PolicyState } from './policy-state';
 // copy. Two contexts could therefore read the same policy state, compute
 // their own patches, and write the whole object back, and the loser's write
 // would silently restore fields the winner had already changed — including a
-// singleUse grant the service worker had just consumed, turning a one-shot
-// approval into a reusable one. The user's takeover toggle could vanish the
-// same way.
+// one-shot grant the service worker had just claimed, turning an approval
+// into a reusable one. The user's takeover toggle could vanish the same way.
 //
 // A callback cannot cross the runtime message boundary, so the fix is to
 // invert the shape: the operations are plain data-in/data-out functions that
@@ -27,13 +39,16 @@ import type { IgnoredOrigin, PolicyState } from './policy-state';
 const GRANT_TTL_MS = 5 * 60 * 1000;
 
 export type DenialAction =
-  | 'approve-session'
-  | 'approve-always'
+  | 'approve-read-session'
+  | 'approve-read-always'
+  | 'approve-read-write-session'
+  | 'approve-read-write-always'
   | 'deny-origin'
   | 'allow-once'
   | 'dismiss';
 
 export type OriginKind = 'origins' | 'deniedOrigins';
+export type OriginLevel = 'read' | 'write';
 
 // The wire shape of a policy operation request from the UI to the service
 // worker. Discriminated on `op` so the service worker's handler is exhaustive
@@ -41,6 +56,19 @@ export type OriginKind = 'origins' | 'deniedOrigins';
 export type PolicyOp =
   | { op: 'denial_action'; action: DenialAction; targetKey: string }
   | { op: 'remove_origin'; kind: OriginKind; origin: string }
+  | { op: 'revoke_grant'; origin: string; level: OriginLevel }
+  | {
+      op: 'add_grant';
+      origin: string;
+      level: OriginLevel;
+      scope: OriginGrantScope;
+    }
+  | {
+      op: 'revoke_stance';
+      origin: string;
+      command: CommandType;
+      capability: GrantCapability;
+    }
   | { op: 'add_block'; entry: string }
   | { op: 'remove_block'; entry: string }
   | { op: 'remove_download'; id: number }
@@ -68,8 +96,9 @@ function findDenial(
 }
 
 // withoutOrigin drops one key from a map, leaving it untouched when the key
-// is not there. Generic so it works for the origins map ('always' | 'session')
-// and the deniedOrigins map (same shape) without widening either.
+// is not there. Generic so it works for the origins map (OriginGrant),
+// deniedOrigins (a scope) and ignoredOrigins (a stance list) without
+// widening any of them.
 function withoutOrigin<T>(
   map: Record<string, T>,
   origin: string | undefined,
@@ -80,27 +109,118 @@ function withoutOrigin<T>(
   );
 }
 
-// withStance adds one (command, mode) stance to an origin, replacing any entry
-// for that same pair and leaving the origin's other stances alone. A list
-// rather than a single slot: the human who closed `click` at strict and `type`
-// at standard made two decisions, and storing the second must not silently
-// retire the first — that would turn a narrow human choice into a wider one
-// than they ever made (ADR-0040).
+// withStance adds one (command, capability) stance to an origin, replacing any
+// entry for that same pair and leaving the origin's other stances alone. A
+// list rather than a single slot: the human who closed `click` and later
+// `type` made two decisions, and storing the second must not silently retire
+// the first — that would turn a narrow human choice into a wider one than
+// they ever made (ADR-0072).
 function withStance(
-  map: Record<string, IgnoredOrigin[]>,
+  map: Record<string, DismissedStance[]>,
   origin: string,
-  stance: IgnoredOrigin,
-): Record<string, IgnoredOrigin[]> {
+  stance: DismissedStance,
+): Record<string, DismissedStance[]> {
   const existing = map[origin] ?? [];
   return {
     ...map,
     [origin]: [
       ...existing.filter(
-        (held) => held.command !== stance.command || held.mode !== stance.mode,
+        (held) =>
+          held.command !== stance.command ||
+          held.capability !== stance.capability,
       ),
       stance,
     ],
   };
+}
+
+// The capability a closed card was asking about. The gate always stamps it on
+// an actionable denial; the fallback covers an ADR-0040 origin card stored
+// before it did. Cards with no capability at all (origin_denied, blocklist,
+// unknown command) are not requests and record no stance.
+function stanceCapability(denial: Denial): GrantCapability | undefined {
+  if (denial.capability !== undefined) return denial.capability;
+  return isOriginRequestReason(denial.reason) ? 'origin' : undefined;
+}
+
+// The grant level a stance's command belongs to: the manifest's read and
+// write classes are what the two Origin grant levels cover (ADR-0070). An
+// observer or sensitive command has no standing level of its own.
+function stanceGrantLevel(command: CommandType): OriginLevel | null {
+  const safety = commandMeta(command)?.safety;
+  if (safety === 'read') return 'read';
+  if (safety === 'write') return 'write';
+  return null;
+}
+
+// A grant retires only the stances it contradicts. An origin stance on a
+// command level the granted levels cover is answered by the grant; a submit,
+// sensitive-field, screenshot or tab-close stance is a different question the
+// grant never answered, and a read grant says nothing about a write command.
+function withoutGrantedStances(
+  map: Record<string, DismissedStance[]>,
+  origin: string,
+  granted: readonly OriginLevel[],
+): Record<string, DismissedStance[]> {
+  const held = map[origin];
+  if (held === undefined) return map;
+  const remaining = held.filter((stance) => {
+    if (stance.capability !== 'origin') return true;
+    const level = stanceGrantLevel(stance.command);
+    return level === null || !granted.includes(level);
+  });
+  if (remaining.length === held.length) return map;
+  if (remaining.length === 0) return withoutOrigin(map, origin);
+  return { ...map, [origin]: remaining };
+}
+
+// Merges a grant patch into the origin's entry and retires the origin's
+// denial and the stances the granted levels contradict. Shared by the card
+// answer and the manual Origins add so the two cannot drift.
+function mergeGrant(
+  state: PolicyState,
+  origin: string,
+  patch: Partial<OriginGrant>,
+): Pick<PolicyState, 'origins' | 'deniedOrigins' | 'ignoredOrigins'> {
+  const granted = (['read', 'write'] as const).filter(
+    (level) => patch[level] !== undefined,
+  );
+  return {
+    origins: {
+      ...state.origins,
+      [origin]: {
+        ...(state.origins[origin] ?? {}),
+        ...patch,
+      },
+    },
+    deniedOrigins: withoutOrigin(state.deniedOrigins, origin),
+    ignoredOrigins: withoutGrantedStances(
+      state.ignoredOrigins,
+      origin,
+      granted,
+    ),
+  };
+}
+
+// The five-answer origin card (ADR-0070): each approval answer names the
+// level(s) it grants and their scope. A read-only answer leaves an existing
+// write level untouched — it says nothing about writing, not that writing is
+// revoked.
+function originGrantForAction(
+  action: DenialAction,
+): Partial<OriginGrant> | null {
+  switch (action) {
+    case 'approve-read-session':
+      return { read: 'session' };
+    case 'approve-read-always':
+      return { read: 'always' };
+    case 'approve-read-write-session':
+      return { read: 'session', write: 'session' };
+    case 'approve-read-write-always':
+      return { read: 'always', write: 'always' };
+    default:
+      return null;
+  }
 }
 
 /**
@@ -118,24 +238,34 @@ export function applyDenialAction(
   const { denial, remaining } = found;
 
   if (action === 'dismiss') {
-    // Closing the card is only a stance about the origin when the card was an
-    // origin request (ADR-0040). An Allow-once card closes without the human
-    // having declined anything about the site, so it clears the card and
-    // nothing else — the same dismissal, two meanings, would be a lie the
-    // agent later reads back as a refusal it never got.
-    if (!isOriginRequestReason(denial.reason) || denial.origin === undefined)
+    // Closing any actionable card — an origin request or a one-shot action
+    // card — records a Dismissed stance (ADR-0072). Keyed on (origin,
+    // command, capability), never on the Permission mode: switching mode must
+    // not ask again about something the human already closed.
+    const capability = stanceCapability(denial);
+    if (denial.origin === undefined || capability === undefined) {
       return { recentDenials: remaining };
+    }
     return {
       recentDenials: remaining,
       ignoredOrigins: withStance(state.ignoredOrigins, denial.origin, {
         command: denial.command,
-        // The mode the *request* was raised under, not the mode the human is
-        // in now. They can differ — the card can sit open across a mode
-        // change — and recording the current one would key a stance to a
-        // threshold the request never belonged to, which then matches nothing
-        // and silently does nothing forever.
-        mode: denial.mode ?? state.permissionMode,
+        capability,
       }),
+    };
+  }
+
+  const grantPatch = originGrantForAction(action);
+  if (grantPatch !== null) {
+    if (denial.origin === undefined) {
+      // The button set never offers these for origin-less denials, but a
+      // stale UI could still invoke them. Refuse rather than write a grant
+      // with no origin.
+      throw new Error('approve requires a denial with an origin');
+    }
+    return {
+      ...mergeGrant(state, denial.origin, grantPatch),
+      recentDenials: remaining,
     };
   }
 
@@ -146,32 +276,8 @@ export function applyDenialAction(
     state.deniedOrigins,
     denial.origin,
   );
-  // An answer *about the origin* retires the stance for it. Granting and
-  // denying qualify and allow-once does not — see the branch below.
-  const clearedIgnoredOrigins = withoutOrigin(
-    state.ignoredOrigins,
-    denial.origin,
-  );
 
   switch (action) {
-    case 'approve-session':
-    case 'approve-always': {
-      if (denial.origin === undefined) {
-        // The button set never offers these for origin-less denials, but a
-        // stale UI could still invoke them. Refuse rather than write a grant
-        // with no origin.
-        throw new Error('approve requires a denial with an origin');
-      }
-      return {
-        origins: {
-          ...clearedOrigins,
-          [denial.origin]: action === 'approve-session' ? 'session' : 'always',
-        },
-        deniedOrigins: clearedDeniedOrigins,
-        ignoredOrigins: clearedIgnoredOrigins,
-        recentDenials: remaining,
-      };
-    }
     case 'deny-origin': {
       if (denial.origin === undefined) {
         throw new Error('deny-origin requires a denial with an origin');
@@ -182,7 +288,9 @@ export function applyDenialAction(
           ...clearedDeniedOrigins,
           [denial.origin]: 'always',
         },
-        ignoredOrigins: clearedIgnoredOrigins,
+        // A denial outranks every stance of the origin, whatever its
+        // capability or level.
+        ignoredOrigins: withoutOrigin(state.ignoredOrigins, denial.origin),
         recentDenials: remaining,
       };
     }
@@ -191,7 +299,6 @@ export function applyDenialAction(
         capability: denial.capability ?? 'submit',
         ...(denial.origin !== undefined ? { origin: denial.origin } : {}),
         expiresAt: Date.now() + GRANT_TTL_MS,
-        singleUse: true,
       };
       // Deliberately no ignoredOrigins here, and deliberately not the
       // "answers retire the stance" rule above either. Allow-once is scoped to
@@ -211,9 +318,79 @@ export function applyRemoveOrigin(
   kind: OriginKind,
   origin: string,
 ): Partial<PolicyState> {
-  const map = kind === 'origins' ? state.origins : state.deniedOrigins;
-  const next = withoutOrigin(map, origin);
-  return kind === 'origins' ? { origins: next } : { deniedOrigins: next };
+  if (kind === 'origins') {
+    return { origins: withoutOrigin(state.origins, origin) };
+  }
+  return { deniedOrigins: withoutOrigin(state.deniedOrigins, origin) };
+}
+
+// Revoking one level leaves the other in place (ADR-0070); the origin entry
+// disappears only once neither level is granted.
+export function applyRevokeGrant(
+  state: PolicyState,
+  origin: string,
+  level: OriginLevel,
+): Partial<PolicyState> | null {
+  const current = state.origins[origin];
+  if (current === undefined || current[level] === undefined) return null;
+  const remaining: OriginGrant = { ...current };
+  delete remaining[level];
+  const origins = { ...state.origins };
+  if (remaining.read === undefined && remaining.write === undefined) {
+    delete origins[origin];
+  } else {
+    origins[origin] = remaining;
+  }
+  return { origins };
+}
+
+// Adding one level by hand from the Origins panel is the same answer a card
+// gives (ADR-0070): it sets that level at the chosen scope, leaves the other
+// level alone, and retires a conflicting denial and the stances that level
+// contradicts. Needed because in standard and relaxed no command raises an
+// origin card, so otherwise an origin could never be granted there.
+export function applyAddGrant(
+  state: PolicyState,
+  origin: string,
+  level: OriginLevel,
+  scope: OriginGrantScope,
+): Partial<PolicyState> {
+  // Normalize through the same parser the gate uses to derive an origin, so a
+  // pasted URL with a path still keys the grant the gate will look up.
+  const normalized = originOf(origin);
+  if (normalized === null) {
+    throw new Error(`origin is not a valid http(s) origin: ${origin}`);
+  }
+  // The op crosses a process boundary as an unchecked assertion, so re-check
+  // the level and scope rather than storing an unrecognized value.
+  if (level !== 'read' && level !== 'write') {
+    throw new Error(`grant level is not recognized: ${String(level)}`);
+  }
+  if (scope !== 'session' && scope !== 'always') {
+    throw new Error(`grant scope is not recognized: ${String(scope)}`);
+  }
+  return mergeGrant(state, normalized, { [level]: scope });
+}
+
+// Revoking one stance drops only that (origin, command, capability) entry, so
+// the human can undo "stop asking about that" without touching grants,
+// denials, or another request they also closed (ADR-0072).
+export function applyRevokeStance(
+  state: PolicyState,
+  origin: string,
+  command: CommandType,
+  capability: GrantCapability,
+): Partial<PolicyState> | null {
+  const held = state.ignoredOrigins[origin];
+  if (held === undefined) return null;
+  const remaining = held.filter(
+    (stance) => stance.command !== command || stance.capability !== capability,
+  );
+  if (remaining.length === held.length) return null;
+  const ignoredOrigins = { ...state.ignoredOrigins };
+  if (remaining.length === 0) delete ignoredOrigins[origin];
+  else ignoredOrigins[origin] = remaining;
+  return { ignoredOrigins };
 }
 
 export function applyAddBlock(
@@ -313,6 +490,17 @@ export function applyPolicyOp(
       return applyDenialAction(state, request.action, request.targetKey);
     case 'remove_origin':
       return applyRemoveOrigin(state, request.kind, request.origin);
+    case 'revoke_grant':
+      return applyRevokeGrant(state, request.origin, request.level);
+    case 'add_grant':
+      return applyAddGrant(state, request.origin, request.level, request.scope);
+    case 'revoke_stance':
+      return applyRevokeStance(
+        state,
+        request.origin,
+        request.command,
+        request.capability,
+      );
     case 'add_block':
       return applyAddBlock(state, request.entry);
     case 'remove_block':
