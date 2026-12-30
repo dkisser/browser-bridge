@@ -540,6 +540,8 @@ describe('humanDenialMessage', () => {
     const reasons = [
       'human_assist_active',
       'origin_not_approved',
+      'origin_ignored',
+      'request_dismissed',
       'origin_denied',
       'origin_blocked',
       'action_out_of_scope',
@@ -568,10 +570,10 @@ describe('humanDenialMessage', () => {
   });
 });
 
-describe('dismissed stance', () => {
-  const IGNORED = {
+describe('dismissed stance (ADR-0072)', () => {
+  const DISMISSED = {
     origin: 'https://unapproved.site',
-    originState: 'ignored' as const,
+    dismissedCapabilities: ['origin' as const],
     originGrant: undefined,
   };
 
@@ -590,24 +592,31 @@ describe('dismissed stance', () => {
     'hover',
   ];
 
-  it('answers a dismissed request as ignored, not as unapproved', () => {
+  it('answers a dismissed request with its own reason, not as unapproved', () => {
     // The two reasons ask the agent for opposite things — "go and get it
     // approved" against "stop knocking" — so the dismissal cannot ride the
-    // existing reason with a different label somewhere in the UI.
+    // existing reason with a different label somewhere in the UI. It is also
+    // its own reason rather than the old origin_ignored: ADR-0072 covers
+    // every card, including the one-shot action cards.
     for (const mode of ['strict', 'standard'] as const) {
       for (const command of WRITE_GATED) {
-        expectDeny(
-          evaluatePolicy(command, ctx({ ...IGNORED, permissionMode: mode })),
-          'origin_ignored',
+        const decision = evaluatePolicy(
+          command,
+          ctx({ ...DISMISSED, permissionMode: mode }),
         );
+        expectDeny(decision, 'request_dismissed');
+        if (!decision.allow) expect(decision.denial.capability).toBe('origin');
       }
     }
     // Reads are only gated in strict (ADR-0038), so that is the only mode in
     // which a dismissed read has a request to have been declined.
     for (const command of READ_GATED) {
       expectDeny(
-        evaluatePolicy(command, ctx({ ...IGNORED, permissionMode: 'strict' })),
-        'origin_ignored',
+        evaluatePolicy(
+          command,
+          ctx({ ...DISMISSED, permissionMode: 'strict' }),
+        ),
+        'request_dismissed',
       );
     }
   });
@@ -619,7 +628,7 @@ describe('dismissed stance', () => {
       expectDeny(
         evaluatePolicy(
           'navigate',
-          ctx({ ...IGNORED, originState: 'denied', permissionMode: mode }),
+          ctx({ ...DISMISSED, originState: 'denied', permissionMode: mode }),
         ),
         'origin_denied',
       );
@@ -633,14 +642,16 @@ describe('dismissed stance', () => {
     // hold back a command the mode had already released.
     for (const command of WRITE_GATED) {
       expect(
-        evaluatePolicy(command, ctx({ ...IGNORED, permissionMode: 'relaxed' }))
-          .allow,
+        evaluatePolicy(
+          command,
+          ctx({ ...DISMISSED, permissionMode: 'relaxed' }),
+        ).allow,
       ).toBe(true);
     }
     for (const command of READ_GATED) {
       for (const mode of ['standard', 'relaxed'] as const) {
         expect(
-          evaluatePolicy(command, ctx({ ...IGNORED, permissionMode: mode }))
+          evaluatePolicy(command, ctx({ ...DISMISSED, permissionMode: mode }))
             .allow,
         ).toBe(true);
       }
@@ -662,20 +673,99 @@ describe('dismissed stance', () => {
     ] as CommandType[]) {
       for (const mode of ['strict', 'standard'] as const) {
         expect(
-          evaluatePolicy(command, ctx({ ...IGNORED, permissionMode: mode }))
+          evaluatePolicy(command, ctx({ ...DISMISSED, permissionMode: mode }))
             .allow,
         ).toBe(true);
       }
     }
   });
 
-  it('tells the agent to stop rather than to go get it approved', () => {
+  it('covers one-shot action cards by capability, not command alone', () => {
+    // ADR-0072 keys a stance on (origin, command, capability): closing the
+    // submit card on `type` is not a statement about a password field on the
+    // same command.
+    const submit = evaluatePolicy(
+      'type',
+      ctx({
+        permissionMode: 'strict',
+        originGrant: { write: 'always' },
+        submit: true,
+        dismissedCapabilities: ['submit'],
+      }),
+    );
+    expectDeny(submit, 'request_dismissed');
+    if (!submit.allow) expect(submit.denial.capability).toBe('submit');
+
+    const otherCapability = evaluatePolicy(
+      'type',
+      ctx({
+        permissionMode: 'strict',
+        originGrant: { write: 'always' },
+        submit: true,
+        dismissedCapabilities: ['origin'],
+      }),
+    );
+    expectDeny(otherCapability, 'approval_required');
+
+    const sensitive = evaluatePolicy(
+      'type',
+      ctx({
+        permissionMode: 'strict',
+        originGrant: { write: 'always' },
+        sensitiveField: true,
+        dismissedCapabilities: ['sensitive-field'],
+      }),
+    );
+    expectDeny(sensitive, 'request_dismissed');
+    if (!sensitive.allow)
+      expect(sensitive.denial.capability).toBe('sensitive-field');
+  });
+
+  it('covers screenshot and tab:close cards', () => {
+    for (const [command, capability] of [
+      ['screenshot', 'screenshot'],
+      ['tab:close', 'tab-close'],
+    ] as const) {
+      const decision = evaluatePolicy(
+        command,
+        ctx({
+          permissionMode: 'strict',
+          isAgentTab: false,
+          originGrant: undefined,
+          dismissedCapabilities: [capability],
+        }),
+      );
+      expectDeny(decision, 'request_dismissed');
+      if (!decision.allow) expect(decision.denial.capability).toBe(capability);
+    }
+  });
+
+  it('a silent standing grant outranks a stale stance', () => {
+    // A granted level runs silent; clearing a stale stance is the job of
+    // granting or denying, not of the gate letting the stance override it.
+    expect(
+      evaluatePolicy(
+        'screenshot',
+        ctx({
+          isAgentTab: true,
+          originGrant: { read: 'always' },
+          dismissedCapabilities: ['screenshot'],
+        }),
+      ).allow,
+    ).toBe(true);
+  });
+
+  it('tells the agent the human did not approve and not to repeat it', () => {
     const message = humanDenialMessage({
-      reason: 'origin_ignored',
-      command: 'tab:new',
+      reason: 'request_dismissed',
+      command: 'click',
       origin: 'https://unapproved.site',
+      capability: 'origin',
     });
     expect(message).toContain('https://unapproved.site');
+    expect(message).toMatch(/did not approve/i);
+    expect(message).toMatch(/do not repeat/i);
+    expect(message.toLowerCase()).toContain('session');
     // The unapproved text ends "then the command can be retried". Reused
     // here it would instruct the agent to do exactly what the human closed.
     expect(message).not.toContain('can be retried');
@@ -686,6 +776,21 @@ describe('dismissed stance', () => {
     // A dismissal is not a refusal, so the text has to leave the human a way
     // back in rather than silently ending the origin for good.
     expect(message.toLowerCase()).toContain('block');
+    // And the words differ from every neighbouring reason, so an agent that
+    // only reads text can tell them apart.
+    for (const reason of [
+      'origin_not_approved',
+      'origin_ignored',
+      'origin_denied',
+    ] as const) {
+      expect(message).not.toBe(
+        humanDenialMessage({
+          reason,
+          command: 'click',
+          origin: 'https://unapproved.site',
+        }),
+      );
+    }
   });
 });
 
@@ -701,6 +806,7 @@ describe('isOriginRequestReason', () => {
   it('excludes every reason that is not a request about the origin', () => {
     for (const reason of [
       'human_assist_active',
+      'request_dismissed',
       'origin_denied',
       'origin_blocked',
       'action_out_of_scope',
@@ -719,6 +825,7 @@ describe('isOriginRequestReason', () => {
       'human_assist_active',
       'origin_not_approved',
       'origin_ignored',
+      'request_dismissed',
       'origin_denied',
       'origin_blocked',
       'action_out_of_scope',

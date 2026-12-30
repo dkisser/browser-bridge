@@ -1,13 +1,15 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
 import type {
+  CommandType,
   Denial,
   Grant,
+  GrantCapability,
   OriginGrant,
   PermissionMode,
 } from '@browser-bridge/shared';
 import { denialKey, isOriginRequestReason } from '@browser-bridge/shared';
-import type { IgnoredOrigin, PolicyState } from './policy-state';
+import type { DismissedStance, PolicyState } from './policy-state';
 
 // Pure policy-state mutations, owned by the service worker.
 //
@@ -50,6 +52,12 @@ export type PolicyOp =
   | { op: 'denial_action'; action: DenialAction; targetKey: string }
   | { op: 'remove_origin'; kind: OriginKind; origin: string }
   | { op: 'revoke_grant'; origin: string; level: OriginLevel }
+  | {
+      op: 'revoke_stance';
+      origin: string;
+      command: CommandType;
+      capability: GrantCapability;
+    }
   | { op: 'add_block'; entry: string }
   | { op: 'remove_block'; entry: string }
   | { op: 'remove_download'; id: number }
@@ -89,27 +97,38 @@ function withoutOrigin<T>(
   );
 }
 
-// withStance adds one (command, mode) stance to an origin, replacing any entry
-// for that same pair and leaving the origin's other stances alone. A list
-// rather than a single slot: the human who closed `click` at strict and `type`
-// at standard made two decisions, and storing the second must not silently
-// retire the first — that would turn a narrow human choice into a wider one
-// than they ever made (ADR-0040).
+// withStance adds one (command, capability) stance to an origin, replacing any
+// entry for that same pair and leaving the origin's other stances alone. A
+// list rather than a single slot: the human who closed `click` and later
+// `type` made two decisions, and storing the second must not silently retire
+// the first — that would turn a narrow human choice into a wider one than
+// they ever made (ADR-0072).
 function withStance(
-  map: Record<string, IgnoredOrigin[]>,
+  map: Record<string, DismissedStance[]>,
   origin: string,
-  stance: IgnoredOrigin,
-): Record<string, IgnoredOrigin[]> {
+  stance: DismissedStance,
+): Record<string, DismissedStance[]> {
   const existing = map[origin] ?? [];
   return {
     ...map,
     [origin]: [
       ...existing.filter(
-        (held) => held.command !== stance.command || held.mode !== stance.mode,
+        (held) =>
+          held.command !== stance.command ||
+          held.capability !== stance.capability,
       ),
       stance,
     ],
   };
+}
+
+// The capability a closed card was asking about. The gate always stamps it on
+// an actionable denial; the fallback covers an ADR-0040 origin card stored
+// before it did. Cards with no capability at all (origin_denied, blocklist,
+// unknown command) are not requests and record no stance.
+function stanceCapability(denial: Denial): GrantCapability | undefined {
+  if (denial.capability !== undefined) return denial.capability;
+  return isOriginRequestReason(denial.reason) ? 'origin' : undefined;
 }
 
 // The five-answer origin card (ADR-0070): each approval answer names the
@@ -148,23 +167,19 @@ export function applyDenialAction(
   const { denial, remaining } = found;
 
   if (action === 'dismiss') {
-    // Closing the card is only a stance about the origin when the card was an
-    // origin request (ADR-0040). An Allow-once card closes without the human
-    // having declined anything about the site, so it clears the card and
-    // nothing else — the same dismissal, two meanings, would be a lie the
-    // agent later reads back as a refusal it never got.
-    if (!isOriginRequestReason(denial.reason) || denial.origin === undefined)
+    // Closing any actionable card — an origin request or a one-shot action
+    // card — records a Dismissed stance (ADR-0072). Keyed on (origin,
+    // command, capability), never on the Permission mode: switching mode must
+    // not ask again about something the human already closed.
+    const capability = stanceCapability(denial);
+    if (denial.origin === undefined || capability === undefined) {
       return { recentDenials: remaining };
+    }
     return {
       recentDenials: remaining,
       ignoredOrigins: withStance(state.ignoredOrigins, denial.origin, {
         command: denial.command,
-        // The mode the *request* was raised under, not the mode the human is
-        // in now. They can differ — the card can sit open across a mode
-        // change — and recording the current one would key a stance to a
-        // threshold the request never belonged to, which then matches nothing
-        // and silently does nothing forever.
-        mode: denial.mode ?? state.permissionMode,
+        capability,
       }),
     };
   }
@@ -271,6 +286,27 @@ export function applyRevokeGrant(
   return { origins };
 }
 
+// Revoking one stance drops only that (origin, command, capability) entry, so
+// the human can undo "stop asking about that" without touching grants,
+// denials, or another request they also closed (ADR-0072).
+export function applyRevokeStance(
+  state: PolicyState,
+  origin: string,
+  command: CommandType,
+  capability: GrantCapability,
+): Partial<PolicyState> | null {
+  const held = state.ignoredOrigins[origin];
+  if (held === undefined) return null;
+  const remaining = held.filter(
+    (stance) => stance.command !== command || stance.capability !== capability,
+  );
+  if (remaining.length === held.length) return null;
+  const ignoredOrigins = { ...state.ignoredOrigins };
+  if (remaining.length === 0) delete ignoredOrigins[origin];
+  else ignoredOrigins[origin] = remaining;
+  return { ignoredOrigins };
+}
+
 export function applyAddBlock(
   state: PolicyState,
   entry: string,
@@ -370,6 +406,13 @@ export function applyPolicyOp(
       return applyRemoveOrigin(state, request.kind, request.origin);
     case 'revoke_grant':
       return applyRevokeGrant(state, request.origin, request.level);
+    case 'revoke_stance':
+      return applyRevokeStance(
+        state,
+        request.origin,
+        request.command,
+        request.capability,
+      );
     case 'add_block':
       return applyAddBlock(state, request.entry);
     case 'remove_block':

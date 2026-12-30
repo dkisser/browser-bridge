@@ -1,6 +1,11 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
-import { type Denial, isOriginRequestReason } from '@browser-bridge/shared';
+import {
+  type CommandType,
+  type Denial,
+  type GrantCapability,
+  isOriginRequestReason,
+} from '@browser-bridge/shared';
 import type {
   DenialAction,
   OriginKind,
@@ -19,12 +24,10 @@ import { requestPolicyOp } from './policy-ops';
 export function denialCardButtons(denial: Denial): [DenialAction, string][] {
   // Both origin-request reasons get the same five answers (ADR-0070), in
   // this order: read·session, read·always, read+write·session,
-  // read+write·always, deny. A dismissed request that the agent retried
-  // lands here too, and ADR-0040 promises the human keeps the ability to
-  // change their mind — so this card must still offer every grant and the
-  // refusal. Without them the close would be a one-way door, and the only way
-  // back would be switching permission modes: a setting rather than an answer
-  // about this origin.
+  // read+write·always, deny. A legacy ADR-0040 origin_ignored card stored
+  // before ADR-0072 still renders (retries under a stance raise no card now),
+  // and it keeps every answer — a dismissal stays one click from becoming a
+  // decision.
   if (isOriginRequestReason(denial.reason)) {
     return [
       ['approve-read-session', 'Read · session'],
@@ -70,6 +73,14 @@ export async function revokeGrantEntry(
   await requestPolicyOp({ op: 'revoke_grant', origin, level });
 }
 
+export async function revokeStanceEntry(
+  origin: string,
+  command: CommandType,
+  capability: GrantCapability,
+): Promise<void> {
+  await requestPolicyOp({ op: 'revoke_stance', origin, command, capability });
+}
+
 export async function addBlockEntry(entry: string): Promise<void> {
   await requestPolicyOp({ op: 'add_block', entry });
 }
@@ -112,4 +123,10 @@ export async function handleDownloadAction(
 
 // Re-exported so the panels keep importing the action vocabulary from the
 // module they already use for the actions themselves.
-export type { DenialAction, OriginKind, OriginLevel };
+export type {
+  CommandType,
+  DenialAction,
+  GrantCapability,
+  OriginKind,
+  OriginLevel,
+};

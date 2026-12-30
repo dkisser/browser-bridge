@@ -154,27 +154,21 @@ export async function applyPolicyGate(
     };
     if (origin !== null) {
       // A denial outranks everything. Otherwise pass the standing grant
-      // levels (ADR-0070) and any matching dismissed stance together: the
-      // policy core lets a granted level run silent and consults the stance
-      // only for a level that is not answered. The stance has to be matched
-      // here, against this command and this mode, because that is what it was
-      // keyed on (ADR-0040) and this is the only context holding the stored
-      // key.
+      // levels (ADR-0070) and the capabilities dismissed for this command
+      // (ADR-0072): the policy core lets a granted level run silent and
+      // consults a stance only for a capability that is not answered. The
+      // stance is keyed on (origin, command, capability) — no mode — so
+      // switching Permission mode never brings the card back.
       if (fresh.deniedOrigins[origin] !== undefined) {
         ctx.originState = 'denied';
       } else {
         const grant = fresh.origins[origin];
         if (grant !== undefined) ctx.originGrant = grant;
         const held = fresh.ignoredOrigins[origin] ?? [];
-        if (
-          held.some(
-            (stance) =>
-              stance.command === command &&
-              stance.mode === fresh.permissionMode,
-          )
-        ) {
-          ctx.originState = 'ignored';
-        }
+        const dismissed = held
+          .filter((stance) => stance.command === command)
+          .map((stance) => stance.capability);
+        if (dismissed.length > 0) ctx.dismissedCapabilities = dismissed;
       }
     }
     if (command === 'screenshot' || command === 'tab:close') {

@@ -197,6 +197,52 @@ describe('origin grant migration and session expiry (ADR-0070)', () => {
   });
 });
 
+describe('dismissed stance migration and session expiry (ADR-0072)', () => {
+  beforeEach(() => {
+    store.clear();
+  });
+
+  it('migrates an ADR-0040 stance (origin, command, mode) to (origin, command, origin capability)', () => {
+    const state = normalizePolicyState({
+      ignoredOrigins: {
+        'https://a.example': [{ command: 'click', mode: 'standard' }],
+      },
+    });
+    expect(state.ignoredOrigins['https://a.example']).toEqual([
+      { command: 'click', capability: 'origin' },
+    ]);
+  });
+
+  it('collapses duplicates and keeps a stored capability', () => {
+    const state = normalizePolicyState({
+      ignoredOrigins: {
+        'https://a.example': [
+          { command: 'type', capability: 'submit' },
+          { command: 'type', capability: 'submit' },
+          { command: 'type', capability: 'sensitive-field' },
+        ],
+      },
+    });
+    expect(state.ignoredOrigins['https://a.example']).toEqual([
+      { command: 'type', capability: 'submit' },
+      { command: 'type', capability: 'sensitive-field' },
+    ]);
+  });
+
+  it('clearSessionScoped clears every dismissed stance', async () => {
+    await updatePolicyState(() => ({
+      ignoredOrigins: {
+        'https://a.example': [{ command: 'click', capability: 'origin' }],
+        'https://b.example': [{ command: 'type', capability: 'submit' }],
+      },
+    }));
+
+    await clearSessionScoped();
+
+    expect((await getPolicyState()).ignoredOrigins).toEqual({});
+  });
+});
+
 // A recentDenials entry is an approval request: the side panel renders it as a
 // card with action buttons and the badge counts it as work waiting on the
 // user. A takeover refusal is the user's own kill switch firing, and recording
@@ -213,6 +259,20 @@ describe('takeover refusals are not approval requests', () => {
       reason: 'human_assist_active',
       command: 'click',
       origin: 'https://example.com',
+    });
+
+    const state = await getPolicyState();
+    expect(state.recentDenials).toEqual([]);
+  });
+
+  it('does not record a request_dismissed retry as a card', async () => {
+    // ADR-0072: a retry under a stance has no decision waiting on the human,
+    // so it must not enter recentDenials and must not move the badge.
+    await recordDenial({
+      reason: 'request_dismissed',
+      command: 'click',
+      origin: 'https://example.com',
+      capability: 'origin',
     });
 
     const state = await getPolicyState();
