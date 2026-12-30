@@ -1645,7 +1645,7 @@ describe('policy_op through the real service-worker listener', () => {
     // panel and the settings page) acting at once must not lose an update.
     // Each op is a read-modify-write of the same object, so unserialized
     // they would restore each other's fields — which is how a consumed
-    // singleUse grant came back to life.
+    // one-shot grant came back to life.
     store.set('policyState', {
       takeover: false,
       origins: {

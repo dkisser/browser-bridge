@@ -89,7 +89,7 @@ ADR records what changed since. Read the chain, not just the newest file.
 | [0068](./0068-a-failure-run-is-the-unit-we-can-measure.md) | A failure run is the unit we can measure | 0054, 0020, 0048 |
 | [0069](./0069-the-first-table-skeleton-and-post-action-facts.md) | The first version of the table skeleton and post-action facts | 0066, 0067 |
 
-## Authorization and host visibility (0070+)
+## Authorization, host visibility and command metadata (0070+)
 
 | # | Decision | Amends |
 |---|----------|--------|
