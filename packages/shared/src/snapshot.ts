@@ -19,6 +19,7 @@ export type SnapshotRole =
   | 'table'
   | 'row'
   | 'cell'
+  | 'columnheader'
   | 'text'
   | 'generic';
 
@@ -143,9 +144,11 @@ function cellText(node: SnapshotNode): string {
 }
 
 // Rows are gathered without descending into a nested table, which renders its
-// own skeleton with its own note. The first row is the header; the rest are
-// data rows whose count is what the note reports — the DOM's rendered rows,
-// never a total the page may hold elsewhere.
+// own skeleton with its own note. A row is the header only when it contains a
+// `columnheader` cell (a `th`, ADR-0069); a table with no `th` has no header
+// and every walked row is a data row. The note reports how many of those
+// rendered rows are shown — the DOM's mounted rows, never a total the page may
+// hold elsewhere.
 function collectTableRows(table: SnapshotNode): SnapshotNode[] {
   const rows: SnapshotNode[] = [];
   const visit = (parent: SnapshotNode): void => {
@@ -162,13 +165,13 @@ function collectTableRows(table: SnapshotNode): SnapshotNode[] {
   return rows;
 }
 
-function collectRowCells(row: SnapshotNode): string[] {
-  const cells: string[] = [];
+function collectRowCellNodes(row: SnapshotNode): SnapshotNode[] {
+  const cells: SnapshotNode[] = [];
   const visit = (parent: SnapshotNode): void => {
     for (const child of parent.children) {
       if (child.role === 'table' || child.role === 'row') continue;
-      if (child.role === 'cell') {
-        cells.push(cellText(child));
+      if (child.role === 'cell' || child.role === 'columnheader') {
+        cells.push(child);
         continue;
       }
       visit(child);
@@ -176,6 +179,10 @@ function collectRowCells(row: SnapshotNode): string[] {
   };
   visit(row);
   return cells;
+}
+
+function collectRowCells(row: SnapshotNode): string[] {
+  return collectRowCellNodes(row).map(cellText);
 }
 
 // Every skeleton line starts with a capital so the memory-side parser reads
@@ -189,8 +196,12 @@ function tableSkeletonLines(
   walkTruncated: boolean,
 ): string[] {
   const rows = collectTableRows(table);
-  const header = rows[0];
-  const dataRows = rows.slice(1);
+  const header =
+    rows[0] !== undefined &&
+    collectRowCellNodes(rows[0]).some((cell) => cell.role === 'columnheader')
+      ? rows[0]
+      : undefined;
+  const dataRows = header === undefined ? rows : rows.slice(1);
   const indent = INDENT.repeat(depth);
   const lines: string[] = [];
   if (header !== undefined) {

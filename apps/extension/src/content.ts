@@ -441,7 +441,8 @@ function mapRole(el: Element): { role: SnapshotRole; level?: number } {
   if (tag === 'li') return { role: 'listitem' };
   if (tag === 'table') return { role: 'table' };
   if (tag === 'tr') return { role: 'row' };
-  if (tag === 'td' || tag === 'th') return { role: 'cell' };
+  if (tag === 'td') return { role: 'cell' };
+  if (tag === 'th') return { role: 'columnheader' };
   if (tag === 'input') {
     const type = (el.getAttribute('type') ?? 'text').toLowerCase();
     if (type === 'button' || type === 'submit' || type === 'reset') {
@@ -503,12 +504,14 @@ function collectAttrs(
   return Object.keys(attrs).length > 0 ? attrs : undefined;
 }
 
-// Rows and cells never get a Ref even when they carry an id or data-*
-// attribute: they are structure, not targets, and a Ref is what feeds the
-// page digest, where sample cell text must not land (ADR-0066).
+// Rows and cells (td and th alike) never get a Ref even when they carry an
+// id or data-* attribute: they are structure, not targets, and a Ref is what
+// feeds the page digest, where sample cell text must not land (ADR-0066).
 function isNotable(el: Element, role: SnapshotRole): boolean {
   if (REF_ROLES.has(role)) return true;
-  if (role === 'row' || role === 'cell') return false;
+  if (role === 'row' || role === 'cell' || role === 'columnheader') {
+    return false;
+  }
   if (el.id !== '') return true;
   for (const attr of Array.from(el.attributes)) {
     if (attr.name.startsWith('data-')) return true;

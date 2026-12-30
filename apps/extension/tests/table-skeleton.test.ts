@@ -67,12 +67,16 @@ function textNode(content: string): FakeText {
 
 // Rows and cells carry an id and data-* attributes on purpose: neither may
 // earn a Ref, so sample cell text cannot enter the page digest (ADR-0066).
-function tableRow(cells: string[], rowIndex: number): FakeElement {
+function tableRow(
+  cells: string[],
+  rowIndex: number,
+  header = false,
+): FakeElement {
   return fakeElement('TR', {
     id: `row-${rowIndex}`,
     data: { 'data-row': String(rowIndex) },
     children: cells.map((content, cellIndex) =>
-      fakeElement('TD', {
+      fakeElement(header ? 'TH' : 'TD', {
         id: `cell-${rowIndex}-${cellIndex}`,
         data: { 'data-cell': String(cellIndex) },
         children: [textNode(content)],
@@ -81,10 +85,16 @@ function tableRow(cells: string[], rowIndex: number): FakeElement {
   });
 }
 
-function table(rows: string[][], tableIndex = 0): FakeElement {
+function table(
+  rows: string[][],
+  tableIndex = 0,
+  hasHeader = true,
+): FakeElement {
   return fakeElement('TABLE', {
     data: { 'data-table': String(tableIndex) },
-    children: rows.map((cells, rowIndex) => tableRow(cells, rowIndex)),
+    children: rows.map((cells, rowIndex) =>
+      tableRow(cells, rowIndex, hasHeader && rowIndex === 0),
+    ),
   });
 }
 
@@ -180,6 +190,35 @@ test('renders header names, one or two sample rows and a note with the rendered 
     const note = lines.find((line) => line.includes('Note:')) ?? '';
     expect(note.trimStart()[0]).toBe('N');
     expect(snapshot).not.toContain('#1003');
+  } finally {
+    script.restore();
+  }
+});
+
+test('renders no header line and counts every row as data when the table has no th', async () => {
+  const body = fakeElement('BODY', {
+    children: [
+      table(
+        [
+          ['#1001', 'Paid'],
+          ['#1002', 'Open'],
+          ['#1003', 'Shipped'],
+        ],
+        0,
+        false,
+      ),
+    ],
+  });
+  const script = await openContentScript('no-th', body);
+  try {
+    const snapshot = await script.snapshot();
+    expect(snapshot.split('\n')).toEqual([
+      'Page: tables | https://example.test/',
+      'table @e1',
+      '  Row: #1001 | Paid',
+      '  Row: #1002 | Open',
+      '  Note: sample only - showing 2 of 3 rendered rows; use get_text for all data',
+    ]);
   } finally {
     script.restore();
   }

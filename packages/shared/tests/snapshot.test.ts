@@ -233,7 +233,7 @@ describe('renderSnapshotTree', () => {
         [
           'Page: Example | https://example.com',
           'table @e0',
-          '  Note: sample only - showing 0 of 0 rendered rows; use get_text for all data',
+          '  Note: sample only - showing 0 of 1 rendered rows; use get_text for all data',
           '  link [Open] href="/x" @e1',
         ].join('\n'),
       );
@@ -284,16 +284,28 @@ describe('renderSnapshotTree', () => {
     });
 
     describe('table skeleton', () => {
-      function cell(content: string): SnapshotNode {
-        return node({ role: 'cell', children: [text(content)] });
+      function cell(
+        content: string,
+        role: 'cell' | 'columnheader' = 'cell',
+      ): SnapshotNode {
+        return node({ role, children: [text(content)] });
       }
 
-      function table(rows: string[][], ref = 'e1'): SnapshotNode {
+      function table(
+        rows: string[][],
+        ref = 'e1',
+        hasHeader = true,
+      ): SnapshotNode {
         return node({
           role: 'table',
           ref,
-          children: rows.map((cells) =>
-            node({ role: 'row', children: cells.map(cell) }),
+          children: rows.map((cells, index) =>
+            node({
+              role: 'row',
+              children: cells.map((content) =>
+                cell(content, hasHeader && index === 0 ? 'columnheader' : 'cell'),
+              ),
+            }),
           ),
         });
       }
@@ -352,6 +364,33 @@ describe('renderSnapshotTree', () => {
         const meta = { title: 'Orders', url: 'https://shop.example.com/' };
         expect(renderSnapshotTree(tree, 3000, meta).snapshot + '\n').toBe(
           fixture,
+        );
+      });
+
+      it('renders no header line and treats every row as data when there is no th cell', () => {
+        const tree = node({
+          role: 'generic',
+          children: [
+            table(
+              [
+                ['#1001', 'Paid'],
+                ['#1002', 'Open'],
+                ['#1003', 'Shipped'],
+              ],
+              'e1',
+              false,
+            ),
+          ],
+        });
+        const result = renderSnapshotTree(tree, 3000, META);
+        expect(result.snapshot).toBe(
+          [
+            'Page: Example | https://example.com',
+            'table @e1',
+            '  Row: #1001 | Paid',
+            '  Row: #1002 | Open',
+            '  Note: sample only - showing 2 of 3 rendered rows; use get_text for all data',
+          ].join('\n'),
         );
       });
 
