@@ -1,10 +1,12 @@
 // Copyright (c) 2026 叫我Paul就好
 // SPDX-License-Identifier: MIT
+import { type KeyboardEvent, useState } from 'react';
 import type { PolicyState } from '../../policy-state';
 import { EmptyState } from '../components/EmptyState';
 import type {
   CommandType,
   GrantCapability,
+  OriginGrantScope,
   OriginLevel,
 } from '../policy-actions';
 import styles from './panels.module.css';
@@ -19,6 +21,11 @@ interface OriginsPanelProps {
     origin: string,
     command: CommandType,
     capability: GrantCapability,
+  ) => void;
+  onAddGrant: (
+    origin: string,
+    level: OriginLevel,
+    scope: OriginGrantScope,
   ) => void;
 }
 
@@ -36,7 +43,26 @@ export function OriginsPanel({
   onRevokeGrant,
   onRemoveDenied,
   onRevokeStance,
+  onAddGrant,
 }: OriginsPanelProps) {
+  const [grantOrigin, setGrantOrigin] = useState('');
+  // Least-privilege defaults: one click adds read for this session, never a
+  // standing write the human did not ask for.
+  const [grantLevel, setGrantLevel] = useState<OriginLevel>('read');
+  const [grantScope, setGrantScope] = useState<OriginGrantScope>('session');
+
+  const submitGrant = (): void => {
+    const origin = grantOrigin.trim();
+    if (origin === '') return;
+    onAddGrant(origin, grantLevel, grantScope);
+  };
+
+  const handleOriginKeyDown = (
+    event: KeyboardEvent<HTMLInputElement>,
+  ): void => {
+    if (event.key === 'Enter') submitGrant();
+  };
+
   const grantRows = Object.entries(origins).flatMap(([origin, grant]) =>
     LEVELS.filter((level) => grant[level] !== undefined).map((level) => ({
       origin,
@@ -54,6 +80,45 @@ export function OriginsPanel({
 
   return (
     <div>
+      <h2 className={styles.panelHeading}>Add grant</h2>
+      <div className={styles.addRow}>
+        <input
+          type="text"
+          aria-label="Origin to grant"
+          placeholder="https://example.com"
+          value={grantOrigin}
+          onChange={(event) => setGrantOrigin(event.target.value)}
+          onKeyDown={handleOriginKeyDown}
+        />
+      </div>
+      <div className={styles.addRow}>
+        <select
+          aria-label="Grant level"
+          value={grantLevel}
+          onChange={(event) => setGrantLevel(event.target.value as OriginLevel)}
+        >
+          <option value="read">Read</option>
+          <option value="write">Write</option>
+        </select>
+        <select
+          aria-label="Grant scope"
+          value={grantScope}
+          onChange={(event) =>
+            setGrantScope(event.target.value as OriginGrantScope)
+          }
+        >
+          <option value="session">This session</option>
+          <option value="always">Always</option>
+        </select>
+        <button
+          type="button"
+          className={styles.addButton}
+          onClick={submitGrant}
+        >
+          Add grant
+        </button>
+      </div>
+      <div className={styles.divider} />
       {grantRows.length === 0 &&
       deniedRows.length === 0 &&
       stanceRows.length === 0 ? (

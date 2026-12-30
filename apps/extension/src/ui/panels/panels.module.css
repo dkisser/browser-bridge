@@ -238,6 +238,32 @@
   gap: var(--space-sm);
 }
 
+.addRow + .addRow {
+  margin-top: var(--space-sm);
+}
+
+/* Grant level and scope pickers in the Origins add form. Native selects so
+   the group keeps the platform's keyboard and screen-reader behavior, styled
+   with the same input tokens as the blocklist entry field above. */
+.addRow select {
+  flex: 1;
+  min-width: 0;
+  padding: 6px var(--space-sm);
+  font: inherit;
+  font-size: 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--input-border);
+  background: var(--input-bg);
+  color: var(--text);
+}
+
+.addRow select:focus-visible {
+  outline: none;
+  border-color: var(--primary);
+  background: var(--input-focus-bg);
+  box-shadow: var(--input-focus-ring);
+}
+
 /* Separates the blocklist input zone from the entries zone below it. */
 .divider {
   margin: var(--space-md) 0;
