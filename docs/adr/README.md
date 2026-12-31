@@ -25,6 +25,7 @@ historical index are background; reading every link in a chain is not required.
 | Commands and verification | A batch is one round trip, command metadata has one manifest, and post-action facts currently cover `click`, `type` and `select`. | [0045](./0045-a-batch-is-one-round-trip.md), [0048](./0048-one-owner-per-concern.md), [0067](./0067-verify-after-acting-in-the-same-round-trip.md), [0069](./0069-the-first-table-skeleton-and-post-action-facts.md), [0075](./0075-the-batch-table-is-pinned-to-the-manifest.md) |
 | Authorization and safety | Enforcement stays in the extension. Permission modes move thresholds; origin grants separate read and write, one-shot grants are consumed on success, and dismissals are revocable stances. | [0006](./0006-security-enforcement-in-extension.md), [0007](./0007-working-scope-not-per-command-tiers.md), [0038](./0038-the-mode-moves-the-threshold-not-the-boundary.md), [0070](./0070-an-origin-grant-is-a-read-and-a-write.md), [0076](./0076-the-authorization-decisions-shipped-as-decided.md) |
 | Memory | Snapshots never inject site knowledge. Memory is pulled and machine-learned knowledge consists only of read strategies scoped to a Page View; 0065 defines the current admission rules. | [0064](./0064-snapshot-observes-and-memory-is-pulled.md), [0065](./0065-tighten-the-purpose-and-role-admission-rules.md) |
+| Task reuse | Repeated task flows belong in user-authored agent Skills. Browser Bridge supplies general browser capabilities; no dedicated Routine discovery, management or execution system is planned. | [0077](./0077-task-reuse-belongs-in-agent-skills.md) |
 | Human surface | The side panel owns approvals and policy controls. Reminders lead there, its default view follows 0047, and dismissals follow 0072. | [0010](./0010-side-panel-replaces-popup.md), [0046](./0046-approval-reminders-lead-to-the-side-panel.md), [0047](./0047-side-panel-defaults-and-approval-counts.md), [0072](./0072-a-dismissal-is-a-revocable-stance.md) |
 | Installation and data | One LaunchAgent supervises the service, persistent data lives under `$BB_HOME/data`, and each skills tarball is fetched once per install. | [0005](./0005-service-namespace-launchd-supervision.md), [0017](./0017-bb-home-data-directory.md), [0041](./0041-the-skills-tarball-is-fetched-once.md) |
 | Visual identity | One tapered, spectrum-filled mark has separate light and dark asset families. | [0042](./0042-a-tapered-sweep-with-a-spectrum-fill.md), [0043](./0043-one-mark-two-grounds.md) |
@@ -44,6 +45,7 @@ unrelated observations in the same file.
 | [0022](./0022-optional-model-call-for-compression.md) | Optional model compression of stored call sequences | Retired with the sequences it compressed by [0064](./0064-snapshot-observes-and-memory-is-pulled.md) |
 | [0052](./0052-evidence-for-site-knowledge.md), [0053](./0053-task-scoped-memory-feedback.md) | Task identity and independent-task validation requirements only | Recall-scoped validation in [0054](./0054-recall-scoped-validation.md); their other feedback rules still apply |
 | [0036](./0036-the-ceiling-that-never-fired.md) | Multiple-Manager rotation ownership | The single writer lock in [0048](./0048-one-owner-per-concern.md); stream turnover itself still stands |
+| [0029](./0029-crystallization-starts-as-cli-scripts.md) | An embedded runtime as the designated successor to CLI scripts | User-authored agent Skills in [0077](./0077-task-reuse-belongs-in-agent-skills.md) |
 
 The fixture baseline numbers in [0025](./0025-what-the-baseline-taught.md) are
 also void: they measured the map and failure tiers removed by
@@ -65,6 +67,7 @@ be read through the later record listed here.
 | [0017](./0017-bb-home-data-directory.md) | [0021](./0021-hand-written-file-store.md) replaces only the SQLite parenthetical |
 | [0018](./0018-structural-trace.md), [0020](./0020-single-typed-stream.md) | The structural trace and stream still stand; exact storage, rotation and memory uses were refined by [0021](./0021-hand-written-file-store.md), [0030](./0030-the-boundary-as-implemented.md), [0032](./0032-the-stream-turns-over.md), [0048](./0048-one-owner-per-concern.md) and [0064](./0064-snapshot-observes-and-memory-is-pulled.md) |
 | [0026](./0026-show-a-cards-refs-offline.md), [0034](./0034-the-landing-announces-a-guide-with-a-pointer.md) | [0064](./0064-snapshot-observes-and-memory-is-pulled.md): offline labelling remains, while refs become strategies and the guide pointer becomes the general memory pointer |
+| [0028](./0028-guides-and-routines.md) | [0077](./0077-task-reuse-belongs-in-agent-skills.md) narrows a Routine to a replayable script that a Skill can carry; the human-requested write gate still applies |
 | [0030](./0030-the-boundary-as-implemented.md) | Endpoint and marker tightening in [0031](./0031-the-endpoint-is-untrusted.md) / [0037](./0037-a-marker-must-be-doing-selector-work.md) |
 | [0040](./0040-dismissal-is-a-stance-the-agent-can-read.md) | Revocable stances and retry behavior in [0072](./0072-a-dismissal-is-a-revocable-stance.md) |
 | [0042](./0042-a-tapered-sweep-with-a-spectrum-fill.md) | Light and dark asset families in [0043](./0043-one-mark-two-grounds.md) |
@@ -78,9 +81,8 @@ be read through the later record listed here.
   0070–0074 shipped through 0076. The two remaining authorization gaps are the
   origin-less Dismissed stance and the absence of `readOnlyHint` on
   `screenshot`.
-- **Decided, not implemented:** Routines in
-  [0028](./0028-guides-and-routines.md) / [0029](./0029-crystallization-starts-as-cli-scripts.md),
-  and Failure runs in [0068](./0068-a-failure-run-is-the-unit-we-can-measure.md).
+- **Decided, not implemented:** Failure runs in
+  [0068](./0068-a-failure-run-is-the-unit-we-can-measure.md).
   The Resolvable and Advisory strategy kinds mentioned in
   [0055](./0055-recall-read-only-strategies.md) also remain vocabulary only.
 - **Historical implementation background:** 0001–0011 describe the deleted
@@ -111,8 +113,8 @@ decided at the time, and the later ADR records what changed since.
 | [0025](./0025-what-the-baseline-taught.md) | What the baseline tightened: the record's boundary, and what a card is for | 0018, 0019, [0030](./0030-the-boundary-as-implemented.md) |
 | [0026](./0026-show-a-cards-refs-offline.md) | A card's refs may be shown offline, but only labelled as offline | 0024, [0027](./0027-the-cli-recalls-by-pull.md) |
 | [0027](./0027-the-cli-recalls-by-pull.md) | The CLI recalls by pull — a mandated skill step, not a tool | |
-| [0028](./0028-guides-and-routines.md) | Curated guides and routines live beside the card | [0033](./0033-the-guides-read-path-rides-the-cards-pull.md) |
-| [0029](./0029-crystallization-starts-as-cli-scripts.md) | Crystallization starts as CLI scripts; no execution runtime yet | |
+| [0028](./0028-guides-and-routines.md) | Curated guides and routines live beside the card | [0033](./0033-the-guides-read-path-rides-the-cards-pull.md), [0077](./0077-task-reuse-belongs-in-agent-skills.md) |
+| [0029](./0029-crystallization-starts-as-cli-scripts.md) | Crystallization starts as CLI scripts; no execution runtime yet | [0077](./0077-task-reuse-belongs-in-agent-skills.md) |
 | [0030](./0030-the-boundary-as-implemented.md) | The boundary as implemented: codes pass through, prose is classified, href is reduced | 0018, 0025 |
 | [0031](./0031-the-endpoint-is-untrusted.md) | The endpoint is untrusted, and a card has to be removable | [0030](./0030-the-boundary-as-implemented.md), 0022, 0019 |
 | [0032](./0032-the-stream-turns-over.md) | The stream turns over, and localhost is a site | 0020, [0019](./0019-in-band-site-card-injection.md), [0025](./0025-what-the-baseline-taught.md) |
@@ -180,6 +182,12 @@ decided at the time, and the later ADR records what changed since.
 | [0074](./0074-the-host-can-see-read-only-and-grants.md) | The host can see what is read-only and what is granted | |
 | [0075](./0075-the-batch-table-is-pinned-to-the-manifest.md) | The batch table is pinned to the manifest | [0048](./0048-one-owner-per-concern.md) |
 | [0076](./0076-the-authorization-decisions-shipped-as-decided.md) | The authorization decisions shipped as decided | [0070](./0070-an-origin-grant-is-a-read-and-a-write.md), [0071](./0071-a-screenshot-photographs-an-agent-tab.md), [0072](./0072-a-dismissal-is-a-revocable-stance.md), [0073](./0073-a-one-shot-grant-is-consumed-on-success.md), [0074](./0074-the-host-can-see-read-only-and-grants.md) |
+
+### Task reuse and product scope (0077+)
+
+| # | Decision | Amends |
+|---|----------|--------|
+| [0077](./0077-task-reuse-belongs-in-agent-skills.md) | Task reuse belongs in agent skills | [0028](./0028-guides-and-routines.md), [0029](./0029-crystallization-starts-as-cli-scripts.md) |
 
 ### The foundations (0001–0016)
 

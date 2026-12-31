@@ -175,7 +175,7 @@ Curated, human-initiated knowledge about how to operate one host, kept as plain 
 _Avoid_: notes, site notes, playbook
 
 **Routine**:
-A crystallized, replayable sequence of `bridge` CLI calls for a repeated flow on one host. Decided (ADR-0028, ADR-0029), **not implemented**: there is no runtime, no management command and no `data/routines/` directory today. A routine is a shell script a human writes and runs — replayed verbatim until it breaks, self-verifying an early landmark before acting, and thawed on mismatch rather than retried blind.
+A crystallized, replayable sequence of `bridge` CLI calls for a repeated flow on one host, optionally carried by a user-authored agent Skill. Its conventional home is `data/routines/<host>/`, but Bridge neither creates nor manages that directory: the human writes the shell script and the agent runs it through its shell, replaying it verbatim until it breaks, self-verifying an early landmark before acting, and thawing on mismatch rather than retrying blind. Repeated task flows belong in Skills; dedicated Routine discovery, management and execution are deferred until real callers without Skills need them (ADR-0077).
 _Avoid_: macro, artifact, program, script
 
 ### Human surface
