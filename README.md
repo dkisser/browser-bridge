@@ -312,14 +312,14 @@ Curated knowledge sits beside the machine's strategies: the
 (`~/.browser-bridge/data/guides/<host>.md`), and crystallize a flow that has
 become fixed into a replayable **routine**
 (`~/.browser-bridge/data/routines/<host>/`). Guides and routines are written at
-the human's request, never auto-generated (ADR-0028).
+the human's request, never auto-generated.
 
 ### Is it actually worth anything?
 
 `bridge memory bench` measures that, in two halves that answer different
 questions. It is a development harness, not part of the shipped binary: build
 with `-tags bench` (or `go -C apps/bridge-core run -tags bench ./cmd/bridge
-memory bench …`) to use it (ADR-0048).
+memory bench …`) to use it.
 
 ```bash
 # Deterministic: a synthetic page with the same difficulty as the real one,
@@ -335,25 +335,11 @@ bridge memory bench report
 
 The historical fixture baseline — about two calls saved per task on a page with
 four plausible containers, plus one rejected call the failure list prevented —
-measured the card tiers that no longer exist, so as a number it is void
-(ADR-0064). What the fixture still answers is whether the mechanism works; the
-strategy path has its own evidence in the Gmail blind runs under
-`docs/evidence/memory/`, which does not cover the removed tiers. Treat any
-number it prints today as a mechanism check, not a claim about your agent. The
-decisions are in [ADR-0018](docs/adr/0018-structural-trace.md) through
-[ADR-0022](docs/adr/0022-optional-model-call-for-compression.md), and what
-building and measuring them changed is in
-[ADR-0023](docs/adr/0023-a-card-carries-no-handles.md),
-[ADR-0024](docs/adr/0024-site-card-as-implemented.md) and
-[ADR-0025](docs/adr/0025-what-the-baseline-taught.md); how recall reaches the CLI
-path and how curated knowledge sits beside the machine's strategies is in
-[ADR-0027](docs/adr/0027-the-cli-recalls-by-pull.md) through
-[ADR-0029](docs/adr/0029-crystallization-starts-as-cli-scripts.md); and the shape
-that is true now — a snapshot observes, memory is pulled, and a read strategy is
-the only machine-learned kind — is
-[ADR-0064](docs/adr/0064-snapshot-observes-and-memory-is-pulled.md) — decision
-records here are append-only, so corrections land in a new file rather than in
-the one they correct. [docs/adr/README.md](docs/adr/README.md) has the full index.
+measured the card tiers that no longer exist, so as a number it is void. What
+the fixture still answers is whether the mechanism works; the strategy path has
+its own evidence in the Gmail blind runs under `docs/evidence/memory/`. Treat
+any number it prints today as a mechanism check, not a claim about your agent.
+Design decisions are recorded in [docs/adr/](docs/adr/README.md).
 
 ---
 
@@ -414,8 +400,6 @@ Where to put this block depends on your client:
 | Control plane | bridge-core | Routes commands to the extension. Listens on 3001 (WebSocket), 3002 (extension), 3003 (MCP) — three loopback ports in one process. |
 | Browser | Chrome Extension | Receives messages and executes browser actions. |
 
-See [`docs/architecture-diagram.html`](./docs/architecture-diagram.html) for the full diagram.
-
 ---
 
 ## 🛠️ Development
@@ -459,7 +443,7 @@ Browser-Bridge/
 
 ## 🧰 Tech Stack
 
-- **Control plane & CLI runtime**: Go 1.27 (`apps/bridge-core` — one `bridge` binary, see ADR-0012 and ADR-0013)
+- **Control plane & CLI runtime**: Go 1.27 (`apps/bridge-core` — one `bridge` binary)
 - **Extension runtime & package manager**: [Bun](https://bun.sh)
 - **Extension build**: Vite + Manifest V3
 - **Transport**: WebSocket
@@ -475,8 +459,8 @@ Browser Bridge drives your everyday, logged-in browser, so safety is enforced wh
 
 - **Paired channel**: `bridge pair` prints a short-lived pairing code; entering it in the Browser Bridge side panel issues a token that authenticates the extension ↔ bridge-core WebSocket on 3002 (only the token's SHA-256 hash is stored on disk). Unpaired connections are refused, and web pages cannot call the bridge-core HTTP API — CORS is restricted to `chrome-extension://` origins.
 - **Loopback only**: bridge-core binds all three loopback ports (3001 control plane / 3002 extension / 3003 MCP) to `127.0.0.1`. For non-local deployments the WebSocket control plane supports API-key auth (`BRIDGE_API_KEYS`).
-- **Single-user, single-machine**: the threat model is one human, one browser, one machine. The control plane does not isolate commands/responses between users sharing one server (responses are fanned out to every connected CLI, and command routing keys on the browser ID only), and the default auth provider is a no-op placeholder intended only for loopback. Both are accepted boundaries under the local single-user positioning — see `docs/adr/0016-deferred-security-boundaries.md` for the concrete code locations, rationale, and revisit criteria. Do not expose the control plane to multiple users or non-loopback networks; revisit ADR-0016 before any such deployment.
-- **Working-scope policy** (see `docs/adr/0006`-`0009`): agents act silently only inside their working scope — tabs they opened plus origins a human approved. Crossing it denies the command immediately with a machine-readable reason (`origin_not_approved`, `approval_required`, …) and shows an approval card in the side panel; approve there, then retry.
+- **Single-user, single-machine**: the threat model is one human, one browser, one machine. The control plane does not isolate commands/responses between users sharing one server (responses are fanned out to every connected CLI, and command routing keys on the browser ID only), and the default auth provider is a no-op placeholder intended only for loopback. Do not expose the control plane to multiple users or non-loopback networks.
+- **Working-scope policy**: agents act silently only inside their working scope — tabs they opened plus origins a human approved. Crossing it denies the command immediately with a machine-readable reason (`origin_not_approved`, `approval_required`, …) and shows an approval card in the side panel; approve there, then retry.
 - **Hard denials**: browser system pages (`chrome://`, `chrome-extension://`, `file:`, `javascript:`, …) and the built-in blocklist (including the Chrome Web Store) are rejected with no approval path, so an agent cannot reconfigure the browser.
 - **Takeover**: the switch in the side panel rejects every agent command until you release it.
 - **Sensitive actions**: typing into password or credit-card fields and form submission (`type` with `submit`) always require a one-time approval; downloads initiated in agent tabs are paused for your review.
