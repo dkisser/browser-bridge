@@ -1,0 +1,47 @@
+name: Feature request or proposal
+description: Propose a new capability or an externally visible behavior change
+title: "[Feature]: "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Start with the user problem. Acceptance and release scheduling are separate decisions.
+  - type: textarea
+    id: problem
+    attributes:
+      label: User problem
+      description: Who is affected, in what real scenario, and what makes the current workflow difficult?
+      placeholder: When an agent tries to ..., it cannot ... because ...
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome
+      description: What should the user or agent be able to do? How would you judge success?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Goals and non-goals
+      description: List the intended scope and anything this proposal explicitly should not cover.
+      placeholder: |
+        Goals:
+        - ...
+
+        Non-goals:
+        - ...
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Link related Issues, designs, experiments or alternative approaches you considered.
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      options:
+        - label: I am willing to help design or implement this proposal.
+          required: false

@@ -11,6 +11,7 @@
   <a href="#-省-token-设计">省 token</a> •
   <a href="#-通过-cli-使用">CLI</a> •
   <a href="#-通过-mcp-使用">MCP</a> •
+  <a href="./ROADMAP.md">Roadmap</a> •
   <a href="#-架构">架构</a> •
   <a href="./README.md">English</a>
 </p>
@@ -423,7 +424,7 @@ Browser Bridge 驱动的是你日常已登录的浏览器，因此安全策略�
 
 ## 🤝 贡献
 
-欢迎贡献。请先提交 issue 讨论重大变更。
+欢迎贡献。当前优先级见 [Roadmap](./ROADMAP.md)，提案、认领和验证流程见[贡献指南](./CONTRIBUTING.md)。重大变更请先提交 Issue 讨论。
 
 ---
 

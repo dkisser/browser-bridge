@@ -11,6 +11,7 @@
   <a href="#-token-efficient-by-design">Token Efficiency</a> •
   <a href="#-use-via-cli">CLI</a> •
   <a href="#-use-via-mcp">MCP</a> •
+  <a href="./ROADMAP.md">Roadmap</a> •
   <a href="#-architecture">Architecture</a> •
   <a href="./README_CN.md">中文</a>
 </p>
@@ -470,7 +471,7 @@ Browser Bridge drives your everyday, logged-in browser, so safety is enforced wh
 
 ## 🤝 Contributing
 
-Contributions are welcome. Please open an issue first to discuss significant changes.
+Contributions are welcome. See the [Roadmap](./ROADMAP.md) for current priorities and the [Contributing Guide](./CONTRIBUTING.md) for proposal, task-claiming and verification workflows. Please open an issue before significant changes.
 
 ---
 
