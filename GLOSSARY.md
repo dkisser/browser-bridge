@@ -55,5 +55,5 @@ One attempt to perform a browser command, including its outcome. An Operation ID
 An agent's explicit use of a recommendation to perform an operation. Whether the result satisfied the task is a separate judgment.
 
 **Routine**:
-A crystallized, replayable sequence of `bridge` CLI calls for a repeated flow on one host. Decided (ADR-0028, ADR-0029), not implemented: no runtime, no management command, no `data/routines/` directory — a routine is a shell script a human writes and runs.
+A crystallized, replayable sequence of `bridge` CLI calls for a repeated flow on one host, optionally carried by a user-authored agent Skill.
 _Avoid_: macro, artifact, program, script

@@ -31,8 +31,8 @@ ADR records what changed since. Read the chain, not just the newest file.
 | [0025](./0025-what-the-baseline-taught.md) | What the baseline tightened: the record's boundary, and what a card is for | 0018, 0019, [0030](./0030-the-boundary-as-implemented.md) |
 | [0026](./0026-show-a-cards-refs-offline.md) | A card's refs may be shown offline, but only labelled as offline | 0024, [0027](./0027-the-cli-recalls-by-pull.md) |
 | [0027](./0027-the-cli-recalls-by-pull.md) | The CLI recalls by pull — a mandated skill step, not a tool | |
-| [0028](./0028-guides-and-routines.md) | Curated guides and routines live beside the card | [0033](./0033-the-guides-read-path-rides-the-cards-pull.md) |
-| [0029](./0029-crystallization-starts-as-cli-scripts.md) | Crystallization starts as CLI scripts; no execution runtime yet | |
+| [0028](./0028-guides-and-routines.md) | Curated guides and routines live beside the card | [0033](./0033-the-guides-read-path-rides-the-cards-pull.md), [0077](./0077-task-reuse-belongs-in-agent-skills.md) |
+| [0029](./0029-crystallization-starts-as-cli-scripts.md) | Crystallization starts as CLI scripts; no execution runtime yet | [0077](./0077-task-reuse-belongs-in-agent-skills.md) |
 | [0030](./0030-the-boundary-as-implemented.md) | The boundary as implemented: codes pass through, prose is classified, href is reduced | 0018, 0025 |
 | [0031](./0031-the-endpoint-is-untrusted.md) | The endpoint is untrusted, and a card has to be removable | [0030](./0030-the-boundary-as-implemented.md), 0022, 0019 |
 | [0032](./0032-the-stream-turns-over.md) | The stream turns over, and localhost is a site | 0020, [0019](./0019-in-band-site-card-injection.md), [0025](./0025-what-the-baseline-taught.md) |
@@ -100,6 +100,12 @@ ADR records what changed since. Read the chain, not just the newest file.
 | [0074](./0074-the-host-can-see-read-only-and-grants.md) | The host can see what is read-only and what is granted | |
 | [0075](./0075-the-batch-table-is-pinned-to-the-manifest.md) | The batch table is pinned to the manifest | [0048](./0048-one-owner-per-concern.md) |
 | [0076](./0076-the-authorization-decisions-shipped-as-decided.md) | The authorization decisions shipped as decided | [0070](./0070-an-origin-grant-is-a-read-and-a-write.md), [0071](./0071-a-screenshot-photographs-an-agent-tab.md), [0072](./0072-a-dismissal-is-a-revocable-stance.md), [0073](./0073-a-one-shot-grant-is-consumed-on-success.md), [0074](./0074-the-host-can-see-read-only-and-grants.md) |
+
+## Task reuse and product scope (0077+)
+
+| # | Decision | Amends |
+|---|----------|--------|
+| [0077](./0077-task-reuse-belongs-in-agent-skills.md) | Task reuse belongs in agent skills | [0028](./0028-guides-and-routines.md), [0029](./0029-crystallization-starts-as-cli-scripts.md) |
 
 ## The foundations (0001–0016)
 
