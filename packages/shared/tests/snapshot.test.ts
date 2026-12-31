@@ -365,7 +365,7 @@ describe('renderSnapshotTree', () => {
           'utf8',
         );
         const meta = { title: 'Orders', url: 'https://shop.example.com/' };
-        expect(renderSnapshotTree(tree, 3000, meta).snapshot + '\n').toBe(
+        expect(`${renderSnapshotTree(tree, 3000, meta).snapshot}\n`).toBe(
           fixture,
         );
       });
