@@ -275,7 +275,7 @@ bridge memory rm mail.example.com     # 忘掉一个站点
 ```
 
 整理过的知识与机器的策略并存：`browser-bridge-memory` skill 让 Agent 记录策略学不到的东西——*为什么*这些步骤要按这个顺序、哪个横幅要先关掉——以每 host 的**站点指南**形式存在（`~/.browser-bridge/data/guides/<host>.md`），并把已经固定的流程固化成可重放的**例程**
-（`~/.browser-bridge/data/routines/<host>/`）。指南和例程只在人类明确要求时写入，绝不自动生成（ADR-0028）。
+（`~/.browser-bridge/data/routines/<host>/`）。指南和例程只在人类明确要求时写入，绝不自动生成。
 
 ### 它真的有用吗？
 
@@ -292,15 +292,7 @@ bridge memory bench record --host news.google.com \
 bridge memory bench report
 ```
 
-历史上 fixture 的基线——在四个像样容器的页面上，每个任务省下大约两次调用，外加失败列表挡掉一次被拒的调用——度量的是已经不复存在的卡片分层，所以作为数字它已经作废（ADR-0064）。fixture 仍然能回答的是机制本身是否成立；策略这条路另有自己的证据，在 `docs/evidence/memory/` 下的 Gmail 盲测里，那份证据并不覆盖被删掉的那些分层。今天它打印出的任何数字，都应当当作机制检查，而不是对你 Agent 的承诺。这些决策见 [ADR-0018](docs/adr/0018-structural-trace.md) 至
-[ADR-0022](docs/adr/0022-optional-model-call-for-compression.md)，构建与度量它们所带来的改变见
-[ADR-0023](docs/adr/0023-a-card-carries-no-handles.md)、
-[ADR-0024](docs/adr/0024-site-card-as-implemented.md) 和
-[ADR-0025](docs/adr/0025-what-the-baseline-taught.md)；recall 如何抵达 CLI 路径、以及整理过的知识如何与机器的策略并存见
-[ADR-0027](docs/adr/0027-the-cli-recalls-by-pull.md) 至
-[ADR-0029](docs/adr/0029-crystallization-starts-as-cli-scripts.md)；而今天成立的形态——快照只负责观察，记忆只按需拉取，机器学到的东西只剩读取策略这一种——见
-[ADR-0064](docs/adr/0064-snapshot-observes-and-memory-is-pulled.md)——此处的决策记录只增不改，修正会落到新文件，而不是被它修正的那个文件里。
-[docs/adr/README.md](docs/adr/README.md) 有完整索引。
+历史上 fixture 的基线——在四个像样容器的页面上，每个任务省下大约两次调用，外加失败列表挡掉一次被拒的调用——度量的是已经不复存在的卡片分层，所以作为数字它已经作废。fixture 仍然能回答的是机制本身是否成立；策略这条路另有自己的证据，在 `docs/evidence/memory/` 下的 Gmail 盲测里。今天它打印出的任何数字，都应当当作机制检查，而不是对你 Agent 的承诺。设计决策记录在 [docs/adr/](docs/adr/README.md)。
 
 ---
 
@@ -361,8 +353,6 @@ MCP 端点地址为 `http://localhost:3003/mcp`。
 | 控制平面 | bridge-core | 单进程监听 3001（WebSocket）/ 3002（扩展）/ 3003（MCP）三个回环端口。 |
 | 浏览器 | Chrome Extension | 接收消息并执行浏览器操作。 |
 
-完整架构图见 [`docs/architecture-diagram.html`](./docs/architecture-diagram.html)。
-
 ---
 
 ## 🛠️ 开发
@@ -406,7 +396,7 @@ Browser-Bridge/
 
 ## 🧰 技术栈
 
-- **控制面与 CLI 运行时**：Go 1.27（`apps/bridge-core`，单一 `bridge` 二进制，见 ADR-0012 与 ADR-0013）
+- **控制面与 CLI 运行时**：Go 1.27（`apps/bridge-core`，单一 `bridge` 二进制）
 - **扩展运行时与包管理**：<a href="https://bun.sh" target="_blank">Bun</a>
 - **扩展构建**：Vite + Manifest V3
 - **通信协议**：WebSocket
@@ -422,8 +412,8 @@ Browser Bridge 驱动的是你日常已登录的浏览器，因此安全策略�
 
 - **配对通道**：`bridge pair` 生成短时效配对码，在扩展侧边栏中输入后换取 token，用于扩展与 bridge-core（3002）WebSocket 的相互认证（磁盘上只保存 token 的 SHA-256 哈希）。未配对的连接会被拒绝；网页无法调用 bridge-core 的 HTTP API——CORS 仅允许 `chrome-extension://` 来源。
 - **仅监听回环**：bridge-core 将三个回环端口（3001 控制平面 / 3002 扩展 / 3003 MCP）全部绑定在 `127.0.0.1`。非本地部署时 WebSocket 控制平面支持 API key 认证（`BRIDGE_API_KEYS`）。
-- **单用户、单机器**：威胁模型是一个人、一个浏览器、一台机器。控制平面不会在共用同一服务的用户之间隔离命令/响应（响应会扇出到每个已连接的 CLI，命令路由仅按 browser ID），默认鉴权提供者也只是面向回环的占位实现。二者都是本地单用户定位下已接受的边界——具体代码位置、理由与重新评估标准见 `docs/adr/0016-deferred-security-boundaries.md`。不要将控制平面暴露给多用户或非回环网络；任何此类部署前需重新评估 ADR-0016。
-- **工作域策略**（见 `docs/adr/0006`-`0009`）：agent 只在其工作域内静默执行——它自己打开的标签页加上人批准的源。越界命令会立即以机器可读的原因码被拒绝（`origin_not_approved`、`approval_required` 等），并在扩展侧边栏中显示审批卡片；在侧边栏中批准后重试即可。
+- **单用户、单机器**：威胁模型是一个人、一个浏览器、一台机器。控制平面不会在共用同一服务的用户之间隔离命令/响应（响应会扇出到每个已连接的 CLI，命令路由仅按 browser ID），默认鉴权提供者也只是面向回环的占位实现。不要将控制平面暴露给多用户或非回环网络。
+- **工作域策略**：agent 只在其工作域内静默执行——它自己打开的标签页加上人批准的源。越界命令会立即以机器可读的原因码被拒绝（`origin_not_approved`、`approval_required` 等），并在扩展侧边栏中显示审批卡片；在侧边栏中批准后重试即可。
 - **硬拒绝**：浏览器系统页（`chrome://`、`chrome-extension://`、`file:`、`javascript:` 等）和内置黑名单（含 Chrome 网上应用店）一律拒绝且不可批准，agent 无法借此修改浏览器配置。
 - **人工接管**：扩展侧边栏中的接管开关开启期间，所有 agent 命令都会被拒绝，直到你释放。
 - **敏感动作**：在密码或信用卡输入框中输入、以及表单提交（`type` 带 `submit`）永远需要一次性批准；agent 发起的下载会被暂停待你确认。
